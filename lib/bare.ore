@@ -17,6 +17,7 @@ global BARE_DEV: [i64: 32];              // registers of virtio devices
 global BARE_DEVN: i64;
 global BARE_CPU: [i64: 128];             // ARM: numbers of the cores
 global BARE_CPUN: i64;
+global BARE_GIC: [i64: 5];               // ARM interrupt controller: version (0 unknown), registers and their size, registers for cores and their size
 global BARE_POOL: i64;                   // next page for page tables, and their end
 global BARE_POOLEND: i64;
 global BARE_DESC: i64;                   // x86: descriptor tables
@@ -111,6 +112,8 @@ fn bare_tree(tree: i64) {
         if bare_is(name, 4, "reg\0") { reg = p; size = n; }
         if bare_is(name, 12, "device_type\0") { if bare_is(p, n, "memory\0") { kind = 1; } if bare_is(p, n, "cpu\0") { kind = 2; } }
         if bare_is(name, 11, "compatible\0") && bare_is(p, n, "virtio,mmio\0") { kind = 3; }
+        if bare_is(name, 11, "compatible\0") && (bare_is(p, n, "arm,cortex-a15-gic\0") || bare_is(p, n, "arm,gic-400\0")) { kind = 4; }
+        if bare_is(name, 11, "compatible\0") && bare_is(p, n, "arm,gic-v3\0") { kind = 5; }
         if bare_is(name, 9, "bootargs\0") { bare_line(p); }
         p = p + ((n + 3) & -4);
       }
@@ -121,6 +124,7 @@ fn bare_tree(tree: i64) {
           if size >= 8 { at = (at << 32) | bare_be32(reg + 4); }
           if kind == 1 { for i in 0..(size / 16) { let r: i64 = reg + (i * 16); bare_ram((bare_be32(r) << 32) | bare_be32(r + 4), (bare_be32(r + 8) << 32) | bare_be32(r + 12)); } }
           if (kind == 2) && (BARE_CPUN < 128) { BARE_CPU[BARE_CPUN] = at; BARE_CPUN = BARE_CPUN + 1; }
+          if (kind >= 4) && (size >= 32) { BARE_GIC[0] = kind - 2; for i in 0..4 { BARE_GIC[i + 1] = (bare_be32(reg + (i * 8)) << 32) | bare_be32((reg + (i * 8)) + 4); } }
           if (kind == 3) && ((BARE_DEVN < 32) && (bare_u32(at + 8) != 0)) { BARE_DEV[BARE_DEVN] = at; BARE_DEVN = BARE_DEVN + 1; }
         }
         reg = 0; kind = 0;
@@ -200,7 +204,10 @@ fn bare_start(boot: i64) uses sys {
       bare_map(BARE_APIC, BARE_APIC + 4096, BARE_MMIO);
       let _: i64 = rt_machine(4, 0xc0000080, rt_machine(3, 0xc0000080) | 2048);       // pages may forbid execution
     }
-    else { bare_map(0x9000000, 0x9001000, BARE_MMIO); }                         // serial line
+    else {
+      bare_map(0x9000000, 0x9001000, BARE_MMIO);                                // serial line
+      if BARE_GIC[0] != 0 { for i in 0..2 { bare_map(BARE_GIC[(i * 2) + 1], BARE_GIC[(i * 2) + 1] + BARE_GIC[(i * 2) + 2], BARE_MMIO); } }
+    }
     bare_mapped();
     if ARCH == 0 { bare_faults(); }
     bare_core();
@@ -265,15 +272,46 @@ fn bare_core() uses sys {
       var k: i64 = 0;
       while (k < 15) && (((2 << k) * 10000) < rt_machine(3)) { k = k + 1; }
       let _: i64 = rt_machine(6, (k << 4) | 4);
+      // interrupts end sleep, and are never taken as such: 27 is the timer, 0 comes from other cores
+      let d: i64 = BARE_GIC[1]; var r: i64 = d; let c: i64 = BARE_GIC[3];
+      if BARE_GIC[0] == 2 { poke(i32, d, 1); poke(i32, c + 4, 255); poke(i32, c, 1); }
+      if BARE_GIC[0] == 3 {
+        poke(i32, d, 0x13);
+        let me: i64 = rt_machine(16); let mine: i64 = (me & 0xffffff) | ((me >> 8) & 0xff000000);
+        r = c;
+        while (lshr(peek(i64, r + 8), 32) != mine) && ((peek(i64, r + 8) & 16) == 0) { r = (r + 0x20000) + ((peek(i64, r + 8) & 2) * 0x10000); }
+        poke(i32, r + 20, bare_u32(r + 20) & -3);
+        while (bare_u32(r + 20) & 4) != 0 { pause(); }
+        r = r + 0x10000;
+        poke(i32, r + 0x80, -1);
+        let _: i64 = rt_machine(13);
+      }
+      if BARE_GIC[0] != 0 { poke(i32, r + 0x400, 0); poke(i32, r + 0x418, 0); poke(i32, r + 0x100, 0x8000001); }
     }
   }
 }
-// Rests for a moment, at most about 0.1 ms (a few ms if the timer of an x86 machine is slow).
-fn bare_rest() uses sys { raw { if ARCH == 0 { poke(i32, BARE_APIC + 0x380, 100000); } let _: i64 = rt_machine(2); } }
-fn bare_sleep(w: i64, v: i64) uses sys { raw { while bare_u32(w) == (v & 0xffffffff) { let _: i64 = rt_machine(2); } } }
+fn bare_nap(ticks: i64) uses sys {
+  // ARM: until an interrupt comes, or this many ticks have passed if not 0
+  raw {
+    if BARE_GIC[0] == 0 { let _: i64 = rt_machine(2); return; }
+    let _: i64 = rt_machine(12, ticks);
+    if BARE_GIC[0] == 3 { let _: i64 = rt_machine(15); }
+    else { let i: i64 = bare_u32(BARE_GIC[3] + 12); if (i & 1023) < 1020 { poke(i32, BARE_GIC[3] + 16, i); } }
+  }
+}
+// Rests for a moment: k times 0.1 ms (more if the timer of an x86 machine is slow).
+fn bare_rest(k: i64) uses sys {
+  raw {
+    if ARCH == 0 { poke(i32, BARE_APIC + 0x380, k * 100000); let _: i64 = rt_machine(2); }
+    else { bare_nap((rt_machine(3) * k) / 10000); }
+  }
+}
+fn bare_sleep(w: i64, v: i64) uses sys { raw { while bare_u32(w) == (v & 0xffffffff) { if ARCH == 0 { let _: i64 = rt_machine(2); } else { bare_nap(0); } } } }
 fn bare_wake() uses sys {
   raw {
     if ARCH == 0 { poke(i32, BARE_APIC + 0x300, 0xc4021); while (peek(i32, BARE_APIC + 0x300) & 4096) != 0 { pause(); } }
+    else if BARE_GIC[0] == 2 { let _: i64 = rt_machine(11); poke(i32, BARE_GIC[1] + 0xf00, 0x1000000); }
+    else if BARE_GIC[0] == 3 { let _: i64 = rt_machine(14); }
     else { let _: i64 = rt_machine(4); }
   }
 }
@@ -483,7 +521,7 @@ fn bare_fetch(q: i64, from: i64, to: i64, n: i64) -> i64 uses sys {
     }
     bare_notify(q);
     var left: i64 = parts; var k: i64 = 0;
-    while left > 0 { if bare_done(q) >= 0 { left = left - 1; } else { k = k + 1; if k < 2000 { pause(); } else { bare_rest(); } } }
+    while left > 0 { if bare_done(q) >= 0 { left = left - 1; } else { k = k + 1; if k < 2000 { pause(); } else { bare_rest(1); } } }
     for i in 0..parts { if peek(u8, (m + (i * 32)) + 16) != 0 { return -5; } }
     return 0;
   }
@@ -1027,7 +1065,8 @@ fn bare_wait(until: i64) -> i64 uses sys {
     if (until != 0) && (bare_clock() > until) { return -11; }
     // others may use the network meanwhile
     rt_unlock(addr(BARE_LOCK));
-    if BARE_QUIET < 200 { pause(); } else { bare_rest(); }
+    // after 0.2 s without anything it looks every millisecond only
+    if BARE_QUIET < 200 { pause(); } else if BARE_QUIET < 2000 { bare_rest(1); } else { bare_rest(10); }
     rt_lock(addr(BARE_LOCK));
     return 0;
   }

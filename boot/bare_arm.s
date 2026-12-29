@@ -131,7 +131,52 @@ b 9f
 b.ne 13f
 mrs x0, id_aa64isar0_el1            // 10: what the processor can do
 b 9f
-13: dsb sy                          // 11: everything written is visible to devices
+13: subs x4, x4, #1
+b.ne 14f
+dsb sy                              // 11: everything written is visible to devices
+b 9f
+14: subs x4, x4, #1
+b.ne 16f
+cbz x1, 15f                         // 12: sleep until an interrupt comes or a ticks have passed (0: any number)
+msr cntv_tval_el0, x1
+mov x2, #1
+msr cntv_ctl_el0, x2
+isb
+15: dsb sy
+wfi
+msr cntv_ctl_el0, xzr
+isb
+b 9f
+16: subs x4, x4, #1
+b.ne 17f
+mrs x2, s3_0_c12_c12_5              // 13: this core takes interrupts from a controller of version 3
+orr x2, x2, #1
+msr s3_0_c12_c12_5, x2
+isb
+mov x2, #255
+msr s3_0_c4_c6_0, x2
+mov x2, #1
+msr s3_0_c12_c12_7, x2
+isb
+b 9f
+17: subs x4, x4, #1
+b.ne 18f
+dsb sy                              // 14: interrupt 0 to all other cores, version 3
+mov x2, #0x10000000000
+msr s3_0_c12_c11_5, x2
+isb
+b 9f
+18: subs x4, x4, #1
+b.ne 19f
+mrs x0, s3_0_c12_c12_0              // 15: take the waiting interrupt and end it, version 3
+dsb sy
+and x2, x0, #0xffffff
+cmp x2, #1020
+b.hs 9f
+msr s3_0_c12_c12_1, x0
+isb
+b 9f
+19: mrs x0, mpidr_el1               // 16: number of this core
 9: mov x15, x0
 ldp x0, x1, [sp]
 ldp x2, x3, [sp, #16]

@@ -1,0 +1,24 @@
+//@tests/net/faults.ore
+// Each case must be stopped by the machine itself; tests/bare/machine.py boots them.
+use io, text;
+fn deep(n: i64) -> i64 { if n == 0 { return 0; } return deep(n - 1) + 1; }
+fn main() -> i64 uses read, write, clock, sys {
+  region r {
+    let k: i64 = int_or(arg(r, 1), 0);
+    print("case "); print_int(k); print("\n");
+    raw {
+      let lit: [u8]@static = "constant";
+      if k == 1 { print_int(peek(i64, 0)); }
+      if k == 2 { poke(i64, 8, 1); }
+      if k == 3 { poke(u8, addr(lit), 65); }
+      if k == 4 { if ARCH == 0 { poke(u8, 0x401000, 65); } else { poke(u8, 0x40202000, 65); } }
+      if k == 5 { print_int(peek(u8, 0x700000000000)); }
+      if k == 6 { print_int(deep(100000000)); }
+    }
+    if k == 7 { let a2: [i64]@r = new(r, [i64], 8); parallel i in 0..8 split q2: [i64]@p = a2 step 1 { q2[0] = deep(100000000 + i); } }
+    if k == 8 { let a: [i64]@r = new(r, [i64], 8); parallel i in 0..8 split q: [i64]@p = a step 1 { raw { if i == 5 { poke(i64, 0, 1); } } } }
+    if k == 9 { let t: i64 = clock(); while (clock() - t) < 1500000000 { } print_int((clock() - t) / 1000000); print(" ms\n"); }
+    print("end\n");
+  }
+  return 0;
+}

@@ -1,0 +1,31 @@
+//@tests/net/call.ore
+use io, net, text;
+// Calls port ARG1 of 10.0.2.2, sends 300,000 bytes, reads them back; then a port nobody listens at.
+fn main() -> i64 uses read, write, net, clock {
+  region r {
+    let port: i64 = int_or(arg(r, 1), 0);
+    let a: [u8]@r = new(r, [u8], 300000); let b: [u8]@r = new(r, [u8], 300000);
+    for i in 0..len(a) { a[i] = (i * 13) + (i >> 9); }
+    for k in 0..20 {
+      let c: own stream = connect(ip(10, 0, 2, 2), port, 5000);
+      borrow s: stream@q = c {
+        if stream_error(s) != 0 { print("error "); print_int(stream_error(s)); print("\n"); exit(1); }
+        let _: i64 = set_timeout(s, 5000);
+        var got: i64 = 0; var sent: i64 = 0;
+        while sent < len(a) {
+          if send_all(s, sub(a, sent, 30000)) != 0 { print("cannot send\n"); exit(1); }
+          sent = sent + 30000;
+          let n: i64 = recv_all(s, sub(b, got, 30000));
+          if n != 30000 { print("cannot read "); print_int(n); print("\n"); exit(1); }
+          got = got + n;
+        }
+        if !equal(a, b) { print("different\n"); exit(1); }
+      }
+      drop(c);
+    }
+    print("same\n");
+    let c: own stream = connect(ip(10, 0, 2, 2), 1, 3000); borrow s: stream@q = c { print_int(stream_error(s)); print("\n"); } drop(c);
+    let d: own stream = connect(ip(10, 0, 2, 99), 80, 1000); borrow s: stream@q = d { print_int(stream_error(s)); print("\n"); } drop(d);
+  }
+  return 0;
+}
