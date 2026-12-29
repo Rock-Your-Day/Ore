@@ -773,6 +773,87 @@ fn b_tile(k: i64) {
   eat(')');
   setv(Y_VOID, 0 - 1);
 }
+fn comparable(t: i64) {
+  // text and numbers can be compared, other references cannot
+  if (YK[t] == Y_SLICE) && (YE[t] == Y_U8) { return; }
+  if ((t >= Y_FIXED) || (t == Y_VF)) || ((t == Y_REGION) || (t == Y_HANDLE)) { P = P - 1; fail(41); }
+}
+fn equalparts(t: i64, r: i64, s: i64, q: i64, z: i64) -> i64 {
+  // 1 if value (r, s) equals (q, z), both of type t
+  var all: i64 = kc(1);
+  var j: i64 = 0;
+  if isst(t) {
+    if isenum(t) {
+      while j < leaves(t) {
+        let y: i64 = leafty(t, j);
+        if y == Y_PTR { P = P - 1; fail(41); }
+        all = ibin(O_AND, all, pure(O_SET, valty(y), 0, AG[r + j], AG[q + j], 0 - 1, C_EQ));
+        j = j + 1;
+      }
+      return all;
+    }
+    j = SFB[YE[t]];
+    while j < (SFB[YE[t]] + SFN[YE[t]]) {
+      let y: i64 = FDT[j];
+      let a: i64 = r + FDL[j];
+      let b: i64 = q + FDL[j];
+      var e: i64 = 0;
+      if isst(y) { e = equalparts(y, a, 0 - 1, b, 0 - 1); }
+      else if two(y) { e = equalparts(y, AG[a], AG[a + 1], AG[b], AG[b + 1]); }
+      else { e = equalparts(y, AG[a], 0 - 1, AG[b], 0 - 1); }
+      all = ibin(O_AND, all, e);
+      j = j + 1;
+    }
+    return all;
+  }
+  comparable(t);
+  if two(t) {
+    nogpu();
+    rtarg(0, r); rtarg(1, s); rtarg(2, q); rtarg(3, z);
+    rtcall(K_RT_EQUAL);
+    return getr(Y_BOOL, 0);
+  }
+  return pure(O_SET, valty(t), 0, r, q, 0 - 1, C_EQ);
+}
+fn hashparts(t: i64, r: i64, s: i64, h0: i64) -> i64 {
+  var h: i64 = h0;
+  var j: i64 = 0;
+  if isst(t) {
+    if isenum(t) {
+      while j < leaves(t) {
+        if leafty(t, j) == Y_PTR { P = P - 1; fail(41); }
+        h = hashparts(leafty(t, j), AG[r + j], 0 - 1, h);
+        j = j + 1;
+      }
+      return h;
+    }
+    j = SFB[YE[t]];
+    while j < (SFB[YE[t]] + SFN[YE[t]]) {
+      let y: i64 = FDT[j];
+      let a: i64 = r + FDL[j];
+      if isst(y) { h = hashparts(y, a, 0 - 1, h); }
+      else if two(y) { h = hashparts(y, AG[a], AG[a + 1], h); }
+      else { h = hashparts(y, AG[a], 0 - 1, h); }
+      j = j + 1;
+    }
+    return h;
+  }
+  comparable(t);
+  if two(t) {
+    rtarg(0, h); rtarg(1, r); rtarg(2, s);
+    rtcall(K_RT_HASH);
+    return getr(Y_I64, 0);
+  }
+  var x: i64 = r;
+  if isflt(t) {
+    // 0.0 and -0.0 are equal, so they must agree here
+    var zero: i64 = fkc(0);
+    if t == Y_F64 { zero = dkc(0); }
+    x = pure(O_BITS, t, 0, pure(O_ADD, t, cls(t), r, zero, 0 - 1, 0), 0 - 1, 0 - 1, 0);
+  }
+  h = ibin(O_MUL, ibin(O_XOR, h, x), kc(7046029254386353131));
+  return ibin(O_XOR, h, ibin(O_LSHR, h, kc(32)));
+}
 fn fusesplat() -> bool {
   // splat(memory value) becomes a single broadcasting load
   let i: i64 = NI - 1;
@@ -910,6 +991,28 @@ fn builtin(k: i64) {
     if isenum(ET) { if leaves(ET) == 1 { setv(Y_I64, AG[ER]); return; } }
     if ET != Y_F64 { need(Y_F32); }
     setv(Y_I64, pure(O_F2I, ET, 0, ER, 0 - 1, 0 - 1, 0));
+    return;
+  }
+  if (k == K_EQUAL) || (k == K_HASH) {
+    expr();
+    unlist();
+    let t: i64 = ET;
+    let a: i64 = ER;
+    let b: i64 = ES;
+    if k == K_HASH {
+      eat(')');
+      nogpu();
+      setv(Y_I64, hashparts(t, a, b, pure(O_LD, Y_I64, 0, kc(VA[GX[K_RT_SEED]]), 0 - 1, 0 - 1, 1)));
+      return;
+    }
+    eat(',');
+    expr();
+    unlist();
+    // values of the same type, in any regions
+    if (t < Y_FIXED) || (YK[t] != YK[ET]) { need(t); }
+    else if resub(ET, YR[ET], YR[t]) != t { P = P - 1; mismatch(t, ET); }
+    eat(')');
+    setv(Y_BOOL, equalparts(t, a, b, ER, ES));
     return;
   }
   if k == K_BITS {
@@ -1106,7 +1209,9 @@ fn call(f0: i64) {
   while i < n { passarg(f, FPT[(f * MAXP) + i], base + i); i = i + 1; }
   CSP = first;
   if PASS > 0 { fxcall(f); }
-  let t: i64 = substall(f, FRT[f]);
+  var t: i64 = substall(f, FRT[f]);
+  // text literals inside something that has a region of its own live in static memory
+  if t >= Y_FIXED { if YR[t] != RANY { t = resub(t, RANY, 0); } }
   if inlinable(f) { inlined(f, base); ET = t; return; }
   i = 0;
   var slot: i64 = 0;
@@ -1452,6 +1557,11 @@ fn instantiate(f: i64, first: i64, base: i64, at: i64) -> i64 {
   return g;
 }
 
+fn isbuiltin(n: i64) -> bool {
+  // words from K_TYPE to K_LEN only mean something in one place and can be anybody's names
+  if n >= K_LEN { return n < K_MAIN; }
+  return (n < K_TYPE) || (n == K_RESULT);
+}
 fn internal(n: i64, a: i64, b: i64) {
   // the runtime's own functions (rt_) and globals (RT_) take part in memory safety: raw only
   let p: i64 = NOFF[n];
@@ -1525,7 +1635,7 @@ fn prim() {
     let f: bool = is('(');         // a name before '(' is a function, even if a variable has it too
     if (l >= 0) && (LT[l] == Y_FNREF) { if no(f) { P = P - 1; fail(1); } call(LR[l]); }
     else if (l >= 0) && no(f) { varref(l); }
-    else if n < K_MAIN { builtin(n); }
+    else if isbuiltin(n) { builtin(n); }
     else if GK[n] == G_CONST {
       setv(GT[n], kc(GX[n]));
       VC[ER] = cls(ET);

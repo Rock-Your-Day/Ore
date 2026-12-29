@@ -1,0 +1,193 @@
+//@lib/json.ore
+use text;
+// JSON: read into a value, look things up, write. Text and lists live in the region given.
+enum Json@r { Null, Bool(bool), Number(f64), Text([u8]@r), Array([Json@r]@r), Object([[u8]@r]@r, [Json@r]@r) }
+
+// The value in t, or None if t is not exactly one correct JSON value (nested at most 500 deep).
+fn parse_json(r: region, t: [u8]@r) -> Option[Json@r]@r {
+  let at: [i64]@r = new(r, [i64], 1);
+  let v: Option[Json@r]@r = json_value(r, t, at, 0);
+  json_space(t, at);
+  if at[0] != len(t) { return Option[Json@r].None; }
+  return v;
+}
+fn json_space[r](t: [u8]@r, at: [i64]@r) {
+  var i: i64 = at[0];
+  while i < len(t) { if (t[i] != ' ') && ((t[i] != '\n') && ((t[i] != '\r') && (t[i] != '\t'))) { break; } i = i + 1; }
+  at[0] = i;
+}
+fn json_word[r, s](t: [u8]@r, at: [i64]@r, w: [u8]@s) -> bool {
+  if !equal(part(t, at[0], at[0] + len(w)), w) { return false; }
+  at[0] = at[0] + len(w);
+  return true;
+}
+fn json_value(r: region, t: [u8]@r, at: [i64]@r, depth: i64) -> Option[Json@r]@r {
+  let none: Option[Json@r]@r = Option[Json@r].None;
+  json_space(t, at);
+  if (at[0] >= len(t)) || (depth > 500) { return none; }
+  let c: i64 = t[at[0]];
+  if c == '"' { match json_string(r, t, at) { Some(s) { return Option.Some(Json.Text(s)); } None { return none; } } }
+  if c == '[' {
+    let l: list [Json@r]@r = new(r, list [Json@r]);
+    at[0] = at[0] + 1;
+    json_space(t, at);
+    if json_word(t, at, "]") { return Option.Some(Json.Array(flat(l))); }
+    while true {
+      match json_value(r, t, at, depth + 1) { Some(v) { push(l, v); } None { return none; } }
+      json_space(t, at);
+      if json_word(t, at, "]") { return Option.Some(Json.Array(flat(l))); }
+      if !json_word(t, at, ",") { return none; }
+    }
+  }
+  if c == '{' {
+    let names: list [[u8]@r]@r = new(r, list [[u8]@r]);
+    let vals: list [Json@r]@r = new(r, list [Json@r]);
+    at[0] = at[0] + 1;
+    json_space(t, at);
+    if json_word(t, at, "}") { return Option.Some(Json.Object(flat(names), flat(vals))); }
+    while true {
+      json_space(t, at);
+      match json_string(r, t, at) { Some(s) { push(names, s); } None { return none; } }
+      json_space(t, at);
+      if !json_word(t, at, ":") { return none; }
+      match json_value(r, t, at, depth + 1) { Some(v) { push(vals, v); } None { return none; } }
+      json_space(t, at);
+      if json_word(t, at, "}") { return Option.Some(Json.Object(flat(names), flat(vals))); }
+      if !json_word(t, at, ",") { return none; }
+    }
+  }
+  if json_word(t, at, "true") { return Option.Some(Json.Bool(true)); }
+  if json_word(t, at, "false") { return Option.Some(Json.Bool(false)); }
+  if json_word(t, at, "null") { return Option.Some(Json.Null); }
+  // a number: -? digits without extra zeros, fraction, exponent
+  let s: i64 = at[0];
+  let _: bool = json_word(t, at, "-");
+  if !json_word(t, at, "0") { if !json_digits(t, at) { return none; } }
+  if json_word(t, at, ".") { if !json_digits(t, at) { return none; } }
+  if json_word(t, at, "e") || json_word(t, at, "E") {
+    if !json_word(t, at, "-") { let _: bool = json_word(t, at, "+"); }
+    if !json_digits(t, at) { return none; }
+  }
+  match to_f64(part(t, s, at[0])) { Some(v) { return Option.Some(Json.Number(v)); } None { return none; } }
+}
+fn json_digits[r](t: [u8]@r, at: [i64]@r) -> bool {
+  let s: i64 = at[0];
+  var i: i64 = s;
+  while i < len(t) { if !is_digit(t[i]) { break; } i = i + 1; }
+  at[0] = i;
+  return i > s;
+}
+fn json_hex[r](t: [u8]@r, i: i64) -> i64 {
+  // four hex digits at i, or -1
+  var v: i64 = 0;
+  for j in i..i + 4 {
+    if j >= len(t) { return -1; }
+    let c: i64 = lower(t[max(j, 0)]);
+    if is_digit(c) { v = (v * 16) + (c - '0'); }
+    else if (c >= 'a') && (c <= 'f') { v = (v * 16) + (c - 87); }
+    else { return -1; }
+  }
+  return v;
+}
+fn add_utf8[a](l: list [u8]@a, c: i64) {
+  if c < 128 { push(l, c); return; }
+  if c < 2048 { push(l, 192 | (c >> 6)); }
+  else {
+    if c < 65536 { push(l, 224 | (c >> 12)); }
+    else { push(l, 240 | (c >> 18)); push(l, 128 | ((c >> 12) & 63)); }
+    push(l, 128 | ((c >> 6) & 63));
+  }
+  push(l, 128 | (c & 63));
+}
+fn json_string(r: region, t: [u8]@r, at: [i64]@r) -> Option[[u8]@r]@r {
+  let none: Option[[u8]@r]@r = Option[[u8]@r].None;
+  if !json_word(t, at, "\"") { return none; }
+  let s: i64 = at[0];
+  var i: i64 = s;
+  while i < len(t) { if ((t[i] == '"') || (t[i] == '\\')) || (t[i] < 32) { break; } i = i + 1; }
+  if i >= len(t) { return none; }
+  if t[i] == '"' { at[0] = i + 1; return Option.Some(part(t, s, i)); }      // nothing to translate: no copy
+  let l: list [u8]@r = new(r, list [u8]);
+  append(l, part(t, s, i));
+  while i < len(t) {
+    let c: i64 = t[i];
+    i = i + 1;
+    if c < 32 { return none; }
+    if c == '"' { at[0] = i; return Option.Some(flat(l)); }
+    if c != '\\' { push(l, c); continue; }
+    if i >= len(t) { return none; }
+    let e: i64 = t[max(i, 0)];
+    i = i + 1;
+    match e {
+      '"', '\\', '/' { push(l, e); }
+      'n' { push(l, '\n'); }
+      't' { push(l, '\t'); }
+      'r' { push(l, '\r'); }
+      'b' { push(l, 8); }
+      'f' { push(l, 12); }
+      'u' {
+        var u: i64 = json_hex(t, i);
+        if u < 0 { return none; }
+        i = i + 4;
+        if (u >= 55296) && (u < 57344) {
+          // the first half of a pair; a half alone becomes the replacement character
+          var low: i64 = -1;
+          if (u < 56320) && equal(part(t, i, i + 2), "\\u") { low = json_hex(t, i + 2); }
+          if (low >= 56320) && (low < 57344) { u = (((u - 55296) << 10) + (low - 56320)) + 65536; i = i + 6; }
+          else { u = 65533; }
+        }
+        add_utf8(l, u);
+      }
+      else { return none; }
+    }
+  }
+  return none;
+}
+
+// ---- looking things up: what is missing or of another kind is Null, 0, "" or empty ----
+fn field[r, s](j: Json@r, name: [u8]@s) -> Json@r {
+  match j {
+    Object(names, vals) {
+      var i: i64 = len(names) - 1;             // if a name occurs twice the last one counts
+      while i >= 0 { if equal(names[i], name) { return vals[i]; } i = i - 1; }
+      return Json.Null;
+    }
+    else { return Json.Null; }
+  }
+}
+fn count_of[r](j: Json@r) -> i64 { match j { Array(l) { return len(l); } Object(n, v) { return len(v); } else { return 0; } } }
+fn item[r](j: Json@r, i: i64) -> Json@r {
+  match j { Array(l) { if (i >= 0) && (i < len(l)) { return l[i]; } } Object(n, v) { if (i >= 0) && (i < len(v)) { return v[i]; } } else { } }
+  return Json.Null;
+}
+fn text_of[r](j: Json@r) -> [u8]@r { match j { Text(s) { return s; } else { return ""; } } }
+fn number_of[r](j: Json@r, other: f64) -> f64 { match j { Number(v) { return v; } else { return other; } } }
+fn is_true[r](j: Json@r) -> bool { match j { Bool(b) { return b; } else { return false; } } }
+fn is_null[r](j: Json@r) -> bool { match j { Null { return true; } else { return false; } } }
+
+// ---- writing ----
+fn add_quoted[a, b](l: list [u8]@a, t: [u8]@b) {
+  push(l, '"');
+  for i in 0..len(t) {
+    let c: i64 = t[i];
+    if (c == '"') || (c == '\\') { push(l, '\\'); push(l, c); }
+    else if c == '\n' { append(l, "\\n"); }
+    else if c < 32 { append(l, "\\u"); add_hex(l, c, 4); }
+    else { push(l, c); }
+  }
+  push(l, '"');
+}
+fn add_json[a, r](l: list [u8]@a, j: Json@r) {
+  match j {
+    Null { append(l, "null"); }
+    Bool(b) { if b { append(l, "true"); } else { append(l, "false"); } }
+    Number(v) { if (bits(v) & (2047 << 52)) == (2047 << 52) { append(l, "null"); } else { add_number(l, v); } }
+    Text(s) { add_quoted(l, s); }
+    Array(v) { push(l, '['); for i in 0..len(v) { if i > 0 { push(l, ','); } add_json(l, v[i]); } push(l, ']'); }
+    Object(n, v) {
+      push(l, '{');
+      for i in 0..len(n) { if i > 0 { push(l, ','); } add_quoted(l, n[i]); push(l, ':'); add_json(l, v[i]); }
+      push(l, '}');
+    }
+  }
+}

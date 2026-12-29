@@ -3,7 +3,8 @@
 //   package NAME BYTES PERMISSION...;
 // The next BYTES bytes of source belong to NAME, so nothing written inside a package can change what
 // it is allowed to do. The names it declares are called NAME.x everywhere else. '_' is the standard
-// library, which has no prefix. What follows the last package is the program itself.
+// library, which has no prefix. What follows the last package is the program itself; where it declares
+// a name that the library or the language has too, it gets its own and the library keeps the other.
 global NPK: i64;
 global PKN: [i64: 64];     // name
 global PKZ: [i64: 64];     // end in the source text
@@ -14,7 +15,7 @@ global PQK: [i64: 8192];   // pair: package, full name, next pair of the same na
 global PQN: [i64: 8192];
 global PQX: [i64: 8192];
 global NPQ: i64;
-global GDM: [i64: 16384];  // 1 = declared by the program itself
+global GDM: [i64: 16384];  // 1 = declared by the program itself, 2 = by the library
 const E_RAW: i64 = 64;
 
 fn pkgat(p: i64) -> i64 {
@@ -27,12 +28,11 @@ fn pkgat(p: i64) -> i64 {
 fn here() -> i64 { if NPK == 0 { return 0 - 1; } return pkgat(TP[P - 1]); }
 fn gl(n: i64) -> i64 {
   // the full name of n, the token before P, as seen from the package it is in
-  let k: i64 = here();
-  if k < 0 { return n; }
-  if PKN[k] == K_UNDER { return n; }
   var i: i64 = PQH[n];
+  let k: i64 = here();
   while i > 0 { if PQK[i - 1] == k { return PQN[i - 1]; } i = PQX[i - 1]; }
-  if GDM[n] == 1 { P = P - 1; fail(2); }     // a package knows nothing about the program
+  if k < 0 { return n; }
+  if (PKN[k] != K_UNDER) && (GDM[n] == 1) { P = P - 1; fail(2); }     // a package knows nothing about the program
   return n;
 }
 fn mayuse(e: i64) {
@@ -55,7 +55,9 @@ fn joined(k: i64, n: i64, at0: i64) -> i64 {
   // name id of "package.name"; the text is kept behind the source
   var at: i64 = at0;
   var i: i64 = 0;
-  while i < NLEN[PKN[k]] { SRC[at] = SRC[NOFF[PKN[k]] + i]; at = at + 1; i = i + 1; }
+  var g: i64 = K_MAIN;
+  if k >= 0 { g = PKN[k]; }
+  while i < NLEN[g] { SRC[at] = SRC[NOFF[g] + i]; at = at + 1; i = i + 1; }
   SRC[at] = '.';
   at = at + 1;
   i = 0;
@@ -99,12 +101,18 @@ fn packages(end: i64) {
     let g: i64 = pkgat(TP[i]);
     if (k == '{') || ((k == '(') || (k == '[')) { d = d + 1; }
     if (k == '}') || ((k == ')') || (k == ']')) { d = d - 1; }
-    if ((d == 0) && (k == T_NAME)) && ((g >= 0) && (TK[i + 1] == T_NAME)) {
+    if ((d == 0) && (k == T_NAME)) && (TK[i + 1] == T_NAME) {
       let w: i64 = TV[i];
       if ((w == K_FN) || (w == K_STRUCT)) || (((w == K_ENUM) || (w == K_CONST)) || (w == K_GLOBAL)) {
-        if PKN[g] != K_UNDER {
+        let q: i64 = TV[i + 1];
+        var mine: bool = (q >= K_TYPE) && (isbuiltin(q) || (GDM[q] == 2));
+        if g >= 0 {
+          mine = PKN[g] != K_UNDER;
+          if no(mine) { GDM[q] = 2; }
+        }
+        if mine {
           if (NPQ > 8190) || (at > (MAXSRC - 200)) { P = i; fail(22); }
-          let n: i64 = TV[i + 1];
+          let n: i64 = q;
           PQK[NPQ] = g;
           PQN[NPQ] = joined(g, n, at);
           at = (at + NLEN[PQN[NPQ]]) + 1;

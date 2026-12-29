@@ -149,8 +149,8 @@ fn s_name() {
     return;
   }
   if (l < 0) && (GK[n] == G_CONST) { fail(6); }
-  if ((l < 0) && (n >= K_MAIN)) && (GK[n] != G_FN) { fail(2); }
-  if n < K_MAIN {
+  if ((l < 0) && no(isbuiltin(n))) && (GK[n] != G_FN) { fail(2); }
+  if isbuiltin(n) {
     if no(iscallname(n)) { fail(1); }
   }
   prim();
@@ -768,10 +768,10 @@ fn put(v: i64, n: i64) {
   while i < n { DATA[DN] = x & 255; x = x >> 8; DN = DN + 1; i = i + 1; }
 }
 fn declare(n: i64, kind: i64, x: i64) {
-  if (GK[n] != 0) || (n < K_MAIN) { P = P - 1; fail(3); }
+  if (GK[n] != 0) || isbuiltin(n) { P = P - 1; fail(3); }
   GK[n] = kind;
   GX[n] = x;
-  if here() < 0 { GDM[n] = 1; }
+  if (here() < 0) && (GDM[n] == 0) { GDM[n] = 1; }
 }
 fn d_const() {
   let n: i64 = gl(name());

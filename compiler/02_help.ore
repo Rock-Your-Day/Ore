@@ -170,7 +170,7 @@ fn detail(code: i64) {
     }
   }
   if (code == 2) && (k == T_NAME) { saysimilar(TV[P]); }
-  if (code == 4) && (FW >= 0) {
+  if (code == 4) && ((FW | FG) != 0) {
     say(0); saytype(FW); say(1); saytype(FG);
     if (FW == Y_F64) && ((FG == Y_I64) || (FG == Y_F32)) { say(2); }
     if (FW == Y_F32) && ((FG == Y_I64) || (FG == Y_F64)) { say(3); }

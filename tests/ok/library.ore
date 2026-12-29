@@ -1,0 +1,75 @@
+//+ lib/text.ore
+//+ lib/sort.ore
+//+ lib/map.ore
+//= the=3 quick=1 fox=2 1
+//= 3 fox quick the
+//= 1000 499500 -1 0
+//= 500 249500 true false
+//= 1 2 2 3 5 8 9 100
+//= b1 a2 b2 a3
+//= [a][][b] [x][yy] 2
+//= -12 9223372036854775807 -9223372036854775808 none none none
+//= 2 5 -1 1 -1 0
+//= ab  |0042|  -7|00ff
+//= 1 5 7 12
+//= true true false 3
+//= mine 9
+struct Pt { x: i64, y: i64, up: bool }
+struct Named@r { name: [u8]@r, rank: i64 }
+fn by_rank[a, b](x: Named@a, y: Named@b) -> bool { return x.rank < y.rank; }
+fn nl() uses write { print("\n"); }
+fn sp() uses write { print(" "); }
+fn yes(b: bool) uses write { if b { print("true"); } else { print("false"); } }
+fn opt(o: Option[i64]@static) uses write { match o { Some(v) { print_int(v); } None { print("none"); } } }
+fn max(a: i64, b: i64) -> i64 { return 9; }       // a name of its own; the library keeps the built-in one
+fn main() -> i64 uses write {
+  region r {
+    let m: Map[[u8]@r, i64]@r = new_map[[u8]@r, i64](r);
+    let ws: list [[u8]@r]@r = words(r, copied(r, "the quick  the fox\nfox the "));
+    for i in 0..len(ws) { put(m, ws[i], get_or(m, ws[i], 0) + 1); }
+    for i in 0..size(m) { print(key_at(m, i)); print("="); print_int(value_at(m, i)); sp(); }
+    region q { let k: [u8]@q = new(q, [u8], 5); copy(k, "quick"); print_int(get_or(m, k, 0)); } nl();
+    print_int(size(m));
+    let ks: list [[u8]@r]@r = new(r, list [[u8]@r]);
+    for i in 0..size(m) { push(ks, key_at(m, i)); }
+    sort(ks, text_before);
+    for i in 0..len(ks) { sp(); print(ks[i]); } nl();
+    let n: Map[i64, i64]@r = new_map[i64, i64](r);
+    for i in 0..1000 { put(n, i * 7919, i); }
+    var s: i64 = 0;
+    for i in 0..1000 { s = s + get_or(n, i * 7919, -100000); }
+    print_int(size(n)); sp(); print_int(s); sp(); print_int(index_of(n, 5)); sp(); print_int(index_of(n, 0)); nl();
+    for i in 0..500 { let _: bool = remove(n, ((2 * i) + 1) * 7919); }
+    s = 0;
+    for i in 0..1000 { s = s + get_or(n, i * 7919, 0); }
+    print_int(size(n)); sp(); print_int(s); sp(); yes(has(n, 7919 * 2)); sp(); yes(has(n, 7919)); nl();
+    let h: list [i64]@r = new(r, list [i64]);
+    let xs: [i64]@static = flat(NUMS);
+    for i in 0..len(xs) { heap_push(h, xs[i], up); }
+    while len(h) > 0 { print_int(heap_pop(h, up)); if len(h) > 0 { sp(); } } nl();
+    let p: [Named@r]@r = new(r, [Named@r], 4);
+    p[0] = Named("a", 2); p[1] = Named("b", 1); p[2] = Named("b", 2); p[3] = Named("a", 3);
+    sort(p, by_rank);
+    for i in 0..4 { if i > 0 { sp(); } print(p[i].name); print_int(p[i].rank); } nl();
+    let c: list [[u8]@static]@r = split(r, "a,,b", ',');
+    for i in 0..len(c) { print("["); print(c[i]); print("]"); } sp();
+    let d: list [[u8]@static]@r = lines(r, "x\r\nyy\n");
+    for i in 0..len(d) { print("["); print(d[i]); print("]"); } sp(); print_int(len(d)); nl();
+    opt(to_int("-12")); sp(); opt(to_int("9223372036854775807")); sp(); opt(to_int("-9223372036854775808")); sp();
+    opt(to_int("9223372036854775808")); sp(); opt(to_int("")); sp(); opt(to_int("1x")); nl();
+    print_int(find("hello", "ll", 0)); sp(); print_int(find("ababac", "c", 3)); sp(); print_int(find("aaa", "ab", 0)); sp();
+    print_int(compare("b", "ab")); sp(); print_int(compare("a", "ab")); sp(); print_int(compare("ab", "ab")); nl();
+    let o: list [u8]@r = new(r, list [u8]);
+    add_text_wide(o, "ab", 4); push(o, '|'); add_int_wide(o, 42, 4, '0'); push(o, '|'); add_int_wide(o, -7, 4, ' '); push(o, '|'); add_hex(o, 255, 4);
+    print(o); nl();
+    let in_: Reader@r = reader(r, "1 5\n 7 \nrest of\n12");
+    print_int(next_int_or(in_, 0)); sp(); print_int(next_int_or(in_, 0)); sp(); print_int(next_int_or(in_, 0));
+    let _: [u8]@r = line_or(in_, ""); assert(equal(line_or(in_, ""), "rest of")); sp(); print_int(next_int_or(in_, 0)); assert(at_end(in_)); nl();
+    let g: Map[Pt, i64]@r = new_map[Pt, i64](r);
+    put(g, Pt(1, 2, true), 3);
+    yes(has(g, Pt(1, 2, true))); sp(); yes(equal(Pt(1, 2, true), Pt(1, 2, true))); sp(); yes(has(g, Pt(1, 2, false))); sp(); print_int(get_or(g, Pt(1, 2, true), 0)); nl();
+    print("mine "); print_int(max(1, 2)); nl();
+  }
+  return 0;
+}
+global NUMS: [i64: 8] = [5, 2, 9, 1, 8, 3, 2, 100];
