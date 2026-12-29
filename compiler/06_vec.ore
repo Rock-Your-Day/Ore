@@ -1,0 +1,853 @@
+//@compiler/06_vec.ore
+// Vector code for loops. One round of the new loop runs several rounds of 'for i in lo..hi' side by side, one in each
+// lane. Only where that cannot be told apart from the plain loop: no float sum is reordered, memory that may overlap
+// is checked before the loop starts, and rounds that would stop the program are left to the plain loop, which stays
+// behind the vector loop. Every value is the same in all lanes (kind 0), or grows by a fixed step from lane to lane
+// (kind 1), or is held in a vector (kind 2). Where lanes take different ways, a mask says which of them are here;
+// those that have jumped ahead wait at the label they jumped to.
+const X_ADD: i64 = 1;      // operations of O_VX on 64-bit lanes
+const X_SUB: i64 = 2;
+const X_MUL: i64 = 3;
+const X_AND: i64 = 4;
+const X_OR: i64 = 5;
+const X_XOR: i64 = 6;
+const X_SHL: i64 = 7;      // by the constant K >> 8
+const X_SHR: i64 = 8;
+const X_LSHR: i64 = 9;
+const X_SHLV: i64 = 10;    // by lanes
+const X_SHRV: i64 = 11;
+const X_LSHRV: i64 = 12;
+const X_MIN: i64 = 13;
+const X_MAX: i64 = 14;
+const X_SPLAT: i64 = 15;   // every lane = a
+const X_STEP: i64 = 16;    // lane n = n * (K >> 8)
+const X_I2F: i64 = 17;
+const X_F2I: i64 = 18;
+const X_ALL: i64 = 19;     // integer = all lanes combined with operation K >> 8
+const X_SET: i64 = 20;     // lanes 1 or 0 = a cc b, cc in K >> 8, type T
+
+global WK: [i64: 40000];   // kind
+global WS: [i64: 40000];   // step from lane to lane
+global WD: [i64: 40000];   // 1 = defined inside the loop
+global WV: [i64: 40000];   // copy in the vector loop: scalar
+global WW: [i64: 40000];   // and vector
+global WO: [i64: 40000];   // copy computed before the loop
+global WB: [i64: 40000];   // vector made from a scalar, valid while
+global WBS: [i64: 40000];  // this stamp is the present one
+global WST: i64;
+global USZ: [i64: 40000];  // last use
+global LBP: [i64: 60000];  // position of a label
+global LBN: [i64: 60000];  // its copy
+global PM: [i64: 60000];   // 1 = some lanes may not be here
+global DV: [i64: 60000];   // 1 = lanes part here
+global MV: [i64: 60000];   // 1 = lanes that are not here keep the old value
+global RDP: [i64: 60000];  // 1 = adds to a result of the whole loop
+global DTL: [i64: 16];     // labels that lanes wait at; label n uses mask register n + 2
+global NDT: i64;
+global PDN: [i64: 16];     // 1 = lanes may wait there now
+global WL: i64;            // the loop, its counter and its end
+global WI: i64;
+global WH: i64;
+global WBAD: i64;
+global W32: i64;           // 1 = lanes are f32
+global WN: i64;            // lanes
+global MAC: [i64: 64];     // instructions that use memory
+global NMA: i64;
+global WOK: [i64: 4096];   // loops that get vector code
+
+fn wmasks() -> bool { return (ARCHV == 0) && (VLV == 16); }
+fn same(v: i64, n: i64) -> bool {
+  // can v be computed before the loop?
+  if fixed(v, WL) { return 1 == 1; }
+  if (DCT[v] != 1) || (n == 0) { return 1 == 0; }
+  let i: i64 = DPO[v];
+  let o: i64 = IO[i];
+  if ((o == O_LD) || (o > O_LASTPURE)) || (((o == O_DIV) || (o == O_REM)) && (VC[v] == 0)) { return 1 == 0; }
+  return same(IA[i], n - 1) && (same(IB[i], n - 1) && same(IC[i], n - 1));
+}
+fn jnew(o: i64, t: i64, c: i64, a: i64, b: i64, k: i64, like: i64) -> i64 {
+  let r: i64 = nv(c);
+  jput(o, t, r, a, b, 0 - 1, k, like);
+  return r;
+}
+fn before(v: i64) -> i64 {
+  // v, computed before the loop
+  if fixed(v, WL) { return v; }
+  if WO[v] >= 0 { return WO[v]; }
+  let i: i64 = DPO[v];
+  let a: i64 = before(IA[i]);
+  let b: i64 = before(IB[i]);
+  let c: i64 = before(IC[i]);
+  let r: i64 = nv(VC[v]);
+  VLO[r] = VLO[v];
+  VHI[r] = VHI[v];
+  jput(IO[i], IT[i], r, a, b, c, IK[i], i);
+  WO[v] = r;
+  return r;
+}
+fn along(v: i64, n: i64) -> bool {
+  // is v the counter plus something that can be computed before the loop?
+  if v == WI { return 1 == 1; }
+  if n == 0 { return 1 == 0; }
+  if (WD[v] == 0) || (DCT[v] != 1) { return 1 == 0; }
+  let i: i64 = DPO[v];
+  if IO[i] == O_MOV { return along(IA[i], n - 1); }
+  if IO[i] == O_ADD { return (along(IA[i], n - 1) && same(IB[i], 8)) || (along(IB[i], n - 1) && same(IA[i], 8)); }
+  if IO[i] == O_SUB { return along(IA[i], n - 1) && same(IB[i], 8); }
+  return 1 == 0;
+}
+fn ahead(v: i64) -> i64 {
+  // that something, computed before the loop; -1 for nothing
+  if v == WI { return 0 - 1; }
+  let i: i64 = DPO[v];
+  if IO[i] == O_MOV { return ahead(IA[i]); }
+  var x: i64 = IA[i];
+  var y: i64 = IB[i];
+  if (IO[i] == O_ADD) && no(along(x, 8)) { x = IB[i]; y = IA[i]; }
+  let u: i64 = ahead(x);
+  let w: i64 = before(y);
+  if u < 0 { if IO[i] == O_ADD { return w; } return jnew(O_SUB, Y_I64, 0, kc(0), w, 0, i); }
+  return jnew(IO[i], Y_I64, 0, u, w, 0, i);
+}
+fn inside(p: i64) -> bool { return (p > OLA[WL]) && (p < OLZ[WL]); }
+fn counted(v: i64) -> i64 {
+  // the loop inside this one that v counts, from and to values known before; -1 if there is none
+  if (VM[v] != 2) || (WD[v] == 0) { return 0 - 1; }
+  var m: i64 = OLI[DHD[v]];
+  if m < 0 { return m; }
+  let z: i64 = OLZ[m];
+  if (m == WL) || no((IO[z - 1] == O_BRC) && ((IA[z - 1] == v) && (ID[z - 1] == C_LT))) { return 0 - 1; }
+  if no(same(IB[z - 1], 8)) { return 0 - 1; }
+  // its first value: the definition before the loop
+  var i: i64 = DHD[v];
+  var n: i64 = 0;
+  while i >= 0 {
+    if i < OLA[m] { if (IO[i] != O_MOV) || no(same(IA[i], 8)) { return 0 - 1; } n = n + 1; }
+    i = DNX[i];
+  }
+  if n != 1 { return 0 - 1; }
+  return m;
+}
+fn bounded(v: i64, n: i64) -> bool {
+  // are the smallest and the largest value of v known before the loop?
+  if same(v, 8) { return 1 == 1; }
+  if counted(v) >= 0 { return 1 == 1; }
+  if ((DCT[v] != 1) || (n == 0)) || (WD[v] == 0) { return 1 == 0; }
+  let i: i64 = DPO[v];
+  if IO[i] == O_ADD { return (bounded(IA[i], n - 1) && same(IB[i], 8)) || (bounded(IB[i], n - 1) && same(IA[i], 8)); }
+  if IO[i] == O_SUB { return bounded(IA[i], n - 1) && same(IB[i], 8); }
+  return 1 == 0;
+}
+global BLO: i64;
+global BHI: i64;
+fn limits(v: i64) {
+  if same(v, 8) { BLO = before(v); BHI = BLO; return; }
+  let m: i64 = counted(v);
+  if m >= 0 {
+    var i: i64 = DHD[v];
+    while i >= OLA[m] { i = DNX[i]; }
+    BLO = before(IA[i]);
+    BHI = before(IB[OLZ[m] - 1]);
+    return;
+  }
+  let i: i64 = DPO[v];
+  var x: i64 = IA[i];
+  var y: i64 = IB[i];
+  if (IO[i] == O_ADD) && no(bounded(x, 8) && same(y, 8)) { x = IB[i]; y = IA[i]; }
+  limits(x);
+  let w: i64 = before(y);
+  let l: i64 = BLO;
+  let h: i64 = BHI;
+  BLO = jnew(IO[i], Y_I64, 0, l, w, 0, i);
+  BHI = jnew(IO[i], Y_I64, 0, h, w, 0, i);
+}
+
+// ---- may the loop run in lanes? ----
+fn kind(v: i64) -> i64 { if v < 0 { return 0; } if WD[v] == 0 { return 0; } return WK[v]; }
+fn lanestep(v: i64) -> i64 { if v < 0 { return 0; } if WD[v] == 0 { return 0; } if WK[v] == 1 { return WS[v]; } return 0; }
+fn waitat(k: i64) -> i64 {
+  // the number of label k among those that lanes wait at
+  var i: i64 = 0;
+  while i < NDT { if DTL[i] == k { return i; } i = i + 1; }
+  if NDT > 4 { WBAD = 1; return 0; }
+  DTL[NDT] = k;
+  PDN[NDT] = 0;
+  NDT = NDT + 1;
+  return NDT - 1;
+}
+fn waiting() -> bool { var i: i64 = 0; while i < NDT { if PDN[i] == 1 { return 1 == 1; } i = i + 1; } return 1 == 0; }
+fn waitbetween(p: i64, q: i64) -> bool {
+  var i: i64 = 0;
+  while i < NDT { if (PDN[i] == 1) && ((LBP[DTL[i]] > p) && (LBP[DTL[i]] < q)) { return 1 == 1; } i = i + 1; }
+  return 1 == 0;
+}
+fn readlater(d: i64) -> bool {
+  // may a lane that waits now still read variable d?
+  var i: i64 = 0;
+  while i < NDT {
+    if PDN[i] == 1 {
+      // it goes on at the label, or, if that is in a loop, anywhere in the outermost one
+      var s: i64 = LBP[DTL[i]];
+      var m: i64 = OLI[s];
+      while m != WL { s = OLA[m]; m = OLP[m]; }
+      if USZ[d] >= s { return 1 == 1; }
+    }
+    i = i + 1;
+  }
+  return 1 == 0;
+}
+fn kindof(i: i64) -> i64 {
+  // kind of the result of instruction i; its step goes to PK
+  let o: i64 = IO[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let ka: i64 = kind(a);
+  let kb: i64 = kind(b);
+  PK = 0;
+  if ((ka == 0) && (kb == 0)) && (kind(IC[i]) == 0) { return 0; }
+  if (ka == 2) || ((kb == 2) || (kind(IC[i]) > 0)) { return 2; }
+  if (o == O_MOV) || (o == O_ADD) { PK = lanestep(a) + lanestep(b); }
+  else if o == O_SUB { PK = lanestep(a) - lanestep(b); }
+  else if o == O_LEA { PK = lanestep(a) + (lanestep(b) * (IK[i] & 15)); }
+  else if ((o == O_MUL) || (o == O_SHL)) && (VK[b] == 1) {
+    if (VLO[b] > 0) && (VLO[b] < 1000000) { if o == O_MUL { PK = lanestep(a) * VLO[b]; } else if VLO[b] < 20 { PK = lanestep(a) << VLO[b]; } else { return 2; } }
+    else { return 2; }
+  }
+  else { return 2; }
+  if PK == 0 { return 0; }
+  if (PK > 1000000000) || (PK < (0 - 1000000000)) { return 2; }
+  return 1;
+}
+global WCH: i64;           // something changed
+fn setkind(d: i64, k: i64, s: i64) {
+  var q: i64 = k;
+  if (q == 1) && (DCT[d] != 1) { q = 2; }        // variables are the same in all lanes or in a vector
+  if q > WK[d] { WK[d] = q; WS[d] = s; WCH = 1; }
+}
+fn bad() { WBAD = 1; }
+fn wscan() {
+  // one pass over the loop: kinds of all results, and where lanes part
+  let a: i64 = OLA[WL];
+  let z: i64 = OLZ[WL] - 3;
+  var i: i64 = 0;
+  while i < NDT { PDN[i] = 0; i = i + 1; }
+  i = a + 1;
+  while (i <= z) && (WBAD == 0) {
+    let o: i64 = IO[i];
+    if o == O_LABEL {
+      var j: i64 = 0;
+      while j < NDT { if DTL[j] == IK[i] { PDN[j] = 0; } j = j + 1; }
+    }
+    if o == O_LOOP {
+      // lanes may have left it in an earlier round
+      let m: i64 = OLI[i];
+      var j: i64 = i;
+      while j < OLZ[m] { if DV[j] == 1 { if LBP[IK[j]] > OLZ[m] { PDN[waitat(IK[j])] = 1; } } j = j + 1; }
+    }
+    PM[i] = 0;
+    if waiting() { PM[i] = 1; }
+    if (o == O_BR) || (o == O_BRC) {
+      let t: i64 = LBP[IK[i]];
+      if no(inside(t)) || (t > z) { bad(); }
+      else if (IO[t] != O_LABEL) && (IO[t] != O_LOOP) { bad(); }
+      else {
+        var part: bool = 1 == 0;
+        if o == O_BRC { part = (kind(IA[i]) > 0) || (kind(IB[i]) > 0); }
+        if part && (t <= i) { bad(); }
+        if (no(part) && (PM[i] == 1)) && (t > i) {
+          // all lanes that are here jump together; not over a label where others wait
+          if waitbetween(i, t) { if o == O_BR { part = 1 == 1; } else { bad(); } }
+        }
+        if part {
+          if DV[i] == 0 { DV[i] = 1; WCH = 1; }
+          PDN[waitat(IK[i])] = 1;
+        }
+      }
+    }
+    else if o == O_TRC {
+      if (kind(IA[i]) == 0) && (kind(IB[i]) == 0) { if PM[i] == 1 { bad(); } }
+      else if no((ID[i] == C_UGE) && (((kind(IA[i]) == 1) && (lanestep(IA[i]) == 1)) && (along(IA[i], 8) && same(IB[i], 8)))) { bad(); }
+    }
+    else if o == O_ST {
+      if ((kind(IA[i]) == 2) || (kind(IB[i]) == 2)) || ((lanestep(IA[i]) + (lanestep(IB[i]) * (IK[i] & 15))) != esize(IT[i])) { bad(); }
+    }
+    else if hasd(o) {
+      let d: i64 = ID[i];
+      if RDP[i] == 1 { setkind(d, 2, 0); }
+      else {
+        var k: i64 = 0;
+        PK = 0;
+        if o == O_LD {
+          let s: i64 = lanestep(IA[i]) + (lanestep(IB[i]) * (IK[i] & 15));
+          if (kind(IA[i]) == 2) || (kind(IB[i]) == 2) { bad(); }
+          else if s != 0 { if s != esize(IT[i]) { bad(); } k = 2; }
+          else if PM[i] == 1 { bad(); }
+        }
+        else { k = kindof(i); }
+        if ((k == 0) && (PM[i] == 1)) && (((o == O_DIV) || (o == O_REM)) && (VC[d] == 0)) { bad(); }
+        if (PM[i] == 1) && (DCT[d] != 1) { if readlater(d) { k = 2; if MV[i] == 0 { MV[i] = 1; WCH = 1; } } }
+        setkind(d, k, PK);
+      }
+    }
+    i = i + 1;
+  }
+}
+fn isresult(d: i64, p: i64) -> bool {
+  // instruction p is the only one in the loop that uses or changes d, and lanes can be added up in any order
+  let o: i64 = IO[p];
+  if VC[d] != 0 { return 1 == 0; }
+  if no(((o == O_ADD) || (o == O_SUB)) || (((o == O_AND) || (o == O_OR)) || ((o == O_XOR) || ((o == O_MIN) || (o == O_MAX))))) { return 1 == 0; }
+  if ((o != O_ADD) && (o != O_SUB)) && (ARCHV == 1) { return 1 == 0; }
+  if ((o == O_MIN) || (o == O_MAX)) && (VLV != 16) { return 1 == 0; }
+  if (IA[p] == d) == (IB[p] == d) { return 1 == 0; }
+  if (o == O_SUB) && (IA[p] != d) { return 1 == 0; }
+  var i: i64 = OLA[WL] + 1;
+  while i < OLZ[WL] {
+    if i != p {
+      if ((IA[i] == d) || (IB[i] == d)) || (IC[i] == d) { return 1 == 0; }
+      if hasd(IO[i]) { if ID[i] == d { return 1 == 0; } }
+    }
+    i = i + 1;
+  }
+  return 1 == 1;
+}
+fn wvariables() {
+  // variables from outside the loop may only collect results; the others start anew in every round
+  var i: i64 = OLA[WL] + 1;
+  while i < (OLZ[WL] - 2) {
+    RDP[i] = 0;
+    if hasd(IO[i]) {
+      let d: i64 = ID[i];
+      var out: bool = USZ[d] > OLZ[WL];
+      var j: i64 = DHD[d];
+      while j >= 0 { if no(inside(j)) { out = 1 == 1; } j = DNX[j]; }
+      if out { if isresult(d, i) { RDP[i] = 1; } else { bad(); return; } }
+    }
+    i = i + 1;
+  }
+}
+fn wtype(t: i64, k: i64) {
+  // notes that lanes of type t are needed: k = 0 for a result, 1 where memory holds the type
+  if t == Y_F32 { if W32 == 0 { bad(); } W32 = 1; } else { if W32 == 1 { bad(); } W32 = 0; }
+}
+fn xint(i: i64) -> i64 {
+  // the O_VX operation for an integer operation, 0 if there is none here
+  let o: i64 = IO[i];
+  let full: bool = wmasks();
+  if o == O_ADD { return X_ADD; }
+  if o == O_SUB { return X_SUB; }
+  if o == O_AND { return X_AND; }
+  if o == O_OR { return X_OR; }
+  if o == O_XOR { return X_XOR; }
+  if (o == O_MUL) && full { return X_MUL; }
+  if (o == O_MIN) && full { return X_MIN; }
+  if (o == O_MAX) && full { return X_MAX; }
+  if (o == O_SHL) || ((o == O_SHR) || (o == O_LSHR)) {
+    if VK[IB[i]] == 1 {
+      if (VLO[IB[i]] & 63) == 0 { return 0; }
+      if o == O_SHL { return X_SHL; }
+      if o == O_LSHR { return X_LSHR; }
+      if full || (ARCHV == 1) { return X_SHR; }
+      return 0;
+    }
+    if full { return (X_SHLV + o) - O_SHL; }
+  }
+  return 0;
+}
+fn wsteps(v: i64) {
+  // v is needed in a vector
+  if kind(v) == 1 { if no(wmasks()) { if (lanestep(v) != 1) && (ARCHV == 0) { bad(); } } }
+}
+fn wops() {
+  // is there a vector form of everything? Also finds the type of the lanes
+  W32 = 0 - 1;
+  var work: i64 = 0;
+  var i: i64 = OLA[WL] + 1;
+  while (i <= (OLZ[WL] - 3)) && (WBAD == 0) {
+    let o: i64 = IO[i];
+    let t: i64 = IT[i];
+    if DV[i] == 1 { if no(wmasks()) { bad(); } if o == O_BRC { wtype(t, 0); wsteps(IA[i]); wsteps(IB[i]); } }
+    else if o == O_ST {
+      wtype(t, 1);
+      wsteps(IC[i]);
+      if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { bad(); }
+      work = work + 1;
+    }
+    else if hasd(o) {
+      let d: i64 = ID[i];
+      if (o != O_LD) && ((o > O_LASTPURE) || (VC[d] == 2)) { bad(); }
+      if (WK[d] == 2) && (WBAD == 0) {
+        work = work + 1;
+        if o != O_LD { wsteps(IA[i]); if IB[i] >= 0 { wsteps(IB[i]); } if IC[i] >= 0 { wsteps(IC[i]); } }
+        if o == O_LD {
+          wtype(t, 1);
+          if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { if (ARCHV == 1) || (t == Y_I32) { bad(); } }
+        }
+        else if o == O_MOV { wtype(t, 0); }
+        else if (o == O_I2F) || (o == O_F2I) { if (t == Y_F32) || no(wmasks() || (ARCHV == 1)) { bad(); } if (VC[d] == 1) || (VC[IA[i]] == 1) { bad(); } wtype(Y_I64, 0); }
+        else if (o == O_BITS) || (o == O_FBITS) { if (VC[d] == 1) || (VC[IA[i]] == 1) { bad(); } wtype(Y_I64, 0); }
+        else if o == O_SET { if no(wmasks()) || (t == Y_F32) { bad(); } wtype(t, 0); }
+        else if (o == O_LEA) || ((o == O_CVT) || (o > O_FMA)) { bad(); }
+        else if VC[d] == 0 { if xint(i) == 0 { bad(); } wtype(Y_I64, 0); }
+        else { wtype(t, 0); }
+      }
+    }
+    i = i + 1;
+  }
+  if (work == 0) || (W32 < 0) { bad(); }
+  WN = VLV;
+  if W32 != 1 { WN = VLV / 2; }
+  if (ARCHV == 1) && ((W32 != 1) && (work < 4)) { bad(); }
+}
+global PRA: [i64: 32];     // pairs of memory places to compare before the loop starts
+global PRB: [i64: 32];
+global NPR: i64;
+fn moves(i: i64) -> bool { return (kind(IA[i]) == 1) || (kind(IB[i]) == 1); }
+fn extent(i: i64) -> bool {
+  // can the memory that instruction i uses during the whole loop be told before it?
+  if no(same(IA[i], 8)) { return 1 == 0; }
+  if moves(i) { return along(IB[i], 8); }
+  if IB[i] < 0 { return 1 == 1; }
+  return bounded(IB[i], 8);
+}
+fn wmemory() {
+  // what a round writes must not be read or written by other rounds in another order than before
+  NMA = 0;
+  NPR = 0;
+  var i: i64 = OLA[WL] + 1;
+  while i <= (OLZ[WL] - 3) {
+    if (IO[i] == O_LD) || (IO[i] == O_ST) { if NMA > 60 { bad(); return; } MAC[NMA] = i; NMA = NMA + 1; }
+    i = i + 1;
+  }
+  var s: i64 = 0;
+  while s < NMA {
+    let p: i64 = MAC[s];
+    var x: i64 = 0;
+    if IO[p] == O_ST {
+      while x < NMA {
+        let q: i64 = MAC[x];
+        if (x != s) && ((IO[q] == O_LD) || (x > s)) {
+          if ((IA[p] == IA[q]) && (IB[p] == IB[q])) && (moves(p) && moves(q)) {
+            // the same memory at a fixed distance
+            let dp: i64 = IK[p] >> 4;
+            let dq: i64 = IK[q] >> 4;
+            var far: i64 = dp - dq;
+            if far < 0 { far = 0 - far; }
+            if (IT[p] != IT[q]) && (esize(IT[p]) != esize(IT[q])) { bad(); }
+            if (far != 0) && (far < (WN * esize(IT[p]))) {
+              // the higher address belongs to a later round, so it must come first within the round
+              if (dp > dq) != (p < q) { bad(); }
+              if (OLI[p] != WL) || (OLI[q] != WL) { bad(); }
+            }
+          }
+          else {
+            if no(extent(p)) || no(extent(q)) { bad(); return; }
+            // each place once
+            var r: i64 = 0;
+            while r < NPR { if ((IA[PRA[r]] == IA[p]) && (IB[PRA[r]] == IB[p])) && ((IK[PRA[r]] == IK[p]) && ((IA[PRB[r]] == IA[q]) && ((IB[PRB[r]] == IB[q]) && (IK[PRB[r]] == IK[q])))) { r = 1000; } r = r + 1; }
+            if r < 1000 {
+              if NPR > 11 { bad(); return; }
+              PRA[NPR] = p;
+              PRB[NPR] = q;
+              NPR = NPR + 1;
+            }
+          }
+        }
+        x = x + 1;
+      }
+    }
+    s = s + 1;
+  }
+}
+fn wclear(l: i64) {
+  var i: i64 = OLA[l];
+  while i <= OLZ[l] {
+    if hasd(IO[i]) { let d: i64 = ID[i]; WD[d] = 0; WK[d] = 0; WS[d] = 0; WO[d] = 0 - 1; }
+    i = i + 1;
+  }
+}
+fn wtry(l: i64) -> bool {
+  let a: i64 = OLA[l];
+  let z: i64 = OLZ[l];
+  if ((z - a) < 5) || ((z - a) > 400) { return 1 == 0; }
+  if (NVR > 25000) || (NI > 30000) { return 1 == 0; }
+  if no((IO[z - 1] == O_BRC) && ((IT[z - 1] == Y_I64) && ((ID[z - 1] == C_LT) && (IK[z - 1] == IK[a])))) { return 1 == 0; }
+  WL = l;
+  WI = IA[z - 1];
+  WH = IB[z - 1];
+  WBAD = 0;
+  NDT = 0;
+  if ((VM[WI] != 2) || (IO[z - 2] != O_ADD)) || ((ID[z - 2] != WI) || (IA[z - 2] != WI)) { return 1 == 0; }
+  if ((VK[IB[z - 2]] == 0) || (VLO[IB[z - 2]] != 1)) || ((IO[z - 3] != O_LABEL) || no(fixed(WH, l))) { return 1 == 0; }
+  if (VLO[WI] > (0 - INF)) && ((VHI[WI] < INF) && ((VHI[WI] - VLO[WI]) < 7)) { return 1 == 0; }
+  if OLC[l] == 1 { return 1 == 0; }
+  var i: i64 = a + 1;
+  while i < (z - 2) {
+    let o: i64 = IO[i];
+    if (o >= O_LASTPURE) && no((((o == O_LD) || (o == O_ST)) || ((o == O_LABEL) || (o == O_BR))) || (((o == O_BRC) || (o == O_LOOP)) || ((o == O_ENDL) || ((o == O_TRC) || (o == O_IF))))) { return 1 == 0; }
+    DV[i] = 0;
+    MV[i] = 0;
+    i = i + 1;
+  }
+  wclear(l);
+  i = a + 1;
+  while i < z { if hasd(IO[i]) { WD[ID[i]] = 1; } i = i + 1; }
+  WK[WI] = 1;
+  WS[WI] = 1;
+  wvariables();
+  WCH = 1;
+  var n: i64 = 0;
+  while (WCH == 1) && (WBAD == 0) { WCH = 0; wscan(); n = n + 1; if n > 30 { bad(); } }
+  if WBAD == 0 { wops(); }
+  if WBAD == 0 { wmemory(); }
+  return WBAD == 0;
+}
+
+// ---- the vector loop ----
+global SPV: [i64: 256];    // vectors made before the loop: the value or the step they stand for
+global SPK: [i64: 256];    // 0 the value of a vreg, 1 a step
+global SPW: [i64: 256];
+global NSP: i64;
+global WTL: i64;           // 1 = the last rounds, fewer than there are lanes
+fn wcls() -> i64 { if W32 == 1 { return 2; } return 4; }
+fn fill(v: i64, i: i64) -> i64 {
+  // all lanes = v
+  if W32 == 1 { return jnew(O_SPLAT, Y_F32, 2, v, 0 - 1, 0, i); }
+  return jnew(O_VX, Y_I64, 4, v, 0 - 1, X_SPLAT, i);
+}
+fn early(k: i64, v: i64) -> i64 {
+  // the vector made before the loop for v, or -1
+  var i: i64 = 0;
+  while i < NSP {
+    if SPK[i] == k {
+      if SPV[i] == v { return SPW[i]; }
+      if k == 0 { if ((VK[v] == 1) && (VK[SPV[i]] == 1)) && ((VLO[v] == VLO[SPV[i]]) && (VC[v] == VC[SPV[i]])) { return SPW[i]; } }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn prepare(v: i64, i: i64) {
+  // makes it, if v is needed as a vector and known before the loop
+  if v < 0 { return; }
+  let k: i64 = kind(v);
+  if (k == 2) || (NSP > 250) { return; }
+  var w: i64 = 0 - 1;
+  if (k == 0) && fixed(v, WL) {
+    if early(0, v) >= 0 { return; }
+    w = fill(v, i);
+    SPK[NSP] = 0; SPV[NSP] = v; SPW[NSP] = w; NSP = NSP + 1;
+  }
+  if k == 1 {
+    if early(1, WS[v]) >= 0 { return; }
+    w = jnew(O_VX, Y_I64, 4, 0 - 1, 0 - 1, X_STEP + (WS[v] * 256), i);
+    SPK[NSP] = 1; SPV[NSP] = WS[v]; SPW[NSP] = w; NSP = NSP + 1;
+  }
+}
+fn sv(v: i64) -> i64 {
+  // v in the vector loop: the value all lanes share, or that of the first lane
+  if v < 0 { return v; }
+  if (WD[v] == 0) || (v == WI) { return v; }
+  if WV[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VM[r] = VM[v]; WV[v] = r; }
+  return WV[v];
+}
+fn wv(v: i64, i: i64) -> i64 {
+  // v as a vector
+  if v < 0 { return v; }
+  let k: i64 = kind(v);
+  if k == 2 { if WW[v] < 0 { WW[v] = nv(wcls()); VM[WW[v]] = VM[v]; } return WW[v]; }
+  if k == 0 { let e: i64 = early(0, v); if e >= 0 { return e; } }
+  if (WB[v] >= 0) && (WBS[v] == WST) { return WB[v]; }
+  var w: i64 = fill(sv(v), i);
+  if k == 1 { w = jnew(O_VX, Y_I64, 4, w, early(1, WS[v]), X_ADD, i); }
+  WB[v] = w;
+  WBS[v] = WST;
+  return w;
+}
+const K_ZERO: i64 = 0;     // operations of O_KOP
+const K_OR: i64 = 1;       // d = a | b
+const K_WITHOUT: i64 = 2;  // d = b without a
+const K_ONES: i64 = 3;
+const K_SAME: i64 = 4;
+fn kop(o: i64, d: i64, a: i64, b: i64, i: i64) { jput(O_KOP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, (o * 512) + ((d * 64) + ((a * 8) + b)), i); }
+fn masked(i: i64) -> i64 { if (WTL == 1) || (PM[i] == 1) { return 64; } return 0; }
+fn relabel(k: i64) -> i64 { if LBN[k] < 0 { LBN[k] = label(); } return LBN[k]; }
+fn wins(i: i64) {
+  // the vector form of instruction i
+  let o: i64 = IO[i];
+  let t: i64 = IT[i];
+  if (o == O_NOP) || (o == O_IF) { return; }
+  if o == O_LABEL {
+    WST = WST + 1;
+    jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, relabel(IK[i]), i);
+    var j: i64 = 0;
+    while j < NDT { if DTL[j] == IK[i] { kop(K_OR, 1, 1, j + 2, i); kop(K_ZERO, j + 2, 0, 0, i); } j = j + 1; }
+    return;
+  }
+  if o == O_LOOP { WST = WST + 1; jput(o, 0, relabel(ID[i]), 0 - 1, relabel(IB[i]), 0 - 1, relabel(IK[i]), i); return; }
+  if o == O_ENDL { WST = WST + 1; jput(o, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, relabel(IK[i]), i); return; }
+  if DV[i] == 1 {
+    let w: i64 = waitat(IK[i]) + 2;
+    if o == O_BR { kop(K_OR, w, w, 1, i); kop(K_ZERO, 1, 0, 0, i); return; }
+    jput(O_VCMP, t, ID[i], wv(IA[i], i), wv(IB[i], i), 0 - 1, 7 + 8, i);
+    kop(K_OR, w, w, 7, i);
+    kop(K_WITHOUT, 1, 7, 1, i);
+    return;
+  }
+  if (o == O_BR) || (o == O_BRC) {
+    let back: bool = LBP[IK[i]] < i;
+    if back && (PM[i] == 1) {
+      // another round only while there are lanes in the loop
+      if o == O_BR { jput(O_KBR, 0, 1, 0 - 1, 0 - 1, 0 - 1, relabel(IK[i]), i); return; }
+      jput(O_KBR, 0, 0, 0 - 1, 0 - 1, 0 - 1, relabel(ID[OLA[OLI[i]]]), i);
+    }
+    if o == O_BR { jput(o, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, relabel(IK[i]), i); }
+    else { jput(o, t, ID[i], sv(IA[i]), sv(IB[i]), 0 - 1, relabel(IK[i]), i); }
+    return;
+  }
+  if o == O_TRC {
+    if (kind(IA[i]) == 0) && (kind(IB[i]) == 0) { jput(o, t, ID[i], sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i); }
+    return;
+  }
+  if o == O_ST { let v: i64 = wv(IC[i], i); jput(O_WST, t + masked(i), 0 - 1, sv(IA[i]), sv(IB[i]), v, IK[i], i); return; }
+  let d: i64 = ID[i];
+  if RDP[i] == 1 {
+    var x: i64 = IA[i];
+    if x == d { x = IB[i]; }
+    var q: i64 = xint(i);
+    if q == X_SUB { q = X_ADD; }
+    x = wv(x, i);
+    if masked(i) > 0 { let r: i64 = jnew(O_VX, Y_I64, 4, WW[d], x, q, i); jput(O_VSEL, Y_I64, WW[d], r, WW[d], 0 - 1, 1, i); }
+    else { jput(O_VX, Y_I64, WW[d], WW[d], x, 0 - 1, q, i); }
+    return;
+  }
+  if WK[d] < 2 {
+    jput(o, t, sv(d), sv(IA[i]), sv(IB[i]), sv(IC[i]), IK[i], i);
+    if DCT[d] != 1 { WBS[d] = 0; }
+    return;
+  }
+  if o == O_LD { let r: i64 = wv(d, i); jput(O_WLD, t + masked(i), r, sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i); return; }
+  let a: i64 = wv(IA[i], i);
+  var b: i64 = 0 - 1;
+  var k: i64 = 0;
+  let w: i64 = wv(d, i);
+  var r: i64 = w;
+  if MV[i] == 1 { r = nv(wcls()); }
+  if ((o == O_I2F) || (o == O_F2I)) || (o == O_SET) {
+    k = X_I2F;
+    if o == O_F2I { k = X_F2I; }
+    if o == O_SET { b = wv(IB[i], i); k = X_SET + (IK[i] * 256); }
+    jput(O_VX, t, r, a, b, 0 - 1, k, i);
+  }
+  else if (o == O_BITS) || (o == O_FBITS) { jput(O_MOV, Y_F64, r, a, 0 - 1, 0 - 1, 0, i); }
+  else if (VC[d] == 0) && (o != O_MOV) {
+    k = xint(i);
+    if (k >= X_SHL) && (k <= X_LSHR) { k = k + ((VLO[IB[i]] & 63) * 256); } else { b = wv(IB[i], i); }
+    jput(O_VX, Y_I64, r, a, b, 0 - 1, k, i);
+  }
+  else { b = wv(IB[i], i); let c: i64 = wv(IC[i], i); jput(o, t, r, a, b, c, 0, i); }
+  if MV[i] == 1 { jput(O_VSEL, t, w, r, w, 0 - 1, 1, i); }
+}
+fn wbody(tail: i64) {
+  // one vector round
+  let a: i64 = OLA[WL];
+  let z: i64 = OLZ[WL] - 3;
+  WTL = tail;
+  WST = WST + 1;
+  var i: i64 = a + 1;
+  while i <= z {
+    if hasd(IO[i]) { if RDP[i] == 0 { let d: i64 = ID[i]; WV[d] = 0 - 1; WW[d] = 0 - 1; WB[d] = 0 - 1; } }
+    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { LBN[IK[i]] = 0 - 1; }
+    i = i + 1;
+  }
+  WB[WI] = 0 - 1;
+  if (NDT > 0) && (tail == 0) { kop(K_ONES, 1, 0, W32, a); }
+  i = 0;
+  while i < NDT { kop(K_ZERO, i + 2, 0, 0, a); i = i + 1; }
+  i = a + 1;
+  // a variable that not all lanes set at the same time keeps its register from here on
+  while i <= z { if MV[i] == 1 { let w: i64 = wv(ID[i], i); jput(O_VX, Y_I64, w, kc(0), 0 - 1, 0 - 1, X_SPLAT, i); } i = i + 1; }
+  i = a + 1;
+  while i <= z { wins(i); i = i + 1; }
+}
+fn place1(p: i64, last: i64, end: bool) -> i64 {
+  // the first address that instruction p uses in the loop, or the one after the last
+  let base: i64 = before(IA[p]);
+  let sc: i64 = IK[p] & 15;
+  var d: i64 = IK[p] >> 4;
+  var x: i64 = IB[p];
+  if moves(p) {
+    let u: i64 = ahead(x);
+    x = WI;
+    if end { x = last; }
+    if u >= 0 { x = jnew(O_ADD, Y_I64, 0, x, u, 0, p); }
+  }
+  else if x >= 0 {
+    if same(x, 8) { x = before(x); if end { d = d + esize(IT[p]); } }
+    else {
+      limits(x);
+      if end { x = BHI; if no(same(IB[p], 8)) { d = d + (esize(IT[p]) - sc); } } else { x = BLO; }
+    }
+  }
+  else if end { d = d + esize(IT[p]); }
+  if x < 0 { return jnew(O_LEA, Y_I64, 0, base, x, (d * 16) + 1, p); }
+  return jnew(O_LEA, Y_I64, 0, base, x, (d * 16) + sc, p);
+}
+fn wrange(v: i64, to: i64, i: i64) {
+  // to 'to' unless -2^40 <= v <= 2^40, so that no address calculation can wrap
+  if v < 0 { return; }
+  if (VLO[v] >= (0 - MAXLEN)) && (VHI[v] <= MAXLEN) { return; }
+  let t: i64 = jnew(O_ADD, Y_I64, 0, v, kc(MAXLEN), 0, i);
+  jput(O_BRC, Y_I64, C_UGE, t, kc((2 * MAXLEN) + 1), 0 - 1, to, i);
+}
+fn wbuild(l: i64) {
+  // everything that goes in front of the plain loop
+  let a: i64 = OLA[l];
+  let z: i64 = OLZ[l];
+  let plain: i64 = label();
+  let tail: bool = wmasks();
+  var i: i64 = a + 1;
+  NSP = 0;
+  // where the first round is that would stop the program
+  var top: i64 = WH;
+  while i < (z - 2) {
+    if IO[i] == O_TRC {
+      if kind(IA[i]) == 1 {
+        var seen0: bool = 1 == 0;
+        var j: i64 = a + 1;
+        while j < i { if ((IO[j] == O_TRC) && (IA[j] == IA[i])) && (IB[j] == IB[i]) { seen0 = 1 == 1; } j = j + 1; }
+        if no(seen0) {
+          let u: i64 = ahead(IA[i]);
+          let lim: i64 = before(IB[i]);
+          var f: i64 = WI;
+          var e: i64 = lim;
+          if u >= 0 { wrange(u, plain, i); f = jnew(O_ADD, Y_I64, 0, WI, u, 0, i); e = jnew(O_SUB, Y_I64, 0, lim, u, 0, i); }
+          if (u >= 0) || (VLO[WI] < 0) { jput(O_BRC, Y_I64, C_LT, f, kc(0), 0 - 1, plain, i); }
+          if e != WH { top = jnew(O_MIN, Y_I64, 0, top, e, 0, i); }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  // enough rounds?
+  if top != WH { jput(O_BRC, Y_I64, C_GE, WI, top, 0 - 1, plain, a); }
+  let n: i64 = jnew(O_SUB, Y_I64, 0, top, WI, 0, a);
+  var least: i64 = WN;
+  if tail { least = WN / 2; }
+  jput(O_BRC, Y_I64, C_ULT, n, kc(least), 0 - 1, plain, a);
+  if NPR > 0 {
+    wrange(top, plain, a);
+    wrange(WI, plain, a);
+    i = 0;
+    while i < NPR {
+      let p: i64 = PRA[i];
+      let q: i64 = PRB[i];
+      if no(moves(q)) && (IB[q] >= 0) { limits(IB[q]); wrange(BLO, plain, q); wrange(BHI, plain, q); }
+      if moves(q) { wrange(ahead(IB[q]), plain, q); }
+      wrange(ahead(IB[p]), plain, p);
+      // one must end before the other starts, or both are the same
+      let ok: i64 = label();
+      let p0: i64 = place1(p, top, 1 == 0);
+      let p1: i64 = place1(p, top, 1 == 1);
+      let q0: i64 = place1(q, top, 1 == 0);
+      let q1: i64 = place1(q, top, 1 == 1);
+      jput(O_BRC, Y_I64, C_LE, p1, q0, 0 - 1, ok, p);
+      if moves(q) && (IT[p] == IT[q]) { jput(O_BRC, Y_I64, C_EQ, p0, q0, 0 - 1, ok, p); }
+      jput(O_BRC, Y_I64, C_GT, q1, p0, 0 - 1, plain, p);
+      jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, ok, p);
+      i = i + 1;
+    }
+  }
+  // vectors that stay the same, and results that start from nothing
+  i = a + 1;
+  while i < (z - 2) {
+    let o: i64 = IO[i];
+    if (o == O_BRC) && (DV[i] == 1) { prepare(IA[i], i); prepare(IB[i], i); }
+    if o == O_ST { prepare(IC[i], i); }
+    if hasd(o) && (o != O_LD) {
+      if WK[ID[i]] == 2 {
+        if RDP[i] == 0 { prepare(IA[i], i); if no((VC[ID[i]] == 0) && (((o >= O_SHL) && (o <= O_LSHR)) && (VK[IB[i]] == 1))) { prepare(IB[i], i); } prepare(IC[i], i); }
+        else {
+          var x: i64 = IA[i];
+          if x == ID[i] { x = IB[i]; }
+          prepare(x, i);
+          var v0: i64 = 0;
+          if o == O_AND { v0 = 0 - 1; }
+          if o == O_MIN { v0 = 9223372036854775807; }
+          if o == O_MAX { v0 = 1 << 63; }
+          let r: i64 = nv(4);
+          VM[r] = 1;
+          WW[ID[i]] = r;
+          jput(O_VX, Y_I64, r, kc(v0), 0 - 1, 0 - 1, X_SPLAT, i);
+        }
+      }
+    }
+    i = i + 1;
+  }
+  let t: i64 = jnew(O_SUB, Y_I64, 0, top, kc(WN), 0, a);
+  let head: i64 = label();
+  let over: i64 = label();
+  let end: i64 = label();
+  if tail { jput(O_BRC, Y_I64, C_ULT, n, kc(WN), 0 - 1, over, a); }
+  jput(O_LOOP, 0, over, 0 - 1, head, 0 - 1, head, a);
+  wbody(0);
+  jput(O_ADD, Y_I64, WI, WI, kc(WN), 0 - 1, 0, a);
+  jput(O_BRC, Y_I64, C_LE, WI, t, 0 - 1, head, a);
+  jput(O_ENDL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, head, a);
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, over, a);
+  if tail {
+    jput(O_BRC, Y_I64, C_GE, WI, top, 0 - 1, end, a);
+    let m: i64 = jnew(O_SUB, Y_I64, 0, top, WI, 0, a);
+    jput(O_KTAIL, 0, 0 - 1, m, 0 - 1, 0 - 1, WN, a);
+    wbody(1);
+    jput(O_MOV, Y_I64, WI, top, 0 - 1, 0 - 1, 0, a);
+    jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, end, a);
+  }
+  i = a + 1;
+  while i < (z - 2) {
+    if RDP[i] == 1 {
+      var q: i64 = xint(i);
+      if q == X_SUB { q = X_ADD; }
+      let r: i64 = jnew(O_VX, Y_I64, 0, WW[ID[i]], 0 - 1, X_ALL + (q * 256), i);
+      jput(IO[i], Y_I64, ID[i], ID[i], r, 0 - 1, 0, i);
+    }
+    i = i + 1;
+  }
+  jput(O_BRC, Y_I64, C_GE, WI, WH, 0 - 1, ID[a], a);
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, plain, a);
+}
+fn vectorize() {
+  if VLV < 4 { return; }
+  loops();
+  if NOL == 0 { return; }
+  definitions();
+  var v: i64 = 0;
+  while v < NVR { WD[v] = 0; WK[v] = 0; WS[v] = 0; WO[v] = 0 - 1; WB[v] = 0 - 1; WBS[v] = 0; USZ[v] = 0 - 1; v = v + 1; }
+  WST = 1;
+  var i: i64 = 0;
+  while i < NI {
+    if IA[i] >= 0 { USZ[IA[i]] = i; }
+    if IB[i] >= 0 { if IO[i] != O_LOOP { USZ[IB[i]] = i; } }
+    if IC[i] >= 0 { USZ[IC[i]] = i; }
+    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { LBP[IK[i]] = i; }
+    i = i + 1;
+  }
+  // the outermost loops that can do it
+  NJ = 0;
+  var l: i64 = 0;
+  var skip0: i64 = 0 - 1;
+  var any: bool = 1 == 0;
+  i = 0;
+  while i < NI {
+    if IO[i] == O_LOOP {
+      if (i > skip0) && (NVR < 25000) {
+        if wtry(l) { wbuild(l); skip0 = OLZ[l]; any = 1 == 1; }
+        wclear(l);
+      }
+      l = l + 1;
+    }
+    jcopy(i);
+    i = i + 1;
+  }
+  if any { jdone(); }
+}

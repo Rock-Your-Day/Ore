@@ -38,7 +38,7 @@ fn jput(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64, like: i64) {
   JL[NJ] = IL[like]; JF[NJ] = IF[like];
   NJ = NJ + 1;
 }
-fn jcopy(i: i64) { jput(IO[i], IT[i], ID[i], IA[i], IB[i], IC[i], IK[i], i); }
+fn jcopy(i: i64) { if IO[i] != O_NOP { jput(IO[i], IT[i], ID[i], IA[i], IB[i], IC[i], IK[i], i); } }
 fn jdone() {
   var i: i64 = 0;
   while i < NJ {
@@ -367,6 +367,7 @@ fn hoist() {
 }
 fn optimize() {
   jumps();
+  vectorize();
   rotate();
   hoist();
 }

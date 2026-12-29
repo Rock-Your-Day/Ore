@@ -117,7 +117,7 @@ fn a_fcc(c: i64) -> i64 {
   if c == C_LE { return 9; }
   return a_cc(c);
 }
-fn dbl(c: i64) -> i64 { if c == 3 { return 4194304; } return 0; }       // bit that makes a scalar operation f64
+fn dbl(c: i64) -> i64 { if c >= 3 { return 4194304; } return 0; }       // bit that makes an operation f64
 fn a_fcmp(a: i64, b: i64) { let x: i64 = a_rf(a, F1); a3(505421824 + dbl(VC[a]), 0, x, a_rf(b, F2)); }
 // Branch sites carry the instruction; the distance is filled in at the end of the function.
 fn a_jump(l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(335544320); }
@@ -181,7 +181,7 @@ fn a_float(i: i64) {
   let o: i64 = IO[i];
   let d: i64 = ID[i];
   let c: i64 = VC[d];
-  let s: bool = c != 2;
+  let s: bool = (c == 1) || (c == 3);
   let z: i64 = dbl(c);
   var q: i64 = VLOC[d] - 32;
   if VLOC[d] >= 100 { q = F0; }
@@ -191,20 +191,20 @@ fn a_float(i: i64) {
     return;
   }
   let a: i64 = a_rf(IA[i], F1);
-  if o == O_SQRT { if s { a3(505528320 + z, q, a, 0); } else { a3(1856108544, q, a, 0); } a_fdone(d, q); return; }
+  if o == O_SQRT { if s { a3(505528320 + z, q, a, 0); } else { a3(1856108544 + z, q, a, 0); } a_fdone(d, q); return; }
   let b: i64 = a_rf(IB[i], F2);
-  if o == O_ADD { if s { a3(505423872 + z, q, a, b); } else { a3(1310774272, q, a, b); } }
-  else if o == O_SUB { if s { a3(505427968 + z, q, a, b); } else { a3(1319162880, q, a, b); } }
-  else if o == O_MUL { if s { a3(505415680 + z, q, a, b); } else { a3(1847647232, q, a, b); } }
-  else if o == O_DIV { if s { a3(505419776 + z, q, a, b); } else { a3(1847655424, q, a, b); } }
+  if o == O_ADD { if s { a3(505423872 + z, q, a, b); } else { a3(1310774272 + z, q, a, b); } }
+  else if o == O_SUB { if s { a3(505427968 + z, q, a, b); } else { a3(1319162880 + z, q, a, b); } }
+  else if o == O_MUL { if s { a3(505415680 + z, q, a, b); } else { a3(1847647232 + z, q, a, b); } }
+  else if o == O_DIV { if s { a3(505419776 + z, q, a, b); } else { a3(1847655424 + z, q, a, b); } }
   else if o == O_FMA {
     if s { a3((520093696 + z) + (a_rf(IC[i], F0) * 1024), q, a, b); }
     else if (q == a) || (q == b) {
       a_fmov(F0, a_rf(IC[i], F0), c);
-      a3(1310772224, F0, a, b);
+      a3(1310772224 + z, F0, a, b);
       a_fmov(q, F0, c);
     }
-    else { a_fmov(q, a_rf(IC[i], q), c); a3(1310772224, q, a, b); }
+    else { a_fmov(q, a_rf(IC[i], q), c); a3(1310772224 + z, q, a, b); }
   }
   else if s {
     // min(a, b) is exactly a < b ? a : b, as on x86
@@ -212,9 +212,47 @@ fn a_float(i: i64) {
     if o == O_MIN { a3((505416704 + z) + (4 * 4096), q, a, b); } else { a3((505416704 + z) + (12 * 4096), q, a, b); }
   }
   else {
-    if o == O_MIN { a3(1856037888, F0, b, a); } else { a3(1856037888, F0, a, b); }
+    if o == O_MIN { a3(1856037888 + z, F0, b, a); } else { a3(1856037888 + z, F0, a, b); }
     a3(1851792384, F0, a, b);
     a_fmov(q, F0, c);
+  }
+  a_fdone(d, q);
+}
+fn a_vx(i: i64) {
+  // lanes of 64 bits
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let k: i64 = IK[i] & 255;
+  let m: i64 = IK[i] >> 8;
+  if k == X_ALL {
+    var r: i64 = VLOC[d];
+    if r >= 100 { r = S2; }
+    a3(1592899584, F0, a_rf(a, F1), 0);                  // addp d29, v.2d
+    a3(2657484800, r, F0, 0);
+    a_done(d, r);
+    return;
+  }
+  var q: i64 = VLOC[d] - 32;
+  if VLOC[d] >= 100 { q = F0; }
+  if k == X_STEP { a_movi(S0, m); a_fconst(q, 0, 4); a3(1310202880, q, S0, 0); }       // ins v.d[1], x
+  else if k == X_SPLAT {
+    if VC[a] == 0 { a3(1309150208, q, a_ri(a, S0), 0); } else { a3(1309148160, q, a_rf(a, F1), 0); }
+  }
+  else {
+    let x: i64 = a_rf(a, F1);
+    if k == X_SHL { a3(1325421568, q, x, m + 32); }
+    else if k == X_SHR { a3(1325401088, q, x, 128 - m); }
+    else if k == X_LSHR { a3(1862272000, q, x, 128 - m); }
+    else if k == X_I2F { a3(1315035136, q, x, 0); }
+    else if k == X_F2I { a3(1323415552, q, x, 0); }
+    else {
+      let y: i64 = a_rf(IB[i], F2);
+      if k == X_ADD { a3(1323336704, q, x, y); }
+      else if k == X_SUB { a3(1860207616, q, x, y); }
+      else if k == X_AND { a3(1310727168, q, x, y); }
+      else if k == X_OR { a3(1319115776, q, x, y); }
+      else { a3(1847598080, q, x, y); }
+    }
   }
   a_fdone(d, q);
 }
@@ -283,6 +321,16 @@ fn a_ins(i: i64) {
   else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
   else if o == O_LD { a_load(i); }
   else if o == O_ST { a_store(i); }
+  else if o == O_VX { a_vx(i); }
+  else if (o == O_WLD) && (VLOC[d] < 0) { }
+  else if o == O_WLD {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    a_mem(a, b, k);
+    a_fls(0, 2, q);
+    a_fdone(d, q);
+  }
+  else if o == O_WST { let q: i64 = a_rf(IC[i], F0); a_mem(a, b, k); a_fls(1, 2, q); }
   else if o == O_VDOT {
     // products of bytes fit in 16 bits; pairs are added up in 32, first for the low half of every group
     let w: i64 = a_ri(a, S0);

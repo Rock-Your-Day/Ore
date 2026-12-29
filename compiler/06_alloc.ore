@@ -19,7 +19,7 @@ global IDEAD: [i64: 60000];
 fn hasd(o: i64) -> bool {
   if o == O_NOP { return 1 == 0; }
   if o <= O_LASTPURE { return 1 == 1; }
-  if o == O_VDOT { return 1 == 1; }
+  if (o == O_VDOT) || ((o == O_WLD) || (o == O_VSEL)) { return 1 == 1; }
   if ((o == O_FADR) || (o == O_SP)) || ((o == O_XADD) || (o == O_XCHG)) { return 1 == 1; }
   return ((o == O_PARAM) || (o == O_GETR)) || ((o == O_SYS) || (o == O_INB));
 }
@@ -54,7 +54,7 @@ fn spill(v: i64) { VLOC[v] = 100; }          // gets its slot when all others ar
 fn slotfor(v: i64) {
   // the first slots that are free from the start to the end of v
   var n: i64 = 1;
-  if VC[v] == 2 { n = VLV / 2; }
+  if (VC[v] == 2) || (VC[v] == 4) { n = VLV / 2; }
   var s: i64 = 0;
   var k: i64 = 0;
   while k < n {
@@ -101,7 +101,7 @@ fn allocate() {
   var i: i64 = NI - 1;
   while i >= 0 {
     let o: i64 = IO[i];
-    if ((o > 0) && (o <= O_LASTPURE)) && ((VUSE[ID[i]] == 0) && (VM[ID[i]] == 0)) { IO[i] = O_NOP; }
+    if (((o > 0) && (o <= O_LASTPURE)) || (o == O_WLD)) && ((VUSE[ID[i]] == 0) && (VM[ID[i]] == 0)) { IO[i] = O_NOP; }
     else {
       if IA[i] >= 0 { VUSE[IA[i]] = 1; }
       if IB[i] >= 0 { if o != O_LOOP { VUSE[IB[i]] = 1; } }

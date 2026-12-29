@@ -30,7 +30,8 @@ const O_FMA: i64 = 25;     // d = a*b + c
 const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
 const O_MULHI: i64 = 27;   // upper half of the product, unsigned or, with K = 1, signed
 const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
-const O_LASTPURE: i64 = 28;
+const O_VX: i64 = 29;      // operation K & 255 on lanes, see 06_vec
+const O_LASTPURE: i64 = 29;
 const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
 const O_LABEL: i64 = 31;   // K = label
 const O_BR: i64 = 32;      // K = label
@@ -64,6 +65,15 @@ const O_SP: i64 = 59;      // d = stack pointer
 const O_VDOT: i64 = 61;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
 const O_SARG: i64 = 60;    // outgoing slot K = a for a system call, always in memory
 
+// the following only come from the vector stage; T + 64 = only the lanes in mask register 1
+const O_WLD: i64 = 62;     // d = lanes from mem[a + b*scale + disp], elements of type T
+const O_WST: i64 = 63;     // the reverse, from c
+const O_VSEL: i64 = 64;    // d = a in the lanes of mask 1, else b
+const O_VCMP: i64 = 65;    // mask 7 = lanes of mask 1 with a cc b; cc in D as for O_BRC
+const O_KOP: i64 = 66;     // K = operation*512 + d*64 + a*8 + b on mask registers
+const O_KTAIL: i64 = 67;   // mask 1 = the first a of K lanes
+const O_KBR: i64 = 68;     // goto K if mask 1 is empty (D = 0) or not (D = 1)
+
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;
 const C_LT: i64 = 2;
@@ -96,7 +106,7 @@ global IF: [i64: 60000];   // function it was written in
 global NI: i64;
 
 const INF: i64 = 4611686018427387904;
-global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64
+global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64, 4 vector of f64 or i64
 global VK: [i64: 40000];   // 1 = constant (value in VLO)
 global VLO: [i64: 40000];  // proven range, inclusive
 global VHI: [i64: 40000];

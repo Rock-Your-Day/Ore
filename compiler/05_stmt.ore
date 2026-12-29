@@ -615,7 +615,8 @@ global INN: i64;           // returns seen, or -1 when the value of the last one
 global NRB: i64;           // regions and loops that belong to callers
 global NLPB: i64;
 global INS: [i64: 16];     // functions being inlined, the compiled one first
-const INMAX: i64 = 80;     // tokens
+const INMAX: i64 = 80;     // tokens; twice that for a function with a 'for' loop that is called in a loop,
+                           // so that the vector stage sees both loops
 
 fn measure(f: i64) {
   var i: i64 = FTK[f];
@@ -624,7 +625,8 @@ fn measure(f: i64) {
   while i < P {
     if TK[i] == T_NAME {
       if TV[i] == K_PARALLEL { FSZ[f] = 100000; }
-      if (TV[i] == K_FOR) || (TV[i] == K_WHILE) { FLP[f] = 1; }
+      if (TV[i] == K_WHILE) && (FLP[f] == 0) { FLP[f] = 1; }
+      if TV[i] == K_FOR { FLP[f] = 2; }
     }
     i = i + 1;
   }
@@ -632,7 +634,9 @@ fn measure(f: i64) {
 }
 fn inlinable(f: i64) -> bool {
   if ((ARCHV == 2) || (NOEMIT > 0)) || ((PASS == 1) || (INL > 4)) { return 1 == 0; }
-  if ((FSZ[f] > INMAX) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
+  var most: i64 = INMAX;
+  if (FLP[f] == 2) && (NLP > 0) { most = 2 * INMAX; }
+  if ((FSZ[f] > most) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
   // small recursive functions are unrolled a little
   var i: i64 = 0;
   var n: i64 = 0;
@@ -658,7 +662,7 @@ fn inlined(f: i64, base: i64) {
     setv(pt, CSR[base + i]);
     ES = CSS[base + i];
     if pt == Y_FNREF { ER = FPF[(f * MAXP) + i]; }
-    else if FLP[f] == 1 { keep(); }
+    else if FLP[f] > 0 { keep(); }
     else { pin(); }
     if pt == Y_REGION { ES = FPR[(f * MAXP) + i]; }
     bind(FPM[(f * MAXP) + i], pt, ER, ES, 0);
