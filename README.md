@@ -108,7 +108,7 @@ squares`. If the loop body changed another element, it would not compile either.
 | Who frees memory | the end of a region, or its one owner; checked when compiling | you; not checked | its owner, by itself; checked when compiling | a garbage collector | reference counts and a garbage collector |
 | A wrong index | stops the program | anything can happen | stops the program | stops the program | an exception |
 | Two threads changing one variable | does not compile | anything can happen | does not compile | compiles; a separate detector finds many | runs |
-| Can a function secretly use files or the network? | no: its first line says so, and on Linux the kernel enforces it | yes | yes | yes | yes |
+| Can a function secretly use files or the network? | no: its first line must say so, and on Linux the kernel holds the whole program to it | yes | yes | yes | yes |
 | Types | always written out | written out | mostly worked out by the compiler | partly | checked while running, if at all |
 | `a * b + c` | refused: write `(a * b) + c` | rules to know by heart | rules | rules | rules |
 | Whole numbers | one type, 64 bits; smaller ones only in memory | many, converted silently | many, converted only when you say so | many, converted only when you say so | any size |
@@ -128,7 +128,8 @@ refuses the mistake, or the program stops and names the line. In the [test of 17
 unnoticed in C and three in Ore.
 
 The price is speed in plain loops. Across ten programs Ore takes 1.6 times as long as gcc, whose optimizer has grown for decades.
-The gap is small in ordinary number loops (3 to 26%) and large where gcc finds vector instructions (3 to 5 times). In
+The gap is small in ordinary number loops (3 to 26%) and large where gcc finds vector instructions
+or replaces a division (3 to 5 times). In
 return Ore compiles faster, starts faster, and does not need a C library.
 
 *Take C* for existing C code, for small chips Ore does not support, or to get the last bit of speed out of plain loops.

@@ -1,7 +1,8 @@
 # Benchmarks: Ore next to other languages
 
 The same programs, the same mistakes and the same small web server, written in Ore, C, Rust, Go, Java, JavaScript and
-Python, and measured on one machine. The tables are filled in by `report.py` from the measured files; nothing is typed by hand.
+Python, and measured on one machine. `report.py` fills in the tables on running time, memory,
+small programs, mistakes and web servers from the measured files. Those on matrices, models, encryption and AI are from earlier runs on the same kind of machine.
 
 <!-- versions -->
 Measured 2026-12-29 on 4 cores of a shared Intel(R) Xeon(R) Processor @ 2.10GHz. gcc 13.3.0, clang 18.1.3, Rust 1.100.1, Go 1.27.5, OpenJDK 21.0.13.1, Node 22.24.0, CPython 3.13.18.
@@ -13,7 +14,8 @@ Measured 2026-12-29 on 4 cores of a shared Intel(R) Xeon(R) Processor @ 2.10GHz.
   JavaScript, and about 1/24 of the time of Python. C and Rust are the fastest.
 - **Ore beats C and Rust** at making and freeing many small objects, at starting, at compiling, and at memory for small programs.
   Its programs are a tenth of the size of Rust's and need nothing installed on the machine.
-- **Ore loses clearly** where C and Rust turn plain loops into vector instructions, and in whole-number work with 32 bits.
+- **Ore loses clearly** where C and Rust turn plain loops into vector instructions, in dividing by fixed numbers, and in
+  whole-number work with 32 bits.
 - **Mistakes:** of 17 classic ones Ore refuses 12 before the program runs, more than any other language here. Three go
   unnoticed, as many as in Rust, but not the same three.
 
@@ -55,7 +57,7 @@ Bold is the fastest, or within 3% of it. *Overall* is the geometric mean of the 
 | `words` | Ore's map cannot change a value in place, so every word is looked up twice; with one lookup it would take 0.71 seconds instead of 0.91. A third of the time goes into reading the text and cutting it into words. |
 | `sha` | Ore calculates with 64 bits only. A rotation of 32 bits is one instruction elsewhere and four in Ore. |
 | `matmul` | gcc, clang and Rust turn the inner loop into vector instructions. Ore never does that by itself: you write vectors, or call the library. With Ore's own library (`use linalg`) the same product takes **0.03 seconds**, five times faster than the plain loops in C. C has such libraries as well: see [matrices](#matrices). |
-| `spectral` | The worst case, with one cause: Ore divides by 2 with the slow division instruction, where the others use a shift. Written with a shift, the Ore program takes 0.34 seconds, as long as clang, Rust and Go. This is a gap in Ore's compiler that can be closed. gcc is twice as fast again because it also uses vector instructions. |
+| `spectral` | The worst case, mostly for one reason: Ore divides by 2 with the slow division instruction, where the others use a shift. Written with a shift, the Ore program takes 0.34 seconds, as long as clang, Rust and Go. This is a gap in Ore's compiler that can be closed. gcc is twice as fast again because it also uses vector instructions. |
 | `mandel_par` | Four times the work of `mandel` on four cores in nearly the same time, in every language. |
 
 ## Memory
