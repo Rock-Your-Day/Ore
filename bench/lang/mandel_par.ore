@@ -1,0 +1,26 @@
+// The same as mandel, on every core. mandel_par SIZE
+use io, text;
+fn steps(cx: f64, cy: f64) -> i64 {
+  var x: f64 = 0.0; var y: f64 = 0.0;
+  for k in 0..100 {
+    let a: f64 = x * x; let b: f64 = y * y;
+    if (a + b) > 4.0 { return k; }
+    y = ((2.0 * x) * y) + cy; x = (a - b) + cx;
+  }
+  return 100;
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 200);
+    let rows: [i64]@r = new(r, [i64], n);
+    parallel i in 0..n split out: [i64]@p = rows step 1 {
+      var sum: i64 = 0;
+      for j in 0..n { sum = sum + steps(((f64(j) * 3.0) / f64(n)) - 2.0, ((f64(i) * 2.0) / f64(n)) - 1.0); }
+      out[0] = sum;
+    }
+    var sum: i64 = 0;
+    for i in 0..n { sum = sum + rows[i]; }
+    print_int(sum); print("\n");
+  }
+  return 0;
+}

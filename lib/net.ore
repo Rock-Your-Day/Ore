@@ -148,6 +148,17 @@ fn wait_data[s](s: stream@s, grace: i64, ms: i64) -> bool uses clock {
     return false;
   }
 }
+// Whether other callers are waiting to be accepted. s, one of the connections, shows that the caller may use the network.
+fn others_wait[s](s: stream@s) -> bool {
+  region r {
+    let p: [i64]@r = new(r, [i64], 3);          // one place to look at, and no time to wait
+    raw {
+      if (stream_id(s) < 0) || (peek(i64, addr_ro(NET_DOOR)) == 0) { return false; }
+      p[0] = (peek(i64, addr_ro(NET_DOOR)) & 4294967295) | (1 << 32);
+      return syscall(rt_nr(271, 73), addr(p), 1, addr(p) + 8, 0, 8) == 1;
+    }
+  }
+}
 fn net_poll[s](s: stream@s, door: i64, ms: i64) -> i64 {
   // 1: something at f, 2: someone at the door, 0: neither within ms
   region r {

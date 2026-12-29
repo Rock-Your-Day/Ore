@@ -152,6 +152,26 @@ def target(t):
     ok(all(not g or g.startswith(b"HTTP/1.1 4") for g in map(raw, junk)) and p.poll() is None, f"{t}: 200 junk requests")
     with cf.ThreadPoolExecutor(16) as ex: good = sum(ex.map(lambda i: get([b"/", b"/sub/", b"/big.bin"][i % 3])[:15] == b"HTTP/1.1 200 OK", range(300)))
     ok(good == 300, f"{t}: 300 requests, 16 at a time", good)
+    # connections that never pause, more of them than cores: they must give way, or everyone else starves
+    stop = threading.Event(); told = []
+    def busy():
+        while not stop.is_set():
+            with socket.create_connection(("127.0.0.1", port), 20) as s:
+                try:
+                    while not stop.is_set():
+                        s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"); r = b""
+                        while not r.endswith(b"</h1>"):
+                            x = s.recv(4096); r += x
+                            if not x: break
+                        if b"Connection: close" in r or not r: told.append(1); break
+                except OSError: pass
+    crowd = [threading.Thread(target=busy) for _ in range(3 * os.cpu_count())]
+    for c in crowd: c.start()
+    time.sleep(.5); waits = []
+    for _ in range(10): t0 = time.time(); r = get(b"/"); waits.append(time.time() - t0 if r.endswith(b"</h1>") else 99)
+    stop.set()
+    for c in crowd: c.join()
+    ok(max(waits) < 3 and told, f"{t}: busy connections give way to others", (waits, len(told)))
     # a client that sends one byte now and then stays under every single time limit, but not under the total
     s = socket.create_connection(("127.0.0.1", port), 20); t0 = time.time()
     try:

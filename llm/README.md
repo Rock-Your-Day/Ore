@@ -64,7 +64,7 @@ reading and 13.8-15.7 against 14.3-14.7 for writing: other tenants of the machin
 
 | | |
 |---|---|
-| `check_serve.py PROGRAM MODEL [KEY.pem]` | 45 checks of the API from outside: wrong requests, streams, several clients, HTTPS. Also with `tests/bare/serve_vm.py` as PROGRAM |
+| `check_serve.py PROGRAM MODEL [KEY.pem]` | 45 checks of the API from outside: wrong requests, streams, several clients, HTTPS. Also with `tests/bare/serve_vm.py` as PROGRAM, then with a tiny model: QEMU without hardware support is too slow for the time limits with a real one |
 | `check_logits.py PROGRAM MODEL` | the numbers for every next word against `reference.py`, a separate slow version in NumPy; PROGRAM is `logits_main.ore` |
 | `check_tokens.py PROGRAM OTHER MODEL` | the tokenizer against another one on 40,000 made-up texts; PROGRAM is `tokens_main.ore` |
 

@@ -1,0 +1,597 @@
+{
+ "index": {
+  "title": "Reading behind the end of an array",
+  "ore": [
+   "stopped",
+   "trap: index out of bounds in main line 6"
+  ],
+  "rust": [
+   "stopped",
+   "index out of bounds: the len is 4 but the index is 4"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "stopped",
+   "runtime error: load of address 0x502000000020 with insufficient space for an object of type 'int'"
+  ],
+  "go": [
+   "stopped",
+   "panic: runtime error: index out of range [4] with length 4"
+  ],
+  "java": [
+   "stopped",
+   "Exception in thread \"main\" java.lang.ArrayIndexOutOfBoundsException: Index 4 out of bounds for length 4"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "stopped",
+   "IndexError: list index out of range"
+  ]
+ },
+ "free": {
+  "title": "Using memory after giving it back",
+  "ore": [
+   "refused",
+   "E8 owned value already moved near 'a'"
+  ],
+  "rust": [
+   "refused",
+   "error[E0382]: borrow of moved value: `a`"
+  ],
+  "c": [
+   "warned",
+   "warning: pointer ‘a’ used after ‘free’ [-Wuse-after-free]"
+  ],
+  "checked": [
+   "stopped",
+   "==5865==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x5611b05ae31b bp 0x7ffe36186410 sp 0x7ffe36186400"
+  ],
+  "go": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "java": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "node": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "python": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ]
+ },
+ "dangle": {
+  "title": "Returning a reference to memory that ends with the function",
+  "ore": [
+   "refused",
+   "E4 type mismatch near 'a': expected [i64]@r, found [i64]@q; that memory belongs to another region"
+  ],
+  "rust": [
+   "refused",
+   "error[E0515]: cannot return reference to local variable `a`"
+  ],
+  "c": [
+   "warned",
+   "warning: using a dangling pointer to ‘a’ [-Wdangling-pointer=]"
+  ],
+  "checked": [
+   "stopped",
+   "==6062==ERROR: AddressSanitizer: stack-use-after-scope on address 0x7f2fdf100020 at pc 0x55fd8ff8140e bp 0x7fffa4530510 sp 0x7fffa4530500"
+  ],
+  "go": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "java": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "node": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "python": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ]
+ },
+ "leak": {
+  "title": "Forgetting to give memory back",
+  "ore": [
+   "refused",
+   "E10 owned value must be consumed before this point (move, drop or share it) near ';'; still owned: a"
+  ],
+  "rust": [
+   "impossible",
+   "memory is given back by the language itself when its owner ends"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "stopped",
+   "==6196==ERROR: LeakSanitizer: detected memory leaks"
+  ],
+  "go": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "java": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "node": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ],
+  "python": [
+   "impossible",
+   "memory is given back by the language itself when nothing refers to it"
+  ]
+ },
+ "close": {
+  "title": "Forgetting to close a file",
+  "ore": [
+   "refused",
+   "E10 owned value must be consumed before this point (move, drop or share it) near '}'; still owned: f"
+  ],
+  "rust": [
+   "harmless",
+   ""
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "silent",
+   ""
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "silent",
+   ""
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "harmless",
+   ""
+  ]
+ },
+ "race": {
+  "title": "Two threads changing the same number without a lock",
+  "ore": [
+   "refused",
+   "E34 shared with other cores: not allowed in a parallel block near '1'"
+  ],
+  "rust": [
+   "refused",
+   "error[E0499]: cannot borrow `n` as mutable more than once at a time"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "stopped",
+   "WARNING: ThreadSanitizer: data race (pid=7228)"
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "silent",
+   ""
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "silent",
+   ""
+  ]
+ },
+ "null": {
+  "title": "Using the result of a search that found nothing",
+  "ore": [
+   "refused",
+   "E4 type mismatch near ')': expected i64, found Option[i64]"
+  ],
+  "rust": [
+   "refused",
+   "error[E0308]: mismatched types"
+  ],
+  "c": [
+   "stopped",
+   "Segmentation fault"
+  ],
+  "checked": [
+   "stopped",
+   "runtime error: load of null pointer of type 'int'"
+  ],
+  "go": [
+   "stopped",
+   "panic: runtime error: invalid memory address or nil pointer dereference"
+  ],
+  "java": [
+   "stopped",
+   "Exception in thread \"main\" java.lang.NullPointerException: Cannot invoke \"java.lang.Integer.intValue()\" because \"<local2>\" is null"
+  ],
+  "node": [
+   "stopped",
+   "TypeError: Cannot read properties of undefined (reading 'value')"
+  ],
+  "python": [
+   "stopped",
+   "TypeError: 'NoneType' object is not subscriptable"
+  ]
+ },
+ "error": {
+  "title": "Not looking whether an operation failed",
+  "ore": [
+   "refused",
+   "E25 call result must be used; bind it with let near ';'"
+  ],
+  "rust": [
+   "warned",
+   "warning: unused `Result` that must be used"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "silent",
+   ""
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "refused",
+   "error: unreported exception IOException; must be caught or declared to be thrown"
+  ],
+  "node": [
+   "stopped",
+   "Error: ENOENT: no such file or directory, unlink '/none/x'"
+  ],
+  "python": [
+   "stopped",
+   "FileNotFoundError: [Errno 2] No such file or directory: '/none/x'"
+  ]
+ },
+ "case": {
+  "title": "Forgetting one case of an enumeration",
+  "ore": [
+   "refused",
+   "E35 not every case is covered; add the missing cases or else near '}'; missing: Blue"
+  ],
+  "rust": [
+   "refused",
+   "error[E0004]: non-exhaustive patterns: `&Color::Blue` not covered"
+  ],
+  "c": [
+   "warned",
+   "warning: enumeration value ‘BLUE’ not handled in switch [-Wswitch]"
+  ],
+  "checked": [
+   "warned",
+   "warning: enumeration value ‘BLUE’ not handled in switch [-Wswitch]"
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "refused",
+   "error: the switch expression does not cover all possible input values"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "silent",
+   ""
+  ]
+ },
+ "unset": {
+  "title": "Using a variable that was not given a value on every way",
+  "ore": [
+   "refused",
+   "E1 unexpected token near ';': expected '='"
+  ],
+  "rust": [
+   "refused",
+   "error[E0381]: used binding `x` is possibly-uninitialized"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "silent",
+   ""
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "refused",
+   "error: variable x might not have been initialized"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "stopped",
+   "UnboundLocalError: cannot access local variable 'x' where it is not associated with a value"
+  ]
+ },
+ "typo": {
+  "title": "Misspelling a variable when changing it",
+  "ore": [
+   "refused",
+   "E2 unknown name near 'totl'; did you mean total?"
+  ],
+  "rust": [
+   "refused",
+   "error[E0425]: cannot find value `totl` in this scope"
+  ],
+  "c": [
+   "refused",
+   "error: ‘totl’ undeclared (first use in this function); did you mean ‘total’?"
+  ],
+  "checked": [
+   "refused",
+   "error: ‘totl’ undeclared (first use in this function); did you mean ‘total’?"
+  ],
+  "go": [
+   "refused",
+   "undefined: totl"
+  ],
+  "java": [
+   "refused",
+   "error: cannot find symbol"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "silent",
+   ""
+  ]
+ },
+ "order": {
+  "title": "Expecting 'x << 2 + 3' to shift first",
+  "ore": [
+   "refused",
+   "E21 mixed operators need parentheses near '+'; write (a op b) op c"
+  ],
+  "rust": [
+   "silent",
+   ""
+  ],
+  "c": [
+   "warned",
+   "warning: suggest parentheses around ‘+’ inside ‘<<’ [-Wparentheses]"
+  ],
+  "checked": [
+   "warned",
+   "warning: suggest parentheses around ‘+’ inside ‘<<’ [-Wparentheses]"
+  ],
+  "go": [
+   "harmless",
+   ""
+  ],
+  "java": [
+   "silent",
+   ""
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "silent",
+   ""
+  ]
+ },
+ "zero": {
+  "title": "Dividing a whole number by zero",
+  "ore": [
+   "stopped",
+   "trap: division by zero in main line 6"
+  ],
+  "rust": [
+   "stopped",
+   "attempt to divide by zero"
+  ],
+  "c": [
+   "stopped",
+   "Floating point exception"
+  ],
+  "checked": [
+   "stopped",
+   "runtime error: division by zero"
+  ],
+  "go": [
+   "stopped",
+   "panic: runtime error: integer divide by zero"
+  ],
+  "java": [
+   "stopped",
+   "Exception in thread \"main\" java.lang.ArithmeticException: / by zero"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "stopped",
+   "ZeroDivisionError: integer division or modulo by zero"
+  ]
+ },
+ "hidden": {
+  "title": "A function that should only add numbers also writes a file",
+  "ore": [
+   "refused",
+   "E12 permission missing from 'uses' list near ')'; add file to 'uses' of add"
+  ],
+  "rust": [
+   "silent",
+   ""
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "silent",
+   ""
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "silent",
+   ""
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "silent",
+   ""
+  ]
+ },
+ "stale": {
+  "title": "Keeping a view of a list while the list grows",
+  "ore": [
+   "silent",
+   ""
+  ],
+  "rust": [
+   "refused",
+   "error[E0502]: cannot borrow `l` as mutable because it is also borrowed as immutable"
+  ],
+  "c": [
+   "warned",
+   "warning: pointer ‘v’ used after ‘realloc’ [-Wuse-after-free]"
+  ],
+  "checked": [
+   "stopped",
+   "==10619==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x55a9f4f273e2 bp 0x7fff51358620 sp 0x7fff51358610"
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "stopped",
+   "Exception in thread \"main\" java.util.ConcurrentModificationException"
+  ],
+  "node": [
+   "impossible",
+   "arrays have no views, and typed arrays cannot grow"
+  ],
+  "python": [
+   "stopped",
+   "BufferError: Existing exports of data: object cannot be re-sized"
+  ]
+ },
+ "byte": {
+  "title": "Putting 300 into a byte",
+  "ore": [
+   "silent",
+   ""
+  ],
+  "rust": [
+   "refused",
+   "error[E0308]: mismatched types"
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "silent",
+   ""
+  ],
+  "go": [
+   "refused",
+   "cannot use n (variable of type int) as byte value in assignment"
+  ],
+  "java": [
+   "refused",
+   "error: incompatible types: possible lossy conversion from int to byte"
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "stopped",
+   "ValueError: byte must be in range(0, 256)"
+  ]
+ },
+ "overflow": {
+  "title": "Adding 1 to the largest number",
+  "ore": [
+   "silent",
+   ""
+  ],
+  "rust": [
+   "silent",
+   ""
+  ],
+  "c": [
+   "silent",
+   ""
+  ],
+  "checked": [
+   "stopped",
+   "runtime error: signed integer overflow: 9223372036854775807 + 1 cannot be represented in type 'long int'"
+  ],
+  "go": [
+   "silent",
+   ""
+  ],
+  "java": [
+   "silent",
+   ""
+  ],
+  "node": [
+   "silent",
+   ""
+  ],
+  "python": [
+   "harmless",
+   ""
+  ]
+ }
+}
