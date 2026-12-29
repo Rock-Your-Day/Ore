@@ -103,6 +103,7 @@ fn rt_rules(perms: i64) {
     rt_allow_if2(rt_nr(9, 222), 2, all, 3, 3, all, 16418);
     rt_allow_if(rt_nr(10, 226), 2, all, 0);
     rt_allow_if(rt_nr(56, 220), 0, all, 331520);
+    rt_allow_if(rt_nr(28, 233), 2, all, 14);                              // madvise: only to use large pages
     rt_allow(rt_nr(204, 123));                                            // sched_getaffinity
     rt_allow(rt_nr(24, 124));                                             // sched_yield
     rt_allow(rt_nr(60, 93));                                              // exit
@@ -242,7 +243,7 @@ fn rt_trap(code: i64, name: i64, n: i64) uses sys {
 }
 
 // ---- heap ----
-// Every block starts with a 64-byte header: size class, reference count, next free block.
+// Every block starts with a 64-byte header: size class, reference count, next free block, 1 if never used before.
 fn rt_take(n: i64) -> i64 uses sys {
   // returns a block of at least n bytes; contents are unspecified
   var c: i64 = 0;
@@ -251,7 +252,7 @@ fn rt_take(n: i64) -> i64 uses sys {
     // freed blocks stay with the thread that freed them, so only new memory needs the lock
     let l: i64 = (rt_me() * 64) + c;
     var p: i64 = RT_LIST[l];
-    if p != 0 { RT_LIST[l] = peek(i64, p + 16); }
+    if p != 0 { RT_LIST[l] = peek(i64, p + 16); poke(i64, p + 24, 0); }
     else {
       let busy: bool = RT_JOB[0] != 0;
       if busy { rt_lock(addr(RT_JOB) + 640); }
@@ -263,6 +264,12 @@ fn rt_take(n: i64) -> i64 uses sys {
       p = (addr(RT_HEAP) + RT_TOP);
       RT_TOP = RT_TOP + size;
       if busy { rt_unlock(addr(RT_JOB) + 640); }
+      if (OS == 0) && (size >= 4194304) {
+        // large blocks in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
+        let from: i64 = (p + 2097151) & -2097152;
+        let _: i64 = syscall(rt_nr(28, 233), from, ((p + size) - from) & -2097152, 14);
+      }
+      poke(i64, p + 24, 1);
     }
     poke(i64, p, c);
     poke(i64, p + 8, 1);
@@ -319,7 +326,7 @@ fn rt_copy(d: i64, s: i64, n: i64) {
 fn rt_alloc(n: i64) -> i64 uses sys {
   raw {
     let p: i64 = rt_take(n);
-    rt_zero(p, n);
+    if (OS != 0) || (peek(i64, p - 40) == 0) { rt_zero(p, n); }          // Linux gives out zeroed memory
     return p;
   }
 }
@@ -370,6 +377,7 @@ fn rt_region_alloc(h: i64, n0: i64) -> i64 uses sys {
         poke(i64, h, p + n);
         poke(i64, h + 8, q + RT_CHUNK);
       }
+      else if (OS == 0) && (peek(i64, q - 40) == 1) { return p; }        // Linux gives out zeroed memory
     }
     rt_zero(p, n);
     return p;

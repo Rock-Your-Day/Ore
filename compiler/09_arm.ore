@@ -230,6 +230,7 @@ fn a_load(i: i64) {
       e4((1296091136 + q) + (AMR * 32));
     }
     else { a_fls(0, VC[d], q); }
+    if t == Y_VCV { a3(1310840832, q, q, 0); }
     a_fdone(d, q);
     return;
   }
@@ -317,7 +318,9 @@ fn a_ins(i: i64) {
     let x: i64 = a_rf(a, F1);
     var q: i64 = VLOC[d] - 32;
     if VLOC[d] >= 100 { q = F0; }
-    a3(1847645184, F0, x, x);
+    // (x0 + x2) + (x1 + x3), the order the x86 code adds in
+    a3(1845510144, F0, x, x);
+    a3(1310774272, F0, F0, x);
     a3(2117130240, q, F0, 0);
     a_fdone(d, q);
   }

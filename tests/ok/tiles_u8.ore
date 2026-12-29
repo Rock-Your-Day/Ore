@@ -1,0 +1,19 @@
+//+ lib/amx.ore
+//= same
+// tdpu: signed bytes times unsigned bytes, against the definition
+fn main() -> i64 uses write {
+  region r {
+    let a: [i8]@r = new(r, [i8], 1024); let b: [u8]@r = new(r, [u8], 1024); let c: [i32]@r = new(r, [i32], 256);
+    for i in 0..1024 { a[i] = (i * 37) + (i >> 4); b[i] = (i * 91) + (i >> 3); }
+    if amx_on() {
+      if AMX == 1 { tcfg(); tzero(0); tload(1, a, 0, 64); tload(2, b, 0, 64); tdpu(0, 1, 2); tdpu(0, 1, 2); tstore(0, c, 0, 64); trel(); }
+      for i in 0..16 { for j in 0..16 {
+        var s: i64 = 0;
+        for k in 0..64 { s = s + (a[(i * 64) + k] * b[(((k / 4) * 64) + (j * 4)) + (k % 4)]); }
+        if c[(i * 16) + j] != (2 * s) { print("different\n"); return 1; }
+      } }
+    }
+    print("same\n");
+  }
+  return 0;
+}

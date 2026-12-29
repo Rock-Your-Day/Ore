@@ -7,7 +7,7 @@ global FB: i64;            // match: first case seen
 global NHELP: i64;         // argument mismatch: the function called + 1
 global ED0: [i64: 80];     // two rows of the edit distance
 global ED1: [i64: 80];
-global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|: lists of values only start a global: global A: [i64: 3] = [1, 2, 3]|";
+global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|: lists of values only start a global: global A: [i64: 3] = [1, 2, 3]|: this cannot take |";
 
 fn say(k: i64) {
   var p: i64 = 0;
@@ -170,7 +170,8 @@ fn detail(code: i64) {
     }
   }
   if (code == 2) && (k == T_NAME) { saysimilar(TV[P]); }
-  if (code == 4) && ((FW | FG) != 0) {
+  if (code == 4) && (FW < 0) { say(28); saytype(FG); }
+  else if (code == 4) && ((FW | FG) != 0) {
     say(0); saytype(FW); say(1); saytype(FG);
     if (FW == Y_F64) && ((FG == Y_I64) || (FG == Y_F32)) { say(2); }
     if (FW == Y_F32) && ((FG == Y_I64) || (FG == Y_F64)) { say(3); }

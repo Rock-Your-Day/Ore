@@ -22,6 +22,7 @@ const Y_LEN: i64 = 18;     // memory access only: the length of a slice
 const Y_LIST: i64 = 19;    // list [T]@r   address of a header: data, length, room, region handle
 const Y_FNREF: i64 = 20;   // a function passed to a generic function, known at compile time
 const Y_PTR: i64 = 21;     // memory access only: the address in a slice or list
+const Y_VCV: i64 = 22;     // memory access only: VL i32 turned into f32
 const Y_FIXED: i64 = 24;   // ids below this stand for themselves
 global YK: [i64: 60000];    // kind
 global YE: [i64: 60000];    // element type, or struct index

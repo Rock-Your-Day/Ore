@@ -1,0 +1,26 @@
+//@llm/tokens_main.ore
+// tokens MODEL < TEXT: the token numbers of a text, for tests. Texts are separated by a zero byte.
+fn main() -> i64 uses read, write, file {
+  region r {
+    let head: [u8]@r = new(r, [u8], 33554432);
+    var n: i64 = 0; var all: i64 = 0;
+    let f: own stream = open_read(arg(r, 1));
+    borrow s: stream@b = f { all = file_size(s); n = recv_all(s, head); }
+    drop(f);
+    let g: Gguf@r = read_gguf(r, sub(head, 0, max(n, 0)), all);
+    let t: Tok@r = load_tok(r, g);
+    if broken(g) { print("bad file\n"); return 1; }
+    let o: list [u8]@r = new(r, list [u8]);
+    let texts: list [[u8]@r]@r = split(r, read_all(r), 0);
+    for i in 0..len(texts) {
+      let ids: list [i64]@r = new(r, list [i64]);
+      add_tokens(t, texts[i], ids);
+      let back: list [u8]@r = new(r, list [u8]);
+      for k in 0..len(ids) { add_int(o, ids[k]); push(o, ' '); append(back, t.texts[ids[k]]); }
+      push(o, '\n');
+      if !equal(flat(back), texts[i]) { log("a text does not read back\n"); }
+    }
+    print(o);
+  }
+  return 0;
+}

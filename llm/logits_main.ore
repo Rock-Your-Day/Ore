@@ -1,0 +1,32 @@
+//@llm/logits_main.ore
+// logits MODEL FIRST TOKEN...: feeds the tokens, the first FIRST of them together and then one at a time.
+// Writes the numbers after every token as raw f32, for tests.
+fn main() -> i64 uses read, write, file {
+  region r {
+    let f: own stream = open_read(arg(r, 1));
+    var bad: bool = true;
+    borrow s: stream@b = f {
+      let size: i64 = file_size(s);
+      let head: [u8]@r = new(r, [u8], min(max(size, 0), 33554432));
+      let got: i64 = recv_all(s, head);
+      let g: Gguf@r = read_gguf(r, sub(head, 0, max(got, 0)), size);
+      if broken(g) { log("not a usable model file\n"); }
+      else {
+        let m: Model@r = load_model(r, s, g, 1024);
+        if m.ok {
+          let ids: list [i64]@r = new(r, list [i64]);
+          for i in 3..arg_count() { push(ids, int_or(arg(r, i), 0)); }
+          let mem: Memory@r = new_memory(r, m);
+          let first: i64 = min(int_or(arg(r, 2), 1), len(ids));
+          let out: [f32]@r = new(r, [f32], len(ids) * m.head.rows);
+          feed(m, mem, sub(ids, 0, first), sub(out, 0, first * m.head.rows), true);
+          for i in first..len(ids) { feed(m, mem, sub(ids, i, 1), sub(out, i * m.head.rows, m.head.rows), true); }
+          print(bytes(out));
+          bad = false;
+        }
+      }
+    }
+    drop(f);
+    return i64(bad);
+  }
+}

@@ -416,6 +416,7 @@ fn x_load(i: i64) {
     fdone(d, q);
     return;
   }
+  if t == Y_VCV { let q: i64 = rfd(d, 0); vm(PS0, vl(2), 91, q, 0, VLV * 4); fdone(d, q); return; }
   if t == Y_SPL { let q: i64 = rfd(d, 0); vm(PS38, vl(2), 24, q, 0, 4); fdone(d, q); return; }
   let q: i64 = rd(d, 0);
   if (t == Y_U8) || (t == Y_BOOL) { opm(0, 1, 182, q); }
@@ -515,7 +516,7 @@ fn x_tile(o: i64, i: i64) {
   if o == O_TCFG { MBR = 0 - 1; MXR = 0 - 1; MSC = 0; MDP = DBASE; vm(32, 0, 73, 0, 0, 1); }
   else if o == O_TREL { vr(32, 0, 73, 0, 0, 0); }
   else if o == O_TZERO { vr(35, 0, 73, k, 0, 0); }
-  else if o == O_TDP { vr(35, 0, 94, k >> 6, k & 7, (k >> 3) & 7); }
+  else if o == O_TDP { vr(35 - (k >> 9), 0, 94, (k >> 6) & 7, k & 7, (k >> 3) & 7); }
   else {
     MBR = ri(IA[i], 0);
     movi(1, VLO[IB[i]]);

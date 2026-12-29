@@ -1,0 +1,341 @@
+//@llm/model.ore
+use math;
+// Runs llama and qwen3 models from GGUF files with 8-bit weights, on all cores. The results are the same bits on
+// every processor: sums run over sixteen lanes in one fixed order whatever the vector length is.
+//
+// Weights are regrouped when loading: VL rows at a time, within them 32 columns at a time, within those
+// 4 columns of every row next to each other. That is the order 'vdot' reads. 128 is added to make them u8.
+struct Mat@r { data: [u8]@r, scale: [f32]@r, rows: i64, cols: i64 }
+struct Layer@r { q: Mat@r, k: Mat@r, v: Mat@r, o: Mat@r, gate: Mat@r, up: Mat@r, down: Mat@r, n1: [f32]@r, n2: [f32]@r, nq: [f32]@r, nk: [f32]@r }
+struct Model@r { layers: list [Layer@r]@r, embed: Mat@r, head: Mat@r, norm: [f32]@r, turn: [f64]@r, dim: i64, hid: i64, heads: i64, kv: i64, hd: i64, room: i64, eps: f32, ok: bool }
+struct Memory@r { keys: [f32]@r, vals: [f32]@r, past: list [i64]@r }            // [layer][head][position][hd]
+struct Quant@r { q: [i8]@r, s: [f32]@r, k: [f32]@r }                          // values, scale and 128 * sum of every 32
+const BATCH: i64 = 64;                                                        // tokens of a prompt that run together
+
+// ---- loading ----
+fn half(h: i64) -> f32 {
+  // 16-bit float; smaller than normal ones come out right because the multiplication is exact
+  let x: f32 = from_bits((h & 32767) << 13) * 5.192296858534828e33;
+  if (h & 32768) != 0 { return 0.0 - x; }
+  return x;
+}
+fn no_mat(r: region) -> Mat@r { return Mat(new(r, [u8], 0), new(r, [f32], 0), 0, 0); }
+fn problem[n](what: [u8]@static, name: [u8]@n) { log(what); log(name); log("\n"); }
+fn load_vec[g, s, n](r: region, f: stream@s, g: Gguf@g, name: [u8]@n, size: i64) -> [f32]@r {
+  let v: [f32]@r = new(r, [f32], size);
+  let x: Tensor = get_or(g.tensors, name, Tensor(-1, 0, 0, 0));
+  if (x.kind != 0) || ((x.cols * x.rows) != size) { g.at[1] = 1; problem("missing or not of the expected kind: ", name); return v; }
+  let _: i64 = seek(f, x.at);
+  if recv_all(f, bytes(v)) != (size * 4) { g.at[1] = 1; problem("cannot read ", name); }
+  return v;
+}
+// swap > 0: rows of each group of that many come even ones first (llama files keep pairs next to each other).
+fn load_mat[g, s, n](r: region, f: stream@s, g: Gguf@g, name: [u8]@n, cols: i64, rows: i64, swap: i64) -> Mat@r {
+  let x: Tensor = get_or(g.tensors, name, Tensor(-1, 0, 0, 0));
+  if (x.kind != 8) || ((x.cols != cols) || (x.rows != rows)) { g.at[1] = 1; problem("missing or not 8-bit or of the wrong size: ", name); return no_mat(r); }
+  let m: Mat@r = Mat(new(r, [u8], rows * cols), new(r, [f32], (rows * cols) / 32), rows, cols);
+  let line: i64 = (cols / 32) * 34;
+  let part_rows: i64 = 512;                      // read this many rows, then regroup them on all cores
+  let _: i64 = seek(f, x.at);
+  region w {
+    let buf: [u8]@w = new(w, [u8], min(part_rows, rows) * line);
+    for from in 0..rows step 512 {
+      let n: i64 = min(part_rows, rows - from);
+      if recv_all(f, sub(buf, 0, n * line)) != (n * line) { g.at[1] = 1; problem("cannot read ", name); return m; }
+      parallel i in 0..(n / VL) split d: [u8]@p = sub(m.data, from * cols, n * cols) step VL * cols split c: [f32]@q = sub(m.scale, from * (cols / 32), n * (cols / 32)) step VL * (cols / 32) {
+        for j in 0..VL {
+          let to: i64 = (i * VL) + j;
+          var row_: i64 = to;
+          if swap > 0 { let at: i64 = to % swap; let h: i64 = swap / 2; row_ = (to - at) + (2 * (at % h)) + (at / h); }
+          for b in 0..(cols / 32) {
+            let s: i64 = (row_ * line) + (34 * b);
+            c[(b * VL) + j] = half(buf[s] | (buf[s + 1] << 8));
+            let o: i64 = ((b * 32) * VL) + (4 * j);
+            for k in 0..8 {
+              d[o + ((k * 4) * VL)] = buf[(s + 2) + (4 * k)] ^ 128;
+              d[(o + ((k * 4) * VL)) + 1] = buf[(s + 3) + (4 * k)] ^ 128;
+              d[(o + ((k * 4) * VL)) + 2] = buf[(s + 4) + (4 * k)] ^ 128;
+              d[(o + ((k * 4) * VL)) + 3] = buf[(s + 5) + (4 * k)] ^ 128;
+            }
+          }
+        }
+      }
+    }
+  }
+  return m;
+}
+// swap works on rows of one head, so a head must lie within the 512 rows read at once.
+fn load_model[g, s](r: region, f: stream@s, g: Gguf@g, most: i64) -> Model@r {
+  region w {
+    let kind: [u8]@g = fact_text(g, "general.architecture");
+    let key: list [u8]@w = new(w, list [u8]);
+    let dim: i64 = fact(g, of(key, kind, ".embedding_length"), 0);
+    let hid: i64 = fact(g, of(key, kind, ".feed_forward_length"), 0);
+    let count: i64 = fact(g, of(key, kind, ".block_count"), 0);
+    let heads: i64 = fact(g, of(key, kind, ".attention.head_count"), 0);
+    let kv: i64 = fact(g, of(key, kind, ".attention.head_count_kv"), heads);
+    let hd: i64 = fact(g, of(key, kind, ".attention.key_length"), dim / max(heads, 1));
+    let room: i64 = min(most, fact(g, of(key, kind, ".context_length"), 2048));
+    let eps: f32 = f32(fact_f64(g, of(key, kind, ".attention.layer_norm_rms_epsilon"), 1e-5));
+    let base: f64 = fact_f64(g, of(key, kind, ".rope.freq_base"), 10000.0);
+    let qwen: bool = equal(kind, "qwen3");
+    let words: i64 = len_of(g);
+    let turn: [f64]@r = new(r, [f64], max(hd, 0) / 2);
+    let m: Model@r = Model(new(r, list [Layer@r]), no_mat(r), no_mat(r), new(r, [f32], 0), turn, dim, hid, heads, kv, hd, room, eps, false);
+    if !qwen && !equal(kind, "llama") { problem("this program knows llama and qwen3 models, not ", kind); return m; }
+    if (((dim < 32) || (hid < 32)) || ((heads < 1) || (kv < 1))) || (((hd < 32) || (count < 1)) || ((words < 1) || (room < 1))) { log("numbers missing in the model file\n"); return m; }
+    if ((((dim % 32) + (hid % 32)) + ((hd % 32) + ((words % 16) + (512 % hd)))) != 0) || (((heads % kv) != 0) || (hd > 512)) { log("this model has an unusual shape\n"); return m; }
+    if (count > 1000) || (((dim > 65536) || (hid > 262144)) || ((heads > 1024) || (room > 1048576))) { log("this model is too large\n"); return m; }
+    for i in 0..len(turn) { turn[i] = 1.0 / pow64(base, f64(i) / f64(len(turn))); }
+    var swap: i64 = hd;
+    if qwen { swap = 0; }
+    for i in 0..count {
+      let l: list [u8]@w = new(w, list [u8]);
+      append(l, "blk."); add_int(l, i); push(l, '.');
+      var nq: [f32]@r = new(r, [f32], 0);
+      var nk: [f32]@r = nq;
+      if qwen { nq = load_vec(r, f, g, of(key, l, "attn_q_norm.weight"), hd); nk = load_vec(r, f, g, of(key, l, "attn_k_norm.weight"), hd); }
+      push(m.layers, Layer(load_mat(r, f, g, of(key, l, "attn_q.weight"), dim, heads * hd, swap), load_mat(r, f, g, of(key, l, "attn_k.weight"), dim, kv * hd, swap),
+        load_mat(r, f, g, of(key, l, "attn_v.weight"), dim, kv * hd, 0), load_mat(r, f, g, of(key, l, "attn_output.weight"), heads * hd, dim, 0),
+        load_mat(r, f, g, of(key, l, "ffn_gate.weight"), dim, hid, 0), load_mat(r, f, g, of(key, l, "ffn_up.weight"), dim, hid, 0),
+        load_mat(r, f, g, of(key, l, "ffn_down.weight"), hid, dim, 0),
+        load_vec(r, f, g, of(key, l, "attn_norm.weight"), dim), load_vec(r, f, g, of(key, l, "ffn_norm.weight"), dim), nq, nk));
+      if broken(g) { return m; }
+    }
+    let embed: Mat@r = load_mat(r, f, g, "token_embd.weight", dim, words, 0);
+    var head: Mat@r = embed;
+    if has(g.tensors, "output.weight") { head = load_mat(r, f, g, "output.weight", dim, words, 0); }
+    let norm: [f32]@r = load_vec(r, f, g, "output_norm.weight", dim);
+    return Model(m.layers, embed, head, norm, turn, dim, hid, heads, kv, hd, room, eps, !broken(g));
+  }
+}
+fn len_of[g](g: Gguf@g) -> i64 { return get_or(g.tensors, "token_embd.weight", Tensor(0, 0, 0, 0)).rows; }
+fn of[k, a](l: list [u8]@k, a: [u8]@a, b: [u8]@static) -> [u8]@k { resize(l, 0); append(l, a); append(l, b); return flat(l); }
+fn new_memory[m](r: region, m: Model@m) -> Memory@r {
+  let n: i64 = (((len(m.layers) * m.kv) * m.room) * m.hd);
+  return Memory(new(r, [f32], n), new(r, [f32], n), new(r, list [i64]));
+}
+
+// ---- arithmetic ----
+fn dot[a, b](a: [f32]@a, b: [f32]@b, at: i64, n: i64) -> f32 {
+  // n is a multiple of 16
+  if VL == 16 {
+    var s: vf32 = splat(0.0);
+    for i in 0..n step 16 { s = fma(vload(a, i), vload(b, at + i), s); }
+    return vsum(s);
+  }
+  var s: vf32 = splat(0.0);
+  var t: vf32 = splat(0.0);
+  if VL == 8 {
+    for i in 0..n step 16 { s = fma(vload(a, i), vload(b, at + i), s); t = fma(vload(a, i + 8), vload(b, (at + i) + 8), t); }
+    return vsum(s + t);
+  }
+  var u: vf32 = splat(0.0);
+  var v: vf32 = splat(0.0);
+  for i in 0..n step 16 {
+    s = fma(vload(a, i), vload(b, at + i), s); t = fma(vload(a, i + 4), vload(b, (at + i) + 4), t);
+    u = fma(vload(a, i + 8), vload(b, (at + i) + 8), u); v = fma(vload(a, i + 12), vload(b, (at + i) + 12), v);
+  }
+  return vsum((s + u) + (t + v));
+}
+fn normed[a, b, w](to: [f32]@a, x: [f32]@b, w: [f32]@w, eps: f32) {
+  let n: i64 = len(to);
+  let k: vf32 = splat(1.0 / sqrt((dot(x, x, 0, n) / f32(n)) + eps));
+  for i in 0..n step VL { vstore((vload(x, i) * k) * vload(w, i), to, i); }
+}
+// x to signed bytes, 32 at a time: the largest becomes 127.
+fn to_bytes[a, b, c, d](x: [f32]@a, q: [i8]@b, s: [f32]@c, k: [f32]@d) {
+  region z {
+    let t: [f32]@z = new(z, [f32], 32);
+    let raw_: [u8]@z = bytes(t);
+    for b in 0..len(s) {
+      var m: vf32 = splat(0.0);
+      for i in 0..32 step VL { let v: vf32 = vload(x, (32 * b) + i); m = max(m, max(v, splat(0.0) - v)); }
+      vstore(m, t, 0);
+      var top: f32 = 0.0;
+      for i in 0..VL { top = max(top, t[i]); }
+      var back: f32 = 0.0;
+      if top > 0.0 { back = 127.0 / top; }
+      // adding 1.5 * 2^23 leaves the rounded number in the lowest bits
+      for i in 0..32 step VL { vstore(fma(vload(x, (32 * b) + i), splat(back), splat(12582912.0)), t, i); }
+      var sum: i64 = 0;
+      for i in 0..32 { let v: i64 = raw_[4 * i]; q[(32 * b) + i] = v; sum = sum + ((v ^ 128) - 128); }
+      s[b] = top / 127.0;
+      k[b] = f32(128 * sum);
+    }
+  }
+}
+fn new_quant(r: region, n: i64, cols: i64) -> Quant@r {
+  return Quant(new(r, [i8], n * cols), new(r, [f32], n * (cols / 32)), new(r, [f32], n * (cols / 32)));
+}
+// out = m * a for n vectors. Row r of vector t lands at out[((r / VL) * n + t) * VL + r % VL]; for n = 1 that is out[r].
+fn mul[o, m, a](out: [f32]@o, m: Mat@m, a: Quant@a, n: i64) {
+  let each: i64 = max(1, 262144 / ((m.cols * VL) * n));
+  let groups: i64 = m.rows / VL;
+  parallel i in 0..((groups + (each - 1)) / each) split o: [f32]@p = sub(out, 0, m.rows * n) step (each * n) * VL { mul_rows(o, m, i * each, a, n); }
+}
+fn mul_rows[o, m, a](out: [f32]@o, m: Mat@m, from: i64, a: Quant@a, n: i64) {
+  let cols: i64 = m.cols;
+  let blocks: i64 = cols / 32;
+  for g in 0..(len(out) / (n * VL)) {
+    let data: [u8]@m = sub(m.data, ((from + g) * VL) * cols, VL * cols);
+    let scale: [f32]@m = sub(m.scale, ((from + g) * VL) * blocks, VL * blocks);
+    for t in 0..n {
+      let q: [i8]@a = sub(a.q, t * cols, cols);
+      let s: [f32]@a = sub(a.s, t * blocks, blocks);
+      let k: [f32]@a = sub(a.k, t * blocks, blocks);
+      var acc: vf32 = splat(0.0);
+      for b in 0..blocks {
+        acc = fma(vdot(data, (b * 32) * VL, q, b * 32, 8) - splat(k[b]), vload(scale, b * VL) * splat(s[b]), acc);
+      }
+      vstore(acc, out, ((g * n) + t) * VL);
+    }
+  }
+}
+// One vector out of the result of mul: n values from row 'from' of vector t.
+fn pick[a, b](to: [f32]@a, y: [f32]@b, vectors: i64, t: i64, from: i64) {
+  for j in 0..(len(to) / VL) { vstore(vload(y, ((((from / VL) + j) * vectors) + t) * VL), to, j * VL); }
+}
+// Adds y (a result of mul, or nothing) to x, then normalizes a copy and turns it into bytes for the next step.
+fn add_norm[x, y, w, q](x: [f32]@x, y: [f32]@y, n: i64, w: [f32]@w, eps: f32, to: Quant@q) {
+  let dim: i64 = len(w);
+  let b: i64 = dim / 32;
+  parallel t in 0..n split v: [f32]@p1 = sub(x, 0, n * dim) step dim split q: [i8]@p2 = sub(to.q, 0, n * dim) step dim split s: [f32]@p3 = sub(to.s, 0, n * b) step b split k: [f32]@p4 = sub(to.k, 0, n * b) step b {
+    if len(y) > 0 { for j in 0..(dim / VL) { vstore(vload(v, j * VL) + vload(y, ((j * n) + t) * VL), v, j * VL); } }
+    region z { let a: [f32]@z = new(z, [f32], dim); normed(a, v, w, eps); to_bytes(a, q, s, k); }
+  }
+}
+// Turns pairs (x[i], x[i + half]) by the angles of a position: how the model knows the order of words.
+fn rotate[a, c](x: [f32]@a, c: [f32]@c) {
+  let h: i64 = len(x) / 2;
+  for i in 0..h step VL {
+    let a: vf32 = vload(x, i);
+    let b: vf32 = vload(x, i + h);
+    let co: vf32 = vload(c, i);
+    let si: vf32 = vload(c, i + h);
+    vstore((a * co) - (b * si), x, i);
+    vstore((a * si) + (b * co), x, i + h);
+  }
+}
+
+// ---- the model ----
+// Feeds tokens that follow those in memory. 'out' gets one number per word of the vocabulary: how likely it comes
+// next (or nothing if it is empty). With 'every', out gets them after each of the tokens, for tests.
+fn feed[m, s, t, o](m: Model@m, mem: Memory@s, tokens: [i64]@t, out: [f32]@o, every: bool)
+  requires (((len(mem.past) + len(tokens)) <= m.room) && (len(tokens) > 0))
+{
+  var i: i64 = 0;
+  while i < len(tokens) {
+    let n: i64 = min(BATCH, len(tokens) - i);
+    let words: i64 = m.head.rows;
+    if every { feed_some(m, mem, sub(tokens, i, n), sub(out, i * words, n * words), n); }
+    else if (i + n) == len(tokens) { feed_some(m, mem, sub(tokens, i, n), out, min(len(out), 1)); }
+    else { feed_some(m, mem, sub(tokens, i, n), sub(out, 0, 0), 0); }
+    i = i + n;
+  }
+}
+fn feed_some[m, s, t, o](m: Model@m, mem: Memory@s, tokens: [i64]@t, out: [f32]@o, wanted: i64) {
+  let n: i64 = len(tokens);
+  let pos: i64 = len(mem.past);
+  let hd: i64 = m.hd;
+  let kv: i64 = m.kv;
+  let wide: i64 = m.heads * hd;
+  region w {
+    let x: [f32]@w = new(w, [f32], n * m.dim);
+    let a: Quant@w = new_quant(w, n, m.dim);
+    let c: Quant@w = new_quant(w, n, max(wide, m.hid));
+    let yq: [f32]@w = new(w, [f32], n * wide);
+    let yk: [f32]@w = new(w, [f32], (n * kv) * hd);
+    let yv: [f32]@w = new(w, [f32], (n * kv) * hd);
+    let y: [f32]@w = new(w, [f32], n * m.dim);
+    let z: [f32]@w = new(w, [f32], n * wide);
+    let up: [f32]@w = new(w, [f32], n * m.hid);
+    let gate: [f32]@w = new(w, [f32], n * m.hid);
+    let turns: [f32]@w = new(w, [f32], n * hd);
+    let h: i64 = hd / 2;
+    for t in 0..n {
+      for i in 0..h { let v: f64 = f64(pos + t) * m.turn[i]; turns[(t * hd) + i] = f32(cos64(v)); turns[((t * hd) + h) + i] = f32(sin64(v)); }
+      let word_: i64 = tokens[t];
+      let g: i64 = word_ / VL;
+      let j: i64 = word_ % VL;
+      for i in 0..m.dim {
+        let v: i64 = m.embed.data[(((g * VL) * m.dim) + (((i / 4) * 4) * VL)) + ((4 * j) + (i % 4))] - 128;
+        x[(t * m.dim) + i] = f32(v) * m.embed.scale[(((g * (m.dim / 32)) + (i / 32)) * VL) + j];
+      }
+    }
+    let count: i64 = len(m.layers);
+    add_norm(x, sub(y, 0, 0), n, m.layers[0].n1, m.eps, a);
+    for l in 0..count {
+      let me: Layer@m = m.layers[l];
+      mul(yq, me.q, a, n);
+      mul(yk, me.k, a, n);
+      mul(yv, me.v, a, n);
+      let head: i64 = m.room * hd;
+      let size: i64 = kv * head;
+      remember(sub(mem.keys, l * size, size), sub(mem.vals, l * size, size), yk, yv, turns, me.nk, m.eps, n, pos, hd, head);
+      attend(z, yq, sub(mem.keys, l * size, size), sub(mem.vals, l * size, size), turns, me.nq, m.eps, n, pos, m.heads / kv, head);
+      // the heads of each token side by side, as bytes
+      let b: i64 = wide / 32;
+      parallel t in 0..n split q: [i8]@p1 = sub(c.q, 0, n * wide) step wide split s: [f32]@p2 = sub(c.s, 0, n * b) step b split k: [f32]@p3 = sub(c.k, 0, n * b) step b {
+        region v { let one: [f32]@v = new(v, [f32], wide); for i in 0..(wide / hd) { copy(sub(one, i * hd, hd), sub(z, ((i * n) + t) * hd, hd)); } to_bytes(one, q, s, k); }
+      }
+      mul(y, me.o, c, n);
+      add_norm(x, y, n, me.n2, m.eps, a);
+      mul(gate, me.gate, a, n);
+      mul(up, me.up, a, n);
+      let e: i64 = m.hid / 32;
+      parallel t in 0..n split q: [i8]@p1 = sub(c.q, 0, n * m.hid) step m.hid split s: [f32]@p2 = sub(c.s, 0, n * e) step e split k: [f32]@p3 = sub(c.k, 0, n * e) step e {
+        region v {
+          let one: [f32]@v = new(v, [f32], len(q));
+          for i in 0..(len(q) / VL) {
+            let f: vf32 = vload(gate, ((i * n) + t) * VL);
+            vstore((f / (splat(1.0) + vexp(splat(0.0) - f))) * vload(up, ((i * n) + t) * VL), one, i * VL);
+          }
+          to_bytes(one, q, s, k);
+        }
+      }
+      mul(y, me.down, c, n);
+      if l < (count - 1) { add_norm(x, y, n, m.layers[l + 1].n1, m.eps, a); } else { add_norm(x, y, n, m.norm, m.eps, a); }
+    }
+    append(mem.past, tokens);
+    for i in 0..wanted {
+      let t: i64 = (n - wanted) + i;
+      let b: i64 = m.dim / 32;
+      mul(sub(out, i * m.head.rows, m.head.rows), m.head, Quant(sub(a.q, t * m.dim, m.dim), sub(a.s, t * b, b), sub(a.k, t * b, b)), 1);
+    }
+  }
+}
+fn remember[k, v, a, b, t, w](keys: [f32]@k, vals: [f32]@v, yk: [f32]@a, yv: [f32]@b, turns: [f32]@t, w: [f32]@w, eps: f32, n: i64, pos: i64, hd: i64, head: i64) {
+  parallel h in 0..(len(keys) / head) split ks: [f32]@p1 = keys step head split vs: [f32]@p2 = vals step head {
+    for t in 0..n {
+      let k: [f32]@p1 = sub(ks, (pos + t) * hd, hd);
+      pick(k, yk, n, t, h * hd);
+      if len(w) > 0 { normed(k, k, w, eps); }
+      rotate(k, sub(turns, t * hd, hd));
+      pick(sub(vs, (pos + t) * hd, hd), yv, n, t, h * hd);
+    }
+  }
+}
+fn attend[z, a, k, v, t, w](z: [f32]@z, yq: [f32]@a, keys: [f32]@k, vals: [f32]@v, turns: [f32]@t, w: [f32]@w, eps: f32, n: i64, pos: i64, share_: i64, head: i64) {
+  let hd: i64 = len(turns) / n;
+  let root: f32 = 1.0 / sqrt(f32(hd));
+  parallel h in 0..(len(z) / (n * hd)) split out: [f32]@p = z step n * hd {
+    region u {
+      let q: [f32]@u = new(u, [f32], hd);
+      let s: [f32]@u = new(u, [f32], (pos + n) + 16);
+      let ks: [f32]@k = sub(keys, (h / share_) * head, head);
+      let vs: [f32]@v = sub(vals, (h / share_) * head, head);
+      for t in 0..n {
+        pick(q, yq, n, t, h * hd);
+        if len(w) > 0 { normed(q, q, w, eps); }
+        rotate(q, sub(turns, t * hd, hd));
+        let seen: i64 = (pos + t) + 1;
+        for i in 0..seen { s[i] = dot(q, ks, i * hd, hd) * root; }
+        softmax(s, seen);
+        let o: [f32]@p = sub(out, t * hd, hd);
+        for i in 0..hd step VL { vstore(splat(0.0), o, i); }
+        for i in 0..seen { let f: vf32 = splat(s[i]); for j in 0..hd step VL { vstore(fma(f, vload(vs, (i * hd) + j), vload(o, j)), o, j); } }
+      }
+    }
+  }
+}

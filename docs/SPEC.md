@@ -88,7 +88,8 @@ global; there are no array literals elsewhere. Text literals are `[u8]@static`, 
 So `s[0]` of a text is an `i64`, and a parameter for one character has type `i64`.
 Nothing converts by itself: `f64(i)`, `f32(x)`, `i64(x)` (cuts off the fraction; also takes a `bool` and
 enums without values). A number with a point or exponent (`2.5`, `1e-3`) is a float of the type needed;
-`5` is always an `i64`, so write `let x: f64 = 5.0;`.
+`5` is always an `i64`, so write `let x: f64 = 5.0;`. Numbers are exactly rounded; out of range, or with more than 32
+digits that count, they are an error.
 
 ## Statements
 
@@ -525,7 +526,7 @@ instead; the compiler stops at the first one. While running: `trap: <reason> in 
 | | | | |
 |---|---|---|---|
 | 1 unexpected token | 12 permission missing | 23 bad character | 34 not in a parallel block |
-| 2 unknown name | 13 only in `raw` | 24 bad number | 35 case not covered |
+| 2 unknown name | 13 only in `raw` | 24 number out of range | 35 case not covered |
 | 3 already defined | 14 cannot be indexed | 25 result not used | 36 list stored in memory |
 | 4 wrong type | 15 no such field or case | 26 break outside loop | 37 `u8 i8 i32` as a value |
 | 5 constant needed | 16 wrong number of arguments | 27 read-only | 38 type contains itself |

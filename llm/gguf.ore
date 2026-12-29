@@ -1,0 +1,115 @@
+//@llm/gguf.ore
+use io, text, map;
+// Reads the header of a GGUF model file (version 3). The file is not trusted: anything that does not fit
+// makes 'broken' true, and what is read then is 0 or empty.
+struct Tensor { kind: i64, cols: i64, rows: i64, at: i64 }                  // kind 0 f32, 8 blocks of 32 signed bytes; at: in the file
+struct Gguf@r { t: [u8]@r, at: [i64]@r, facts: Map[[u8]@r, i64]@r, tensors: Map[[u8]@r, Tensor]@r }     // at: position, broken
+fn broken[r](g: Gguf@r) -> bool { return g.at[1] != 0; }
+fn take[r](g: Gguf@r, n: i64) -> [u8]@r {
+  let i: i64 = g.at[0];
+  if ((n < 0) || (n > (len(g.t) - i))) || broken(g) { g.at[1] = 1; return ""; }
+  g.at[0] = i + n;
+  return sub(g.t, i, n);
+}
+fn number[r](g: Gguf@r, n: i64) -> i64 {
+  // n bytes, the lowest first
+  let b: [u8]@r = take(g, n);
+  var v: i64 = 0;
+  for i in 0..len(b) { v = v | (b[i] << (8 * i)); }
+  return v;
+}
+fn word[r](g: Gguf@r) -> [u8]@r { return take(g, number(g, 8)); }
+fn value_size(kind: i64) -> i64 {
+  match kind { 0, 1, 7 { return 1; } 2, 3 { return 2; } 4, 5, 6 { return 4; } 10, 11, 12 { return 8; } else { return 0; } }
+}
+fn skip_value[r](g: Gguf@r, kind: i64) {
+  if kind == 8 { let _: [u8]@r = word(g); return; }
+  if kind == 9 {
+    let of: i64 = number(g, 4);
+    let n: i64 = number(g, 8);
+    if of == 8 { for i in 0..n { if broken(g) { break; } let _: [u8]@r = word(g); } return; }
+    if (value_size(of) == 0) || ((n < 0) || (n > len(g.t))) { g.at[1] = 1; return; }
+    let _: [u8]@r = take(g, n * value_size(of));
+    return;
+  }
+  if value_size(kind) == 0 { g.at[1] = 1; return; }
+  let _: [u8]@r = take(g, value_size(kind));
+}
+fn read_gguf(r: region, t: [u8]@r, file: i64) -> Gguf@r {
+  // t: the start of the file with the whole header; file: the size of the file
+  let g: Gguf@r = Gguf(t, new(r, [i64], 2), new_map[[u8]@r, i64](r), new_map[[u8]@r, Tensor](r));
+  if !equal(take(g, 4), "GGUF") || (number(g, 4) != 3) { g.at[1] = 1; return g; }
+  let tensors: i64 = number(g, 8);
+  let facts: i64 = number(g, 8);
+  for i in 0..facts {
+    let name: [u8]@r = word(g);
+    if broken(g) { return g; }
+    put(g.facts, name, g.at[0]);
+    skip_value(g, number(g, 4));
+  }
+  for i in 0..tensors {
+    let name: [u8]@r = word(g);
+    let dims: i64 = number(g, 4);
+    var size: Tensor = Tensor(0, 1, 1, 0);
+    if (dims < 1) || (dims > 2) { g.at[1] = 1; }
+    if broken(g) { return g; }
+    size.cols = number(g, 8);
+    if dims == 2 { size.rows = number(g, 8); }
+    size.kind = number(g, 4);
+    size.at = number(g, 8);
+    if ((size.cols < 1) || (size.rows < 1)) || ((size.cols > 16777216) || (size.rows > 16777216)) { g.at[1] = 1; }
+    put(g.tensors, name, size);
+  }
+  let here: i64 = g.at[0];
+  let align: i64 = max(fact(g, "general.alignment", 32), 1);
+  let base: i64 = ((here + (align - 1)) / align) * align;
+  if (align > 65536) || broken(g) { g.at[1] = 1; return g; }
+  for i in 0..size(g.tensors) {
+    let k: [u8]@r = key_at(g.tensors, i);
+    var x: Tensor = value_at(g.tensors, i);
+    let room: i64 = file - base;
+    if (x.at < 0) || (tensor_bytes(x) > (room - x.at)) { g.at[1] = 1; }
+    x.at = x.at + base;
+    put(g.tensors, k, x);
+  }
+  return g;
+}
+fn tensor_bytes(x: Tensor) -> i64 {
+  if x.kind == 0 { return (x.cols * x.rows) * 4; }
+  if x.kind == 8 { return ((x.cols / 32) * 34) * x.rows; }
+  return 0;
+}
+// A whole number, a float or a text by name; 'other' if it is missing or something else.
+fn fact[r, n](g: Gguf@r, name: [u8]@n, other: i64) -> i64 {
+  let p: i64 = get_or(g.facts, name, -1);
+  if p < 0 { return other; }
+  g.at[0] = p;
+  let k: i64 = number(g, 4);
+  if ((k == 6) || (k == 12)) || (value_size(k) == 0) { return other; }
+  return number(g, value_size(k));
+}
+fn fact_f64[r, n](g: Gguf@r, name: [u8]@n, other: f64) -> f64 {
+  let p: i64 = get_or(g.facts, name, -1);
+  if p < 0 { return other; }
+  g.at[0] = p;
+  match number(g, 4) {
+    6 { return f64(from_bits(number(g, 4))); }
+    12 { return from_bits64(number(g, 8)); }
+    else { return other; }
+  }
+}
+fn fact_text[r, n](g: Gguf@r, name: [u8]@n) -> [u8]@r {
+  let p: i64 = get_or(g.facts, name, -1);
+  if p < 0 { return ""; }
+  g.at[0] = p;
+  if number(g, 4) != 8 { return ""; }
+  return word(g);
+}
+// Goes to the first element of an array of texts (kind 8) or numbers; returns how many there are.
+fn fact_array[r, n](g: Gguf@r, name: [u8]@n, kind: i64) -> i64 {
+  let p: i64 = get_or(g.facts, name, -1);
+  if p < 0 { return 0; }
+  g.at[0] = p;
+  if (number(g, 4) != 9) || (number(g, 4) != kind) { return 0; }
+  return number(g, 8);
+}

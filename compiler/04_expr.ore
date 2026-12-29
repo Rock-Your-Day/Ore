@@ -49,6 +49,7 @@ fn setlit(neg: bool) {
   var b: i64 = dec2f(m, TX[P], 24);
   if (b == 2139095040) || ((b == 0) && (m != 0)) {
     b = dec2f(m, TX[P], 53);
+    if (b == (2047 << 52)) || (b == 0) { fail(24); }      // beyond what an f64 can hold
     if neg { b = b ^ (1 << 63); }
     setv(Y_F64, dkc(b));
     return;
@@ -595,16 +596,19 @@ fn b_fma() {
   setv(t, pure(O_FMA, t, cls(t), a, b, ER, 0));
   if lit { VLT[ER] = LITOP; }
 }
-fn b_vload() {
+fn b_vload(ints: bool) -> bool {
+  // the place of VL elements; whether they are i32
   expr();
   if no(ismem(ET)) { P = P - 1; fail(14); }
-  if YE[ET] != Y_F32 { need(0 - 1); }
+  let int: bool = ints && (YE[ET] == Y_I32);
+  if (YE[ET] != Y_F32) && no(int) { need(0 - 1); }
   let t: i64 = ET;
   let r: i64 = ER;
   let l: i64 = ES;
   eat(',');
   index(t, r, l, ')', VLV);
   AT = Y_VF;
+  return int;
 }
 fn b_vdot() {
   // vdot(w, i, x, j, n): lane k is the sum over g < n and m < 4 of w[i + 4 VL g + 4 k + m] * x[j + 4 g + m]
@@ -777,12 +781,14 @@ fn b_tile(k: i64) {
   else {
     let d: i64 = cexpr() & 7;
     if k == K_TZERO { emit(O_TZERO, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, d); }
-    else if k == K_TDP {
+    else if (k == K_TDP) || (k == K_TDPU) {
       eat(',');
       let a: i64 = cexpr() & 7;
       eat(',');
       let b: i64 = cexpr() & 7;
-      emit(O_TDP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, ((d * 64) + (a * 8)) + b);
+      var u: i64 = 0;
+      if k == K_TDPU { u = 512; }                       // tile b holds u8
+      emit(O_TDP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, (((d * 64) + (a * 8)) + b) + u);
     }
     else {
       eat(',');
@@ -1091,12 +1097,22 @@ fn builtin(k: i64) {
     setv(Y_I64, ibin(O_LSHR, a, b));
     return;
   }
-  if k == K_VLOAD { b_vload(); load(); return; }
+  if k == K_VLOAD {
+    if b_vload(1 == 1) {
+      nogpu();
+      resolve();
+      let r: i64 = nv(2);
+      emit(O_LD, Y_VCV, r, AB, AX, 0 - 1, (AD * 16) + AS);
+      setv(Y_VF, r);
+    }
+    else { load(); }
+    return;
+  }
   if k == K_VSTORE {
     expr(); need(Y_VF);
     let v: i64 = ER;
     eat(',');
-    b_vload();
+    if b_vload(1 == 0) { return; }
     setv(Y_VF, v);
     store();
     setv(Y_VOID, 0 - 1);

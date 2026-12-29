@@ -35,7 +35,7 @@ def table(p):
     st = p & (F | N); every = lambda a: True
     return {"read": (0, 63, lambda a: bool(p & R) if a[0] == 0 else bool(st)), "write": (1, 64, lambda a: a[0] == 2 or (bool(p & W) if a[0] == 1 else bool(st))),
         "close": (3, 57, lambda a: bool(st)), "futex": (202, 98, every), "yield": (24, 124, every), "affinity": (204, 123, every), "exit": (60, 93, every), "exit_group": (231, 94, every),
-        "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
+        "madvise": (28, 233, lambda a: a[2] == 14), "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
         "mmap": (9, 222, lambda a: a[2] == 3 and a[3] == 0x4022), "clock": (228, 113, lambda a: bool(p & C)),
         **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat", 264, 38)]},
         **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
