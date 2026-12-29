@@ -1,0 +1,8 @@
+//@tests/bad/use_after_move.ore
+fn main() -> i64 uses write {
+  let a: own [i64] = new(own, [i64], 4);
+  drop(a);
+  borrow v: [i64]@b = a { v[0] = 1; }
+  return 0;
+}
+//! E8

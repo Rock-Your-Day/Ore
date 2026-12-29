@@ -1,0 +1,236 @@
+; Generated from boot/stage1.s by tools/devasm.py list; checked by bootstrap.sh, which rebuilds
+; stage1 from boot/stage1.s with this program and requires identical bytes.
+; ; stage1 - a tiny macro assembler, written in its own language.
+; ; It knows no instructions. Its input defines every mnemonic it uses:
+; ;   =name HEX    define a mnemonic        name        emit its bytes
+; ;   :label       define a label           HEX         emit literal bytes (pairs, upper case)
+; ;   %label       emit label - next (4 bytes, for call and jumps)
+; ;   $label       emit the label's address (4 bytes)
+; ;   #123  #-1    emit a 4-byte number     'c          emit one character
+; ; stdin -> stdout. Unknown names, bad digits and duplicate labels stop with exit code 1.
+; ; BEGIN TABLE
+; ; END TABLE
+
+; ; ELF header, program at 0x400000, 32 MB of zeroed memory
+7F 45 4C 46 02 01 01 00 00 00 00 00 00 00 00 00 02 00 3E 00 01 00 00 00 ; 7F454C46020101000000000000000000 02003E0001000000
+78 00 40 00 00 00 00 00 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 40 00 38 00 01 00 00 00 00 00 00 00 ; $start 00000000 4000000000000000 0000000000000000 00000000 4000 3800 0100 0000 0000 0000
+01 00 00 00 07 00 00 00 00 00 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 00 40 00 00 00 00 00 ; 01000000 07000000 0000000000000000 0000400000000000 0000400000000000
+00 10 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 10 00 00 00 00 00 00 ; 0010000000000000 0000000200000000 0010000000000000
+; ; file size is rounded up to one page (4096); the rest of that page reads as zero
+
+; ; memory: 0x800000 source, 0xC00000 symbols (16 bytes: name, length, value, kind), 0x1000000 output
+; ; r12 end of source, r13 end of symbols, r14 pass number, rsi read position, rdi write position
+; :start
+BB 00 00 80 00                 ; mov_ebx, #8388608
+; :read
+31 C0                          ; xor_eax,eax
+31 FF                          ; xor_edi,edi
+48 89 DE                       ; mov_rsi,rbx
+BA 00 00 01 00                 ; mov_edx, #65536
+0F 05                          ; syscall
+85 C0                          ; test_eax,eax
+0F 8E 08 00 00 00              ; jle %loaded
+48 01 C3                       ; add_rbx,rax
+E9 E2 FF FF FF                 ; jmp %read
+; :loaded
+C6 03 0A                       ; mov_byte_ptr_[rbx],10            ; so that comments always end
+49 89 DC                       ; mov_r12,rbx
+41 BD 00 00 C0 00              ; mov_r13d,0xC00000
+45 31 F6                       ; xor_r14d,r14d
+; :pass
+BE 00 00 80 00                 ; mov_esi, #8388608
+BF 00 00 00 01                 ; mov_edi, #16777216
+; :next
+4C 39 E6                       ; cmp_rsi,r12
+0F 83 ED 01 00 00              ; jae %end
+AC                             ; lodsb
+3C 20                          ; cmp_al, 20
+0F 86 EE FF FF FF              ; jbe %next
+3C 3B                          ; cmp_al, ';
+0F 84 BA 00 00 00              ; jz %comment
+48 8D 5E FF                    ; lea_rbx,[rsi-1]                  ; rbx = token, rcx = its length
+; :scan
+80 3E 20                       ; cmp_byte_ptr_[rsi],32
+0F 86 08 00 00 00              ; jbe %scanned
+48 FF C6                       ; inc_rsi
+E9 EF FF FF FF                 ; jmp %scan
+; :scanned
+48 89 F1                       ; mov_rcx,rsi
+48 29 D9                       ; sub_rcx,rbx
+48 FF C3                       ; inc_rbx                          ; assume a one-character prefix
+FF C9                          ; dec_ecx
+31 ED                          ; xor_ebp,ebp                      ; kind 0: label
+3C 3A                          ; cmp_al, ':
+0F 84 9E 00 00 00              ; jz %label
+3C 25                          ; cmp_al, '%
+0F 84 3D 01 00 00              ; jz %relative
+3C 24                          ; cmp_al, '$
+0F 84 45 01 00 00              ; jz %absolute
+3C 23                          ; cmp_al, '#
+0F 84 4D 01 00 00              ; jz %decimal
+3C 27                          ; cmp_al, ''
+0F 84 8A 01 00 00              ; jz %char
+FF C5                          ; inc_ebp                          ; kind 1: mnemonic
+3C 3D                          ; cmp_al, '=
+0F 84 7C 00 00 00              ; jz %define
+48 FF CB                       ; dec_rbx                          ; no prefix after all
+FF C1                          ; inc_ecx
+E8 B7 00 00 00                 ; call %find
+85 D2                          ; test_edx,edx
+0F 84 03 00 00 00              ; jz %hex
+8B 5A 08                       ; mov_ebx,[rdx+8]
+; :hex                               ; hex pairs at rbx until a blank
+0F B6 03                       ; movzx_eax,byte_ptr_[rbx]
+3C 20                          ; cmp_al, 20
+0F 86 72 FF FF FF              ; jbe %next
+E8 1C 00 00 00                 ; call %nibble
+C1 E0 04                       ; shl_eax,4
+89 C2                          ; mov_edx,eax
+0F B6 43 01                    ; movzx_eax,byte_ptr_[rbx+1]
+E8 0E 00 00 00                 ; call %nibble
+09 D0                          ; or_eax,edx
+AA                             ; stosb
+48 FF C3                       ; inc_rbx
+48 FF C3                       ; inc_rbx
+E9 D4 FF FF FF                 ; jmp %hex
+; :nibble
+2C 30                          ; sub_al,48
+3C 0A                          ; cmp_al, 0A
+0F 82 12 00 00 00              ; jb %return
+2C 07                          ; sub_al,7
+3C 0A                          ; cmp_al, 0A
+0F 82 09 00 00 00              ; jb %fail
+3C 10                          ; cmp_al, 10
+0F 83 01 00 00 00              ; jae %fail
+; :return
+C3                             ; ret
+; :fail
+6A 01                          ; push_1
+5F                             ; pop_rdi
+6A 3C                          ; push_60
+58                             ; pop_rax
+0F 05                          ; syscall
+; :comment
+AC                             ; lodsb
+3C 0A                          ; cmp_al, 0A
+0F 85 F7 FF FF FF              ; jnz %comment
+E9 1E FF FF FF                 ; jmp %next
+; :label
+41 89 F8                       ; mov_r8d,edi                      ; value = output position
+E9 16 00 00 00                 ; jmp %add
+; :define
+AC                             ; lodsb                            ; find the body
+3C 20                          ; cmp_al, 20
+0F 86 F7 FF FF FF              ; jbe %define
+4C 8D 46 FF                    ; lea_r8,[rsi-1]                   ; value = address of the hex digits
+; :body
+AC                             ; lodsb
+3C 20                          ; cmp_al, 20
+0F 87 F7 FF FF FF              ; ja %body
+; :add
+45 85 F6                       ; test_r14d,r14d
+0F 85 F7 FE FF FF              ; jnz %next                        ; definitions are collected in pass 0 only
+E8 21 00 00 00                 ; call %find
+85 D2                          ; test_edx,edx
+0F 85 B6 FF FF FF              ; jnz %fail
+41 89 5D 00                    ; mov_[r13],ebx
+41 89 4D 04                    ; mov_[r13+4],ecx
+45 89 45 08                    ; mov_[r13+8],r8d
+41 89 6D 0C                    ; mov_[r13+12],ebp
+49 83 C5 10                    ; add_r13,16
+E9 D1 FE FF FF                 ; jmp %next
+; :find                              ; (rbx, ecx, kind ebp) -> edx = entry or 0
+BA 00 00 C0 00                 ; mov_edx, #12582912
+; :find_next
+4C 39 EA                       ; cmp_rdx,r13
+0F 83 2C 00 00 00              ; jae %find_none
+39 4A 04                       ; cmp_[rdx+4],ecx
+0F 85 1B 00 00 00              ; jnz %find_skip
+39 6A 0C                       ; cmp_[rdx+12],ebp
+0F 85 12 00 00 00              ; jnz %find_skip
+56                             ; push_rsi
+57                             ; push_rdi
+51                             ; push_rcx
+8B 32                          ; mov_esi,[rdx]
+89 DF                          ; mov_edi,ebx
+F3 A6                          ; repe_cmpsb
+59                             ; pop_rcx
+5F                             ; pop_rdi
+5E                             ; pop_rsi
+0F 84 6A FF FF FF              ; jz %return
+; :find_skip
+83 C2 10                       ; add_edx,16
+E9 CB FF FF FF                 ; jmp %find_next
+; :find_none
+31 D2                          ; xor_edx,edx
+C3                             ; ret
+; :value                             ; eax = value of label; missing is an error in pass 1
+E8 BE FF FF FF                 ; call %find
+31 C0                          ; xor_eax,eax
+85 D2                          ; test_edx,edx
+0F 85 0A 00 00 00              ; jnz %value_ok
+45 85 F6                       ; test_r14d,r14d
+0F 85 48 FF FF FF              ; jnz %fail
+C3                             ; ret
+; :value_ok
+8B 42 08                       ; mov_eax,[rdx+8]
+C3                             ; ret
+; :relative
+E8 DE FF FF FF                 ; call %value
+29 F8                          ; sub_eax,edi
+83 E8 04                       ; sub_eax,4
+AB                             ; stosd
+E9 67 FE FF FF                 ; jmp %next
+; :absolute
+E8 CE FF FF FF                 ; call %value
+2D 00 00 C0 00                 ; sub_eax, #12582912               ; output buffer address -> load address
+AB                             ; stosd
+E9 57 FE FF FF                 ; jmp %next
+; :decimal
+31 D2                          ; xor_edx,edx
+31 ED                          ; xor_ebp,ebp                      ; ebp = 1 for negative
+80 3B 2D                       ; cmp_byte_ptr_[rbx],45
+0F 85 05 00 00 00              ; jnz %digit
+FF C5                          ; inc_ebp
+48 FF C3                       ; inc_rbx
+; :digit
+0F B6 03                       ; movzx_eax,byte_ptr_[rbx]
+48 FF C3                       ; inc_rbx
+3C 20                          ; cmp_al, 20
+0F 86 14 00 00 00              ; jbe %number
+2C 30                          ; sub_al,48
+3C 0A                          ; cmp_al, 0A
+0F 83 F9 FE FF FF              ; jae %fail
+6B D2 0A                       ; imul_edx,edx,10
+01 C2                          ; add_edx,eax
+E9 DE FF FF FF                 ; jmp %digit
+; :number
+92                             ; xchg_eax,edx
+85 ED                          ; test_ebp,ebp
+0F 84 02 00 00 00              ; jz %positive
+F7 D8                          ; neg_eax
+; :positive
+AB                             ; stosd
+E9 12 FE FF FF                 ; jmp %next
+; :char
+8A 03                          ; mov_al,[rbx]
+AA                             ; stosb
+E9 0A FE FF FF                 ; jmp %next
+; :end
+45 85 F6                       ; test_r14d,r14d
+0F 85 08 00 00 00              ; jnz %write
+41 FF C6                       ; inc_r14d
+E9 EF FD FF FF                 ; jmp %pass
+; :write
+48 89 FA                       ; mov_rdx,rdi
+81 EA 00 00 00 01              ; sub_edx, #16777216
+6A 01                          ; push_1
+58                             ; pop_rax
+89 C7                          ; mov_edi,eax
+BE 00 00 00 01                 ; mov_esi, #16777216
+0F 05                          ; syscall
+31 FF                          ; xor_edi,edi
+6A 3C                          ; push_60
+58                             ; pop_rax
+0F 05                          ; syscall
+

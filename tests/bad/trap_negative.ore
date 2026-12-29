@@ -1,0 +1,4 @@
+//@tests/bad/trap_negative.ore
+fn get[r](a: [i64]@r, i: i64) -> i64 { return a[i]; }
+fn main() -> i64 { region r { return get(new(r, [i64], 4), -1); } }
+//! trap: index out of bounds in get line 2

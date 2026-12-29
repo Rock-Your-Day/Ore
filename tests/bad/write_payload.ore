@@ -1,0 +1,4 @@
+//@tests/bad/write_payload.ore
+global W: [f32: 4] = payload;
+fn main() -> i64 { W[0] = 1.0; return 0; }
+//! E27

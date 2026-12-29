@@ -1,0 +1,3 @@
+//@tests/bad/unreachable.ore
+fn main() -> i64 { return 0; return 1; }
+//! E17

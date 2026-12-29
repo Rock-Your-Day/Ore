@@ -1,0 +1,33 @@
+//@compiler/08_entry.ore
+// Code that runs before rt_start on x86-64.
+fn x_entry() {
+  // Linux: rsp points at argc. Hand that address to rt_start on an aligned stack.
+  ENTRY = CN0;
+  opr(1, 0, 139, 0, 4);                 // mov rax, rsp
+  opr(1, 0, 131, 4, 4); e1(192);        // and rsp, -64
+  opr(1, 0, 131, 5, 4); e1(64);         // sub rsp, 64
+  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 0;
+  opm(1, 0, 137, 0);                    // mov [rsp], rax
+  callto(GX[K_RT_START]);
+  e2(15, 11);                           // ud2
+  // system-call stub: arguments are the caller's outgoing slots 0..6
+  while (CN0 & 15) != 0 { e1(204); }
+  SYSAD = CN0;
+  var r: i64 = 6;
+  while r < 12 { e1(64 + hi(r)); e1(80 + (r & 7)); r = r + 1; }    // push rsi rdi r8 r9 r10 r11
+  x_sysarg(0, 0);                       // rax = number
+  x_sysarg(7, 1);
+  x_sysarg(6, 2);
+  x_sysarg(2, 3);
+  x_sysarg(10, 4);
+  x_sysarg(8, 5);
+  x_sysarg(9, 6);
+  e2(15, 5);                            // syscall
+  r = 11;
+  while r > 5 { e1(64 + hi(r)); e1(88 + (r & 7)); r = r - 1; }
+  e1(195);
+}
+fn x_sysarg(r: i64, i: i64) {
+  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 56 + (8 * i);
+  opm(1, 0, 139, r);
+}

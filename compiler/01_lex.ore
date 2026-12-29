@@ -1,0 +1,310 @@
+//@compiler/01_lex.ore
+// Source text -> token arrays. The only input is stdin, the only output is stdout.
+const MAXSRC: i64 = 4000000;
+const MAXTOK: i64 = 600000;
+const MAXNAME: i64 = 16384;
+global SRC: [u8: 4000000];
+global TK: [i64: 600000];      // token kind: T_* or punctuation code
+global TV: [i64: 600000];      // name id / integer value / f32 bits / data offset
+global TX: [i64: 600000];      // string length
+global TP: [i64: 600000];      // source offset
+global TL: [i64: 600000];      // file index * 1048576 + line
+global NT: i64;                // number of tokens
+global P: i64;                 // current token
+global LINE: i64;
+global NFILE: i64;
+global FNAME: [i64: 256];      // source offset of each file name
+global NOFF: [i64: 16384];     // name id -> source offset
+global NLEN: [i64: 16384];
+global NN: i64;
+global HT: [i64: 32768];       // name hash table, holds id + 1
+global DATA: [u8: 8000000];    // initialized data segment
+global DN: i64;
+global MB: [u8: 4096];         // message buffer
+global MN: i64;
+
+const T_EOF: i64 = 0;
+const T_NAME: i64 = 1;
+const T_INT: i64 = 2;
+const T_FLT: i64 = 3;
+const T_STR: i64 = 4;
+
+global MSG: [u8: 4096] = "|unexpected token|unknown name|name already defined|type mismatch|expected a constant|cannot assign: not a 'var'|region is not in scope|owned value already moved|owned value is borrowed|owned value must be consumed before this point (move, drop or share it)|branches disagree about which owned values were consumed|permission missing from 'uses' list|only allowed inside a raw block|value is not indexable; borrow it first|no such field|wrong number of arguments|unreachable code|missing return|index is always out of bounds|condition must be bool|mixed operators need parentheses|compiler limit exceeded|bad character|bad number|call result must be used; bind it with let|break or continue outside a loop|read-only value|main or runtime function missing|not supported on this target|loop step must be a positive constant|division by constant zero|owned values must be bound with let|function returns nothing|";
+
+fn no(b: bool) -> bool { return b == (1 == 0); }
+fn mput(c: i64) {
+  if MN < 4000 { MB[MN] = c; MN = MN + 1; }
+}
+fn mint(v: i64) {
+  if v >= 10 { mint(v / 10); }
+  mput('0' + (v % 10));
+}
+fn msrc(p0: i64) {
+  var p: i64 = p0;
+  while SRC[p] > 32 { mput(SRC[p]); p = p + 1; }
+}
+fn mstr(a: i64) {
+  // a = 0..: writes the a-th '|'-separated piece of MSG
+  var p: i64 = 0;
+  var k: i64 = 0;
+  while k <= a { if MSG[p] == '|' { k = k + 1; } p = p + 1; }
+  while MSG[p] != '|' { mput(MSG[p]); p = p + 1; }
+}
+// Reports `file:line: error N: message; near 'token'` and stops.
+fn failat(code: i64, ln: i64, pos: i64, n: i64) {
+  MN = 0;
+  msrc(FNAME[ln / 1048576]);
+  mput(':');
+  mint(ln % 1048576);
+  mput(':'); mput(' '); mput('E');
+  mint(code);
+  mput(' ');
+  mstr(code - 1);
+  mput(' '); mput('n'); mput('e'); mput('a'); mput('r'); mput(' '); mput(39);
+  var i: i64 = 0;
+  while (i < n) && (i < 60) { mput(SRC[pos + i]); i = i + 1; }
+  mput(39); mput(10);
+  log(sub(MB, 0, MN));
+  exit(1);
+}
+fn isalpha(c: i64) -> bool {
+  return (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || (c == '_');
+}
+fn isdig(c: i64) -> bool { return (c >= '0') && (c <= '9'); }
+
+fn intern(p: i64, n: i64) -> i64 {
+  var h: i64 = 5381;
+  var i: i64 = 0;
+  while i < n { h = ((h * 33) + SRC[p + i]) & 1073741823; i = i + 1; }
+  h = h % 32768;
+  while HT[h] != 0 {
+    let id: i64 = HT[h] - 1;
+    if NLEN[id] == n {
+      i = 0;
+      while (i < n) && (SRC[NOFF[id] + i] == SRC[p + i]) { i = i + 1; }
+      if i == n { return id; }
+    }
+    h = (h + 1) % 32768;
+  }
+  if NN >= MAXNAME { failat(22, LINE, p, n); }
+  NOFF[NN] = p;
+  NLEN[NN] = n;
+  HT[h] = NN + 1;
+  NN = NN + 1;
+  return NN - 1;
+}
+
+// Exact decimal -> f32 conversion using small big integers (base 65536, little endian).
+global BA: [i64: 64];
+global BB: [i64: 64];
+fn ba_mul(m: i64) {
+  var c: i64 = 0;
+  var i: i64 = 0;
+  while i < 64 { c = c + (BA[i] * m); BA[i] = c & 65535; c = c >> 16; i = i + 1; }
+}
+fn bb_mul(m: i64) {
+  var c: i64 = 0;
+  var i: i64 = 0;
+  while i < 64 { c = c + (BB[i] * m); BB[i] = c & 65535; c = c >> 16; i = i + 1; }
+}
+fn b_less() -> bool {
+  // BA < BB
+  var i: i64 = 63;
+  while (i > 0) && (BA[i] == BB[i]) { i = i - 1; }
+  return BA[i] < BB[i];
+}
+fn big_sub() {
+  // BA = BA - BB
+  var c: i64 = 0;
+  var i: i64 = 0;
+  while i < 64 {
+    c = (c + BA[i]) - BB[i];
+    BA[i] = c & 65535;
+    c = c >> 16;
+    i = i + 1;
+  }
+}
+// value = m * 10^e10, m >= 0
+fn dec2f32(m: i64, e10: i64) -> i64 {
+  if m == 0 { return 0; }
+  var i: i64 = 0;
+  while i < 64 { BA[i] = 0; BB[i] = 0; i = i + 1; }
+  BA[0] = m & 65535;
+  BA[1] = (m >> 16) & 65535;
+  BA[2] = (m >> 32) & 65535;
+  BA[3] = (m >> 48) & 65535;
+  BB[0] = 1;
+  var e: i64 = e10;
+  while e > 0 { ba_mul(10); e = e - 1; }
+  while e < 0 { bb_mul(10); e = e + 1; }
+  // scale so that 1 <= BA/BB < 2; value = BA/BB * 2^x
+  var x: i64 = 0;
+  while b_less() { ba_mul(2); x = x - 1; }
+  bb_mul(2);
+  while no(b_less()) { bb_mul(2); x = x + 1; }
+  // now BA/BB is in [1/2, 1); generate bits
+  var bits24: i64 = 0;
+  var want: i64 = 24;
+  if x < (0 - 126) { want = 24 - ((0 - 126) - x); }
+  if want < 0 { return 0; }
+  i = 0;
+  while i < want {
+    ba_mul(2);
+    bits24 = bits24 * 2;
+    if no(b_less()) { big_sub(); bits24 = bits24 + 1; }
+    i = i + 1;
+  }
+  // round half to even
+  ba_mul(2);
+  if no(b_less()) {
+    big_sub();
+    var rest: i64 = 0;
+    i = 0;
+    while i < 64 { rest = rest | BA[i]; i = i + 1; }
+    if (rest != 0) || ((bits24 & 1) == 1) { bits24 = bits24 + 1; }
+  }
+  if x < (0 - 126) { return bits24; }
+  return ((x + 126) << 23) + bits24;
+}
+
+fn tok(k: i64, v: i64, pos: i64) {
+  if NT >= (MAXTOK - 4) { failat(22, LINE, pos, 1); }
+  TK[NT] = k;
+  TV[NT] = v;
+  TX[NT] = 0;
+  TP[NT] = pos;
+  TL[NT] = LINE;
+  NT = NT + 1;
+}
+fn escape(c: i64, pos: i64) -> i64 {
+  if c == 'n' { return 10; }
+  if c == 'r' { return 13; }
+  if c == 't' { return 9; }
+  if c == '0' { return 0; }
+  if ((c == 92) || (c == 39)) || (c == 34) { return c; }
+  failat(23, LINE, pos, 2);
+  return 0;
+}
+fn lexnum(p0: i64) -> i64 {
+  var p: i64 = p0;
+  var v: i64 = 0;
+  if (SRC[p] == '0') && (SRC[p + 1] == 'x') {
+    p = p + 2;
+    var go: i64 = 1;
+    while go == 1 {
+      let c: i64 = SRC[p];
+      if isdig(c) { v = (v << 4) | (c - '0'); p = p + 1; }
+      else if (c >= 'a') && (c <= 'f') { v = (v << 4) | (c - 87); p = p + 1; }
+      else { go = 0; }
+    }
+    tok(T_INT, v, p0);
+    return p;
+  }
+  var nd: i64 = 0;
+  var e: i64 = 0;
+  while isdig(SRC[p]) { v = (v * 10) + (SRC[p] - '0'); p = p + 1; nd = nd + 1; }
+  if (SRC[p] == '.') && isdig(SRC[p + 1]) {
+    p = p + 1;
+    while isdig(SRC[p]) {
+      if nd < 18 { v = (v * 10) + (SRC[p] - '0'); e = e - 1; }
+      if v != 0 { nd = nd + 1; }
+      p = p + 1;
+    }
+    if SRC[p] == 'e' {
+      p = p + 1;
+      var neg: i64 = 0;
+      if SRC[p] == '-' { neg = 1; p = p + 1; }
+      var x: i64 = 0;
+      while isdig(SRC[p]) { x = (x * 10) + (SRC[p] - '0'); p = p + 1; }
+      if neg == 1 { x = 0 - x; }
+      e = e + x;
+    }
+    if (e < (0 - 90)) || (e > 38) { failat(24, LINE, p0, p - p0); }
+    tok(T_FLT, dec2f32(v, e), p0);
+    return p;
+  }
+  if nd > 19 { failat(24, LINE, p0, p - p0); }
+  tok(T_INT, v, p0);
+  return p;
+}
+fn ispair(c: i64, d: i64) -> bool {
+  if d == '=' { return (((c == '=') || (c == '!')) || (c == '<')) || (c == '>'); }
+  if c != d { return (c == '-') && (d == '>'); }
+  return (((c == '&') || (c == '|')) || ((c == '<') || (c == '>'))) || (c == '.');
+}
+fn lex(p0: i64, end: i64) {
+  var p: i64 = p0;
+  while p < end {
+    let c: i64 = SRC[p];
+    if c == 10 { LINE = LINE + 1; p = p + 1; }
+    else if c <= 32 { p = p + 1; }
+    else if (c == '/') && (SRC[p + 1] == '/') {
+      if SRC[p + 2] == '@' {
+        // "//@name" starts a new file for error messages
+        if NFILE < 255 { NFILE = NFILE + 1; }
+        FNAME[NFILE] = p + 3;
+        LINE = (NFILE * 1048576) + 1;
+      }
+      while (p < end) && (SRC[p] != 10) { p = p + 1; }
+    }
+    else if isalpha(c) {
+      let s: i64 = p;
+      while isalpha(SRC[p]) || isdig(SRC[p]) { p = p + 1; }
+      let id: i64 = intern(s, p - s);
+      tok(T_NAME, id, s);
+    }
+    else if isdig(c) { p = lexnum(p); }
+    else if c == 39 {
+      var v: i64 = SRC[p + 1];
+      let s: i64 = p;
+      if v == 92 { v = escape(SRC[p + 2], p); p = p + 1; }
+      if SRC[p + 2] != 39 { failat(23, LINE, s, 3); }
+      tok(T_INT, v, s);
+      p = p + 3;
+    }
+    else if c == 34 {
+      let s: i64 = p;
+      tok(T_STR, DN, s);
+      p = p + 1;
+      while (SRC[p] != 34) && (p < end) {
+        var v: i64 = SRC[p];
+        if v == 10 { failat(23, LINE, s, 10); }
+        if v == 92 { v = escape(SRC[p + 1], p); p = p + 1; }
+        DATA[DN] = v;
+        DN = DN + 1;
+        p = p + 1;
+      }
+      TX[NT - 1] = DN - TV[NT - 1];
+      p = p + 1;
+    }
+    else {
+      if (c > 126) || (((c == '#') || (c == '$')) || ((c == '?') || (c == 96))) { failat(23, LINE, p, 1); }
+      let d: i64 = SRC[p + 1];
+      if ispair(c, d) { tok((c * 256) + d, 0, p); p = p + 2; }
+      else { tok(c, 0, p); p = p + 1; }
+    }
+  }
+}
+
+// ---- token helpers ----
+fn fail(code: i64) {
+  var n: i64 = 1;
+  if TK[P] == T_NAME { n = NLEN[TV[P]]; }
+  else if TK[P] > 255 { n = 2; }
+  else if TK[P] == T_EOF { n = 0; }
+  else if ((TK[P] == T_INT) || (TK[P] == T_FLT)) || (TK[P] == T_STR) {
+    while (SRC[TP[P] + n] > 32) && (SRC[TP[P] + n] != ';') { n = n + 1; }
+  }
+  failat(code, TL[P], TP[P], n);
+}
+fn is(k: i64) -> bool { return TK[P] == k; }
+fn isk(k: i64) -> bool { return (TK[P] == T_NAME) && (TV[P] == k); }
+fn eat(k: i64) { if TK[P] != k { fail(1); } P = P + 1; }
+fn eatk(k: i64) { if no(isk(k)) { fail(1); } P = P + 1; }
+fn name() -> i64 {
+  if TK[P] != T_NAME { fail(1); }
+  let v: i64 = TV[P];
+  if v < K_MAIN { fail(1); }
+  P = P + 1;
+  return v;
+}

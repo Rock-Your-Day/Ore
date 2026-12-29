@@ -1,0 +1,147 @@
+//@compiler/11_main.ore
+// Layout, reachability, ELF output and the driver.
+global HDR: [u8: 8192];
+global HN: i64;
+global IBASE: i64;         // image base address
+global BBASE: i64;         // bss
+global BEND: i64;
+global PBASE: i64;         // payload
+global STACK: i64;         // bytes of stack placed after bss on bare targets
+global WORK: [i64: 4096];  // functions to generate, in discovery order
+global WSEEN: [i64: 4096];
+global NW: i64;
+global ENTRY: i64;         // code offset of the entry point
+global ENTRY32: i64;       // code offset of the 32-bit PVH entry point
+
+fn layout() {
+  IBASE = 4194304;
+  if (ARCHV == 1) && (OSV == 1) { IBASE = 1075838976; }
+  CBASE = IBASE + 4096;
+  DBASE = IBASE + 16777216;
+  BBASE = align(DBASE + DN, 4096);
+  STACK = 0;
+  if OSV == 1 { STACK = 1048576; }
+  BEND = align(BBASE + BSSN, 4096) + STACK;
+  PBASE = align(BEND, 4096);
+  var i: i64 = 0;
+  while i < NV {
+    if VS[i] == 0 { VA[i] = VA[i] + BBASE; }
+    else if VS[i] == 1 { VA[i] = VA[i] + DBASE; }
+    else { VA[i] = VA[i] + PBASE; }
+    i = i + 1;
+  }
+}
+fn want(f: i64) {
+  if WSEEN[f] == 0 { WSEEN[f] = 1; WORK[NW] = f; NW = NW + 1; }
+}
+fn root(n: i64) {
+  if GK[n] != G_FN { P = NT - 1; fail(28); }
+  want(GX[n]);
+}
+
+fn h1(b: i64) { HDR[HN] = b & 255; HN = HN + 1; }
+fn h4(v: i64) { h1(v); h1(v >> 8); h1(v >> 16); h1(v >> 24); }
+fn h8(v: i64) { h4(v); h4(v >> 32); }
+fn phdr(t: i64, fl: i64, off: i64, va: i64, fsz: i64, msz: i64, al: i64) {
+  h4(t); h4(fl); h8(off); h8(va); h8(va); h8(fsz); h8(msz); h8(al);
+}
+fn header(clen: i64, dlen: i64) {
+  // ELF64, statically linked, position dependent; code is never writable and data never executable
+  HN = 0;
+  h4(1179403647); h1(2); h1(1); h1(1); h1(0); h8(0);
+  h1(2); h1(0);
+  if ARCHV == 0 { h1(62); } else { h1(183); }
+  h1(0);
+  h4(1);
+  h8(CBASE + ENTRY);
+  h8(64); h8(0); h4(0);
+  h1(64); h1(0); h1(56); h1(0); h1(5); h1(0); h1(64); h1(0); h4(0);
+  phdr(1, 5, 4096, CBASE, clen, clen, 4096);
+  phdr(1, 6, 4096 + clen, DBASE, dlen, BEND - DBASE, 4096);
+  if PAYN > 0 { phdr(1, 6, (4096 + clen) + dlen, PBASE, PAYN, PAYN, 4096); }
+  else { phdr(0, 0, 0, 0, 0, 0, 0); }
+  phdr(1685382481, 6, 0, 0, 0, 0, 16);
+  if ENTRY32 > 0 {
+    // PVH note: type 18, name "Xen", 32-bit physical entry address
+    phdr(4, 4, 512, 0, 20, 20, 4);
+    HN = 512;
+    h4(4); h4(4); h4(18); h4(7234904); h4(CBASE + ENTRY32);
+  }
+  else { phdr(0, 0, 0, 0, 0, 0, 0); }
+}
+fn put_all(a: i64, n: i64) uses write {
+  // a: 0 header, 1 code, 2 data
+  var i: i64 = 0;
+  while i < n {
+    var w: i64 = 0;
+    if a == 0 { w = write(1, sub(HDR, i, n - i)); }
+    if a == 1 { w = write(1, sub(CODE, i, n - i)); }
+    if a == 2 { w = write(1, sub(DATA, i, n - i)); }
+    if w <= 0 { exit(2); }
+    i = i + w;
+  }
+}
+
+fn genfn(f: i64) {
+  compilefn(f);
+  allocate();
+  if ARCHV == 0 { x_fn(f); } else { a_fn(f); }
+}
+fn main() -> i64 uses read, write {
+  // the keyword list is lexed first, so keyword k gets name id k
+  var n: i64 = 0;
+  while n < KWLEN { SRC[n] = KW[n]; n = n + 1; }
+  var got: i64 = 1;
+  while got > 0 {
+    got = read(0, sub(SRC, n, (MAXSRC - 8) - n));
+    if got > 0 { n = n + got; }
+  }
+  if n > (MAXSRC - 16) { failat(22, 0, 0, 1); }
+  DN = 64;                 // AMX tile configuration lives at the start of the data segment
+  DATA[0] = 1;
+  var i: i64 = 0;
+  while i < 8 { DATA[16 + (2 * i)] = 64; DATA[48 + i] = 16; i = i + 1; }
+  FNAME[0] = KWLEN - 6;
+  lex(0, KWLEN);
+  if NN != NKW { failat(22, 0, 0, 1); }
+  NT = 0;
+  LINE = 1;
+  lex(KWLEN, n);
+  tok(T_EOF, 0, n);
+  initty();
+  declarations();
+  if ARCHV == 2 { s_module(); return 0; }
+  layout();
+  root(K_RT_START);
+  root(K_RT_TRAP);
+  root(K_MAIN);
+  if FPN[GX[K_MAIN]] != 0 { P = FTK[GX[K_MAIN]]; fail(16); }
+  if FRT[GX[K_MAIN]] != Y_I64 { P = FTK[GX[K_MAIN]]; fail(4); }
+  if ARCHV == 0 { MASKI = 65512; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } x_entry(); }
+  else { a_entry(); }
+  i = 0;
+  while i < NW {
+    let c0: i64 = NCX;
+    genfn(WORK[i]);
+    var j: i64 = c0;
+    while j < NCX { want(CXF[j]); j = j + 1; }
+    i = i + 1;
+  }
+  // functions nobody calls are still checked, but produce no code
+  i = 0;
+  while i < NF { if WSEEN[i] == 0 { compilefn(i); } i = i + 1; }
+  i = 0;
+  while i < NCX {
+    let at: i64 = CXS[i];
+    let to: i64 = FAD[CXF[i]];
+    if ARCHV == 0 { patch4(at, to - (at + 4)); } else { a_patchcall(at, to); }
+    i = i + 1;
+  }
+  let clen: i64 = align(CN0, 4096);
+  let dlen: i64 = align(DN, 4096);
+  header(clen, dlen);
+  put_all(0, 4096);
+  put_all(1, clen);
+  put_all(2, dlen);
+  return 0;
+}

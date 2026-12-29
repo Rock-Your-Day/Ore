@@ -1,0 +1,5 @@
+//@tests/bad/shape_mismatch.ore
+global A: [f32: 4, 4];
+fn f[r](a: [f32: 4, 8]@r) -> f32 { return a[0, 0]; }
+fn main() -> i64 { let x: f32 = f(A); return 0; }
+//! E4

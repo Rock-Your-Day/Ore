@@ -1,0 +1,4 @@
+//@tests/bad/permission.ore
+fn quiet() { print("no"); }
+fn main() -> i64 { quiet(); return 0; }
+//! E12

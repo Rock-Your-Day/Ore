@@ -1,0 +1,6 @@
+//@tests/bad/type_mix.ore
+fn main() -> i64 uses write {
+  let x: i64 = 1 + 2.0;
+  return 0;
+}
+//! E4

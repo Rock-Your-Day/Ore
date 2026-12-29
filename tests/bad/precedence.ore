@@ -1,0 +1,6 @@
+//@tests/bad/precedence.ore
+fn main() -> i64 uses write {
+  let x: i64 = 1 + 2 * 3;
+  return 0;
+}
+//! E21

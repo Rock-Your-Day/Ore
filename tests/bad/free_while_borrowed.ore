@@ -1,0 +1,7 @@
+//@tests/bad/free_while_borrowed.ore
+fn main() -> i64 uses write {
+  let a: own [i64] = new(own, [i64], 4);
+  borrow v: [i64]@b = a { drop(a); }
+  return 0;
+}
+//! E9

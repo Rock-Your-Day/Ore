@@ -1,0 +1,340 @@
+//@compiler/03_ir.ore
+// Portable internal form: a flat list of instructions over virtual registers.
+// Every backend consumes exactly this.
+const O_NOP: i64 = 0;
+const O_MOV: i64 = 1;      // d = a
+const O_ADD: i64 = 2;      // d = a op b, type T (i64, f32, vf32)
+const O_SUB: i64 = 3;
+const O_MUL: i64 = 4;
+const O_DIV: i64 = 5;
+const O_REM: i64 = 6;
+const O_AND: i64 = 7;
+const O_OR: i64 = 8;
+const O_XOR: i64 = 9;
+const O_SHL: i64 = 10;
+const O_SHR: i64 = 11;     // arithmetic
+const O_LSHR: i64 = 12;    // logical
+const O_MIN: i64 = 13;
+const O_MAX: i64 = 14;
+const O_SQRT: i64 = 15;    // d = sqrt(a)
+const O_SET: i64 = 16;     // d = a cc b, cc in K, operand type T
+const O_LEA: i64 = 17;     // d = a + b*scale + disp, K = disp*16 + scale
+const O_LD: i64 = 18;      // d = mem[a + b*scale + disp] as element type T
+const O_I2F: i64 = 19;
+const O_F2I: i64 = 20;
+const O_BITS: i64 = 21;    // f32 -> raw bits
+const O_FBITS: i64 = 22;   // raw bits -> f32
+const O_SPLAT: i64 = 23;
+const O_VSUM: i64 = 24;
+const O_FMA: i64 = 25;     // d = a*b + c
+const O_LASTPURE: i64 = 25;
+const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
+const O_LABEL: i64 = 31;   // K = label
+const O_BR: i64 = 32;      // K = label
+const O_BRC: i64 = 33;     // if a cc b goto K; cc in D (+8 = negated float test)
+const O_LOOP: i64 = 34;    // K = head label, D = end label, B = continue label
+const O_ENDL: i64 = 35;    // end of loop, K = head label
+const O_TRC: i64 = 36;     // trap if a cc b; cc in D, trap kind in K
+const O_TRAP: i64 = 37;
+const O_PARAM: i64 = 38;   // d = incoming slot K
+const O_ARG: i64 = 39;     // outgoing slot K = a
+const O_CALL: i64 = 40;    // K = function
+const O_GETR: i64 = 41;    // d = result part K
+const O_RETV: i64 = 42;    // result part K = a
+const O_RET: i64 = 43;
+const O_SYS: i64 = 44;     // d = system call, arguments in outgoing slots
+const O_OUTB: i64 = 45;    // port a = b
+const O_INB: i64 = 46;     // d = port a
+const O_TCFG: i64 = 47;    // AMX
+const O_TZERO: i64 = 48;
+const O_TLOAD: i64 = 49;   // tile K, address a, stride b
+const O_TSTORE: i64 = 50;
+const O_TDP: i64 = 51;     // K = d*64 + a*8 + b
+const O_TREL: i64 = 52;
+const O_IF: i64 = 53;      // structured-if marker, K = merge label
+
+const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
+const C_NE: i64 = 1;
+const C_LT: i64 = 2;
+const C_GE: i64 = 3;
+const C_LE: i64 = 4;
+const C_GT: i64 = 5;
+const C_ULT: i64 = 6;
+const C_UGE: i64 = 7;
+
+const R_BOUNDS: i64 = 1;   // trap kinds
+const R_DIV: i64 = 2;
+const R_ASSERT: i64 = 3;
+const R_REQ: i64 = 4;
+const R_ENS: i64 = 5;
+
+const MAXI: i64 = 60000;
+const MAXV: i64 = 40000;
+global IO: [i64: 60000];
+global IT: [i64: 60000];
+global ID: [i64: 60000];
+global IA: [i64: 60000];
+global IB: [i64: 60000];
+global IC: [i64: 60000];
+global IK: [i64: 60000];
+global IL: [i64: 60000];   // source line
+global NI: i64;
+
+const INF: i64 = 4611686018427387904;
+global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32
+global VK: [i64: 40000];   // 1 = constant (value in VLO)
+global VLO: [i64: 40000];  // proven range, inclusive
+global VHI: [i64: 40000];
+global VHS: [i64: 40000];  // proven < this vreg, or -1
+global VM: [i64: 40000];   // 0 single definition, 1 var, 2 loop counter
+global VPIN: [i64: 40000]; // result is named or shared; its defining instruction is fixed
+global VDEF: [i64: 40000]; // defining instruction, or -1
+global NVR: i64;
+global NLAB: i64;
+global NOEMIT: i64;        // > 0 while parsing code that is statically dead
+global REACH: i64;         // 1 if the current point can be reached
+
+fn nv(c: i64) -> i64 {
+  if NVR >= (MAXV - 2) { fail(22); }
+  VC[NVR] = c;
+  VK[NVR] = 0;
+  VLO[NVR] = 0 - INF;
+  VHI[NVR] = INF;
+  VHS[NVR] = 0 - 1;
+  VM[NVR] = 0;
+  VPIN[NVR] = 0;
+  VDEF[NVR] = 0 - 1;
+  NVR = NVR + 1;
+  return NVR - 1;
+}
+const MAXLEN: i64 = 1099511627776;   // no slice is longer than 2^40 elements
+fn lenreg() -> i64 {
+  let r: i64 = nv(0);
+  VLO[r] = 0;
+  VHI[r] = MAXLEN;
+  return r;
+}
+fn cls(t: i64) -> i64 {
+  if t == Y_F32 { return 1; }
+  if t == Y_VF { return 2; }
+  return 0;
+}
+fn kc(v: i64) -> i64 {
+  let r: i64 = nv(0);
+  VK[r] = 1;
+  VLO[r] = v;
+  VHI[r] = v;
+  return r;
+}
+fn fkc(b: i64) -> i64 {
+  let r: i64 = nv(1);
+  VK[r] = 1;
+  VLO[r] = b;
+  return r;
+}
+fn label() -> i64 {
+  NLAB = NLAB + 1;
+  return NLAB - 1;
+}
+fn emit(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64) {
+  if NOEMIT == 0 {
+    if NI >= (MAXI - 2) { fail(22); }
+    IO[NI] = o;
+    IT[NI] = t;
+    ID[NI] = d;
+    IA[NI] = a;
+    IB[NI] = b;
+    IC[NI] = c;
+    IK[NI] = k;
+    IL[NI] = TL[P] % 1048576;
+    NI = NI + 1;
+  }
+}
+fn setlab(l: i64) { emit(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); }
+fn jump(l: i64) { if REACH == 1 { emit(O_BR, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); } }
+fn mov(d: i64, a: i64, t: i64) { emit(O_MOV, t, d, a, 0 - 1, 0 - 1, 0); }
+
+// Emits a side-effect-free operation, reusing an identical earlier result in the same block.
+fn pure(o: i64, t: i64, c: i64, a: i64, b: i64, x: i64, k: i64) -> i64 {
+  if NOEMIT == 0 {
+    var i: i64 = NI - 1;
+    var n: i64 = 0;
+    var ka: i64 = 0 - 1;
+    var kb: i64 = 0 - 1;
+    if a >= 0 { if VK[a] == 1 { ka = VC[a]; } }
+    if b >= 0 { if VK[b] == 1 { kb = VC[b]; } }
+    while (i >= 0) && (n < 96) {
+      let q: i64 = IO[i];
+      let d: i64 = ID[i];
+      if ((q == O_LABEL) || (q == O_LOOP)) || (q == O_CALL) { n = 1000; }
+      else if (q == o) && ((IT[i] == t) && (IK[i] == k)) {
+        var ea: bool = IA[i] == a;
+        var eb: bool = IB[i] == b;
+        if (ka >= 0) && (IA[i] >= 0) { ea = (VK[IA[i]] == 1) && ((VLO[IA[i]] == VLO[a]) && (VC[IA[i]] == ka)); }
+        if (kb >= 0) && (IB[i] >= 0) { eb = (VK[IB[i]] == 1) && ((VLO[IB[i]] == VLO[b]) && (VC[IB[i]] == kb)); }
+        if ((ea && eb) && (IC[i] == x)) && (VM[d] == 0) { VPIN[d] = 1; return d; }
+      }
+      if (d >= 0) && ((q != O_BRC) && (q != O_TRC)) {
+        if ((d == a) || (d == b)) || (d == x) { n = 1000; }
+      }
+      i = i - 1;
+      n = n + 1;
+    }
+  }
+  let r: i64 = nv(c);
+  if NOEMIT == 0 { VDEF[r] = NI; }
+  emit(o, t, r, a, b, x, k);
+  return r;
+}
+
+// Splits v into PV + PK where possible (PV = -1 for a constant).
+global PV: i64;
+global PK: i64;
+fn peel(v: i64) {
+  PV = v;
+  PK = 0;
+  if VK[v] == 1 { PV = 0 - 1; PK = VLO[v]; }
+  else if VDEF[v] >= 0 {
+    let i: i64 = VDEF[v];
+    if (IO[i] == O_ADD) && ((IT[i] == Y_I64) && (ID[i] == v)) {
+      let a: i64 = IA[i];
+      let b: i64 = IB[i];
+      if (VK[b] == 1) && ((VM[a] != 1) && (VK[a] == 0)) {
+        if (VLO[b] < 1000000) && (VLO[b] > (0 - 1000000)) { PV = a; PK = VLO[b]; }
+      }
+    }
+  }
+}
+fn log2(v: i64) -> i64 {
+  // exact power of two -> exponent, otherwise -1
+  if (v <= 0) || ((v & (v - 1)) != 0) { return 0 - 1; }
+  var n: i64 = 0;
+  while (v >> n) != 1 { n = n + 1; }
+  return n;
+}
+fn small(v: i64) -> bool { return (v > (0 - 2147483648)) && (v < 2147483648); }
+fn fold(o: i64, x: i64, y: i64) -> i64 {
+  if o == O_ADD { return x + y; }
+  if o == O_SUB { return x - y; }
+  if o == O_MUL { return x * y; }
+  if o == O_AND { return x & y; }
+  if o == O_OR { return x | y; }
+  if o == O_XOR { return x ^ y; }
+  if o == O_SHL { return x << (y & 63); }
+  if o == O_SHR { return x >> (y & 63); }
+  if o == O_MIN { if x < y { return x; } return y; }
+  if o == O_MAX { if x > y { return x; } return y; }
+  if o == O_LSHR {
+    if (y & 63) == 0 { return x; }
+    return ((x >> 1) & 9223372036854775807) >> ((y & 63) - 1);
+  }
+  if y == 0 { fail(31); }
+  if o == O_DIV { return x / y; }
+  return x % y;
+}
+fn setrange(r: i64, lo: i64, hi: i64) {
+  if (lo > (0 - INF)) && (lo < INF) { VLO[r] = lo; } else { VLO[r] = 0 - INF; }
+  if (hi > (0 - INF)) && (hi < INF) { VHI[r] = hi; } else { VHI[r] = INF; }
+}
+// Integer binary operation with folding, strength reduction and range tracking.
+fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
+  var o: i64 = o0;
+  var a: i64 = a0;
+  var b: i64 = b0;
+  if (VK[a] == 1) && (VK[b] == 1) { return kc(fold(o, VLO[a], VLO[b])); }
+  if (VK[a] == 1) && (((o == O_ADD) || (o == O_MUL)) || (((o == O_AND) || (o == O_OR)) || (o == O_XOR))) {
+    a = b0;
+    b = a0;
+  }
+  if VK[b] == 1 {
+    if (o == O_SUB) && small(VLO[b]) { o = O_ADD; b = kc(0 - VLO[b]); }
+    let k: i64 = VLO[b];
+    if (o == O_ADD) && small(k) {
+      peel(a);
+      if (PK != 0) && (PV >= 0) { a = PV; b = kc(k + PK); }
+    }
+    if VLO[b] == 0 {
+      if ((o == O_ADD) || (o == O_SUB)) || (((o == O_SHL) || (o == O_SHR)) || ((o == O_OR) || (o == O_XOR))) { return a; }
+      if (o == O_MUL) || (o == O_AND) { return b; }
+      if (o == O_DIV) || (o == O_REM) { fail(31); }
+    }
+    if (k == 1) && ((o == O_MUL) || (o == O_DIV)) { return a; }
+    if (o == O_MUL) && (log2(k) > 0) {
+      let r: i64 = pure(O_SHL, Y_I64, 0, a, kc(log2(k)), 0 - 1, 0);
+      if (VLO[a] > (0 - 2147483648)) && (VHI[a] < 2147483648) {
+        if k < 2147483648 { setrange(r, VLO[a] * k, VHI[a] * k); }
+      }
+      return r;
+    }
+    if (VLO[a] >= 0) && (log2(VLO[b]) > 0) {
+      // unsigned-safe division and remainder by a power of two
+      if o == O_DIV { o = O_SHR; b = kc(log2(k)); }
+      else if o == O_REM { o = O_AND; b = kc(k - 1); }
+    }
+  }
+  else if (o == O_DIV) || (o == O_REM) {
+    if VLO[b] <= 0 { emit(O_TRC, Y_I64, C_EQ, b, kc(0), 0 - 1, R_DIV); }
+  }
+  let r: i64 = pure(o, Y_I64, 0, a, b, 0 - 1, 0);
+  let al: i64 = VLO[a];
+  let ah: i64 = VHI[a];
+  let bl: i64 = VLO[b];
+  let bh: i64 = VHI[b];
+  let fa: bool = (al > (0 - 2147483648)) && (ah < 2147483648);
+  let fb: bool = (bl > (0 - 2147483648)) && (bh < 2147483648);
+  if o == O_ADD {
+    // a loop counter stays below 2^62, so adding a small constant cannot wrap
+    if fb && ((al > (0 - INF)) && (ah <= INF)) {
+      if ah == INF { if (VM[a] == 2) || (VHS[a] >= 0) { setrange(r, al + bl, INF); } }
+      else { setrange(r, al + bl, ah + bh); }
+    }
+  }
+  else if (o == O_SUB) && (fa && fb) { setrange(r, al - bh, ah - bl); }
+  else if (o == O_MUL) && (fa && fb) {
+    if (al >= 0) && (bl >= 0) { setrange(r, al * bl, ah * bh); }
+  }
+  else if (o == O_AND) && (VK[b] == 1) {
+    if bl >= 0 { setrange(r, 0, bl); }
+    else if al >= 0 { setrange(r, 0, ah); }
+  }
+  else if (o == O_REM) && (VK[b] == 1) {
+    if bl > 0 { if al >= 0 { setrange(r, 0, bl - 1); } else { setrange(r, 1 - bl, bl - 1); } }
+  }
+  else if (o == O_SHR) && ((VK[b] == 1) && (al >= 0)) {
+    if bl < 63 { if ah < INF { setrange(r, 0, ah >> bl); } else { setrange(r, 0, INF); } }
+  }
+  else if (o == O_SHL) && ((VK[b] == 1) && fa) {
+    if bl < 30 { setrange(r, al << bl, ah << bl); }
+  }
+  else if (o == O_LSHR) && (VK[b] == 1) {
+    if (bl > 1) && (bl < 63) { setrange(r, 0, fold(O_LSHR, 0 - 1, bl)); }
+  }
+  else if o == O_MIN {
+    var h: i64 = ah;
+    if bh < h { h = bh; }
+    var l: i64 = al;
+    if bl < l { l = bl; }
+    setrange(r, l, h);
+  }
+  else if o == O_MAX {
+    var h: i64 = ah;
+    if bh > h { h = bh; }
+    var l: i64 = al;
+    if bl > l { l = bl; }
+    setrange(r, l, h);
+  }
+  return r;
+}
+
+// Traps unless 0 <= e and e + n <= lim. Emits nothing when that is already proven.
+fn chk(e: i64, lim: i64, n: i64) {
+  if VK[lim] == 1 {
+    if VK[e] == 1 { if (VLO[e] < 0) || ((VLO[e] + n) > VLO[lim]) { if NOEMIT == 0 { fail(19); } } }
+    if (VLO[e] >= 0) && ((VHI[e] < INF) && ((VHI[e] + n) <= VLO[lim])) { return; }
+  }
+  if (VLO[e] >= 0) && ((n == 1) && (VHS[e] == lim)) { return; }
+  if n == 1 { emit(O_TRC, Y_I64, C_UGE, e, lim, 0 - 1, R_BOUNDS); return; }
+  if VLO[e] < 0 { emit(O_TRC, Y_I64, C_LT, e, kc(0), 0 - 1, R_BOUNDS); }
+  let last: i64 = ibin(O_ADD, e, kc(n - 1));
+  emit(O_TRC, Y_I64, C_UGE, last, lim, 0 - 1, R_BOUNDS);
+}

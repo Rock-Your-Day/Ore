@@ -1,0 +1,2 @@
+//@compiler/10_spirv.ore
+fn s_module() { }

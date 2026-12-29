@@ -1,0 +1,4 @@
+//@compiler/09_arm.ore
+fn a_fn(f: i64) { }
+fn a_entry() { }
+fn a_patchcall(at: i64, to: i64) { }

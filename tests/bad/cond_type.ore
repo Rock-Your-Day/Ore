@@ -1,0 +1,6 @@
+//@tests/bad/cond_type.ore
+fn main() -> i64 uses write {
+  if 1 { }
+  return 0;
+}
+//! E20

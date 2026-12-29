@@ -1,0 +1,7 @@
+//@tests/bad/assign_let.ore
+fn main() -> i64 uses write {
+  let x: i64 = 1;
+  x = 2;
+  return 0;
+}
+//! E6

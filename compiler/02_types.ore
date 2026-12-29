@@ -1,0 +1,243 @@
+//@compiler/02_types.ore
+// Types are interned: two types are equal exactly when their ids are equal.
+const Y_VOID: i64 = 0;
+const Y_I64: i64 = 1;
+const Y_BOOL: i64 = 2;
+const Y_F32: i64 = 3;
+const Y_VF: i64 = 4;
+const Y_U8: i64 = 5;       // element types only: u8 i8 i32 widen to i64 when loaded
+const Y_I8: i64 = 6;
+const Y_I32: i64 = 7;
+const Y_REGION: i64 = 8;
+const Y_SPL: i64 = 9;      // memory access only: load one f32 into every lane
+const Y_SLICE: i64 = 10;   // [T]@r        pointer + length
+const Y_TENSOR: i64 = 11;  // [T: a, b]@r  pointer, shape known at compile time
+const Y_OWN: i64 = 12;     // own [T]      unique heap block, must be consumed
+const Y_RC: i64 = 13;      // rc [T]       counted heap block, must be consumed
+const Y_STRUCT: i64 = 14;
+global YK: [i64: 8192];    // kind
+global YE: [i64: 8192];    // element type, or struct index
+global YR: [i64: 8192];    // region id (0 = static)
+global YN: [i64: 8192];    // number of dimensions
+global YD: [i64: 32768];   // 4 dimensions per type
+global NY: i64;
+global NREG: i64;          // region ids handed out so far
+
+global CN: [i64: 4];       // dimensions being parsed
+
+// target
+global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv
+global OSV: i64;           // 0 linux, 1 bare
+global VLV: i64;           // f32 lanes in vf32
+global AMXV: i64;
+
+// global scope, indexed by name id
+const G_CONST: i64 = 1;
+const G_GLOBAL: i64 = 2;
+const G_FN: i64 = 3;
+const G_STRUCT: i64 = 4;
+global GK: [i64: 16384];
+global GX: [i64: 16384];   // const value / global index / fn index / struct index
+global GT: [i64: 16384];   // const type
+
+// global variables
+global VT: [i64: 4096];    // type
+global VA: [i64: 4096];    // address, or bss offset until layout is done
+global VS: [i64: 4096];    // storage: 0 bss, 1 data, 2 payload
+global NV: i64;
+global BSSN: i64;
+global PAYN: i64;          // payload bytes
+
+// structs
+global SFB: [i64: 1024];   // first field
+global SFN: [i64: 1024];   // field count
+global SSZ: [i64: 1024];   // size
+global NS: i64;
+global FDN: [i64: 8192];   // field name
+global FDT: [i64: 8192];
+global FDO: [i64: 8192];   // field offset
+global NFD: i64;
+
+// functions
+const MAXP: i64 = 16;
+global FNM: [i64: 4096];   // name
+global FTK: [i64: 4096];   // token of body '{'
+global FRQ: [i64: 4096];   // token of first requires/ensures, or 0
+global FPN: [i64: 4096];   // parameter count
+global FPT: [i64: 65536];  // parameter types, MAXP per function
+global FPM: [i64: 65536];  // parameter names
+global FPR: [i64: 65536];  // region id bound by a 'region' parameter
+global FRT: [i64: 4096];   // return type
+global FEF: [i64: 4096];   // permission bits
+global FRB: [i64: 4096];   // region parameters: first id, count, names
+global FRN: [i64: 4096];
+global FRM: [i64: 65536];
+global FKR: [i64: 4096];   // 1 = kernel fn
+global FAD: [i64: 4096];   // code offset
+global FNS: [i64: 4096];   // name bytes in DATA
+global NF: i64;
+global CF: i64;            // function being compiled, or being declared
+
+const E_READ: i64 = 1;
+const E_WRITE: i64 = 2;
+const E_CLOCK: i64 = 4;
+const E_SYS: i64 = 8;
+
+// local scope
+global LN: [i64: 2048];    // name
+global LT: [i64: 2048];    // type
+global LR: [i64: 2048];    // vreg
+global LS: [i64: 2048];    // second vreg (length), or region id for regions
+global LM: [i64: 2048];    // 1 = var
+global LV: [i64: 2048];    // owned values: 0 live, 1 consumed
+global LB: [i64: 2048];    // owned values: number of active borrows
+global NL: i64;
+
+fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
+  var i: i64 = NY - 1;
+  while i > 15 {
+    if ((YK[i] == k) && (YE[i] == e)) && ((YR[i] == r) && (YN[i] == n)) {
+      var j: i64 = 0;
+      while (j < n) && (YD[(i * 4) + j] == CN[j]) { j = j + 1; }
+      if j == n { return i; }
+    }
+    i = i - 1;
+  }
+  if NY >= 8190 { fail(22); }
+  YK[NY] = k;
+  YE[NY] = e;
+  YR[NY] = r;
+  YN[NY] = n;
+  i = 0;
+  while i < n { YD[(NY * 4) + i] = CN[i]; i = i + 1; }
+  NY = NY + 1;
+  return NY - 1;
+}
+fn initty() {
+  var i: i64 = 0;
+  while i < 16 { YK[i] = i; i = i + 1; }
+  NY = 16;
+  NREG = 1;
+}
+fn esize(t: i64) -> i64 {
+  if (t == Y_U8) || (t == Y_I8) { return 1; }
+  if ((t == Y_F32) || (t == Y_I32)) || (t == Y_SPL) { return 4; }
+  if t == Y_VF { return VLV * 4; }
+  if YK[t] == Y_STRUCT { return SSZ[YE[t]]; }
+  return 8;
+}
+fn count(t: i64) -> i64 {
+  var n: i64 = 1;
+  var i: i64 = 0;
+  while i < YN[t] { n = n * YD[(t * 4) + i]; i = i + 1; }
+  return n;
+}
+fn isown(t: i64) -> bool { return (YK[t] == Y_OWN) || (YK[t] == Y_RC); }
+fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isown(t); }   // needs two registers
+fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }
+
+fn local(n: i64) -> i64 {
+  var i: i64 = NL - 1;
+  while i >= 0 { if LN[i] == n { return i; } i = i - 1; }
+  return 0 - 1;
+}
+fn bind(n: i64, t: i64, r: i64, s: i64, m: i64) {
+  if n != K_UNDER {
+    if local(n) >= 0 { P = P - 1; fail(3); }
+  }
+  if NL >= 2040 { fail(22); }
+  LN[NL] = n;
+  LT[NL] = t;
+  LR[NL] = r;
+  LS[NL] = s;
+  LM[NL] = m;
+  LV[NL] = 0;
+  LB[NL] = 0;
+  NL = NL + 1;
+}
+
+fn elemty() -> i64 {
+  if TK[P] != T_NAME { fail(1); }
+  let v: i64 = TV[P];
+  P = P + 1;
+  if v == K_I64 { return Y_I64; }
+  if v == K_F32 { return Y_F32; }
+  if v == K_U8 { return Y_U8; }
+  if v == K_I8 { return Y_I8; }
+  if v == K_I32 { return Y_I32; }
+  if GK[v] == G_STRUCT { return mkty(Y_STRUCT, GX[v], 0, 0); }
+  P = P - 1;
+  fail(2);
+  return 0;
+}
+fn regname() -> i64 {
+  if isk(K_STATIC) { P = P + 1; return 0; }
+  let n: i64 = name();
+  let l: i64 = local(n);
+  if l >= 0 { if LT[l] == Y_REGION { return LS[l]; } }
+  // region parameters of the function being declared or compiled
+  var i: i64 = 0;
+  while i < FRN[CF] {
+    if FRM[(CF * MAXP) + i] == n { return FRB[CF] + i; }
+    i = i + 1;
+  }
+  P = P - 1;
+  fail(7);
+  return 0;
+}
+// mode 0: normal type. mode 1: memory shape without region, as in new(r, [f32], n).
+// Shape-only slices/tensors get region 0.
+fn ptype(mode: i64) -> i64 {
+  if is('[') {
+    P = P + 1;
+    let e: i64 = elemty();
+    var n: i64 = 0;
+    var d0: i64 = 0;
+    var d1: i64 = 0;
+    var d2: i64 = 0;
+    var d3: i64 = 0;
+    if is(':') {
+      P = P + 1;
+      while n < 5 {
+        let v: i64 = cexpr();
+        if v < 1 { P = P - 1; fail(5); }
+        if n == 0 { d0 = v; }
+        else if n == 1 { d1 = v; }
+        else if n == 2 { d2 = v; }
+        else if n == 3 { d3 = v; }
+        else { fail(22); }
+        n = n + 1;
+        if is(',') { P = P + 1; }
+        else { eat(']'); CN[0] = d0; CN[1] = d1; CN[2] = d2; CN[3] = d3; n = n + 8; }
+      }
+      n = n - 8;
+    }
+    else { eat(']'); }
+    var r: i64 = 0;
+    if mode == 0 {
+      eat('@');
+      r = regname();
+      CN[0] = d0; CN[1] = d1; CN[2] = d2; CN[3] = d3;
+    }
+    if n == 0 { return mkty(Y_SLICE, e, r, 0); }
+    return mkty(Y_TENSOR, e, r, n);
+  }
+  if TK[P] != T_NAME { fail(1); }
+  let v: i64 = TV[P];
+  P = P + 1;
+  if v == K_I64 { return Y_I64; }
+  if v == K_BOOL { return Y_BOOL; }
+  if v == K_F32 { return Y_F32; }
+  if v == K_VF32 { return Y_VF; }
+  if v == K_REGION { return Y_REGION; }
+  if (v == K_OWN) || (v == K_RC) {
+    eat('[');
+    let e: i64 = elemty();
+    eat(']');
+    if v == K_OWN { return mkty(Y_OWN, e, 0, 0); }
+    return mkty(Y_RC, e, 0, 0);
+  }
+  P = P - 1;
+  fail(1);
+  return 0;
+}

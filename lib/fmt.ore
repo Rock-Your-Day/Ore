@@ -1,0 +1,47 @@
+//@lib/fmt.ore
+// Text output. Every function that prints says 'uses write'.
+fn print[r](s: [u8]@r) uses write {
+  var i: i64 = 0;
+  while i < len(s) {
+    let w: i64 = write(1, sub(s, i, len(s) - i));
+    if w <= 0 { return; }
+    i = i + w;
+  }
+}
+// Writes v in decimal into the end of buf; returns the index of the first character.
+fn fmt_int[r](buf: [u8]@r, v: i64) -> i64 {
+  var i: i64 = len(buf);
+  var x: i64 = v;
+  while true {
+    i = i - 1;
+    buf[i] = '0' + abs(x % 10);
+    x = x / 10;
+    if x == 0 { break; }
+  }
+  if v < 0 { i = i - 1; buf[i] = '-'; }
+  return i;
+}
+global FMT_BUF: [u8: 32];
+fn print_int(v: i64) uses write {
+  let s: i64 = fmt_int(flat(FMT_BUF), v);
+  print(sub(FMT_BUF, s, 32 - s));
+}
+// Fixed-point with 'places' decimals (0..9).
+fn print_f32(v: f32, places: i64) uses write {
+  var x: f32 = v;
+  if x < 0.0 { print("-"); x = 0.0 - x; }
+  var scale: i64 = 1;
+  for i in 0..places { scale = scale * 10; }
+  // widen through integers so the integer part keeps full precision
+  let whole: i64 = i64(x);
+  var frac: i64 = i64(((x - f32(whole)) * f32(scale)) + 0.5);
+  var w: i64 = whole;
+  if frac >= scale { frac = frac - scale; w = w + 1; }
+  print_int(w);
+  if places > 0 {
+    print(".");
+    var s: i64 = scale / 10;
+    while (s > frac) && (s > 1) { print("0"); s = s / 10; }
+    print_int(frac);
+  }
+}

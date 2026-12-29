@@ -1,0 +1,10 @@
+//@tests/bad/trap_vload.ore
+fn last[r](a: [f32]@r, i: i64) -> f32 { return vsum(vload(a, i)); }
+fn main() -> i64 {
+  region r {
+    let a: [f32]@r = new(r, [f32], VL + 3);
+    let x: f32 = last(a, 3) + last(a, 4);
+  }
+  return 0;
+}
+//! trap: index out of bounds in last line 2

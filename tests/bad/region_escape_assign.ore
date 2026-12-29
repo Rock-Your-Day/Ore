@@ -1,0 +1,10 @@
+//@tests/bad/region_escape_assign.ore
+fn main() -> i64 {
+  region x {
+    var p: [i64]@x = new(x, [i64], 1);
+    region y { p = new(y, [i64], 1); }
+    p[0] = 1;
+  }
+  return 0;
+}
+//! E4

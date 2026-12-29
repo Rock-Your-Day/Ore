@@ -1,0 +1,4 @@
+//@tests/bad/trap_assert.ore
+global X: i64;
+fn main() -> i64 { X = 2; assert(X == 3); return 0; }
+//! trap: assertion failed in main line 3

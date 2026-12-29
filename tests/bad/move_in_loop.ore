@@ -1,0 +1,7 @@
+//@tests/bad/move_in_loop.ore
+fn main() -> i64 uses write {
+  let a: own [i64] = new(own, [i64], 4);
+  for i in 0..3 { drop(a); }
+  return 0;
+}
+//! E11

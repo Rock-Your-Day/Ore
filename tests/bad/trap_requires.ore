@@ -1,0 +1,4 @@
+//@tests/bad/trap_requires.ore
+fn f(x: i64) -> i64 requires (x > 0) { return x; }
+fn main() -> i64 { return f(0); }
+//! trap: requires clause violated in f line 2

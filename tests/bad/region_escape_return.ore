@@ -1,0 +1,4 @@
+//@tests/bad/region_escape_return.ore
+fn f() -> [i64]@r { region r { return new(r, [i64], 1); } }
+fn main() -> i64 { return 0; }
+//! E7

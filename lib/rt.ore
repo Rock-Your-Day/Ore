@@ -1,0 +1,217 @@
+//@lib/rt.ore
+// Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
+// Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
+global RT_HEAP: [i64: (HEAP_BYTES / 8)];
+global RT_TOP: i64;             // bytes of the heap handed out so far
+global RT_LIST: [i64: 48];      // free blocks by size class; class c holds 64 << c bytes
+global RT_SP: i64;              // initial stack pointer (argc on Linux)
+
+fn rt_start(sp: i64) uses read, write, clock, sys {
+  RT_SP = sp;
+  exit(main());
+}
+
+// ---- operating system or bare hardware ----
+fn rt_exit(code: i64) uses sys {
+  raw {
+    if OS == 0 {
+      if ARCH == 0 { let _: i64 = rt_sys3(231, code, 0, 0); }
+      else { let _: i64 = rt_sys3(94, code, 0, 0); }
+    }
+    else {
+      if code != 0 { log("exit "); rt_lognum(code); log("\n"); }
+      rt_poweroff();
+    }
+  }
+  while true { }
+}
+fn rt_sys3(n: i64, a: i64, b: i64, c: i64) -> i64 uses sys {
+  raw { return syscall(n, a, b, c); }
+}
+fn rt_poweroff() uses sys {
+  raw {
+    if (OS == 1) && (ARCH == 0) {
+      outb(1281, 0);              // QEMU isa-debug-exit
+      outb(100, 254);             // i8042 reset: Firecracker and QEMU -no-reboot stop here
+    }
+    if (OS == 1) && (ARCH == 1) { let _: i64 = syscall(2214592520); }   // PSCI SYSTEM_OFF
+  }
+}
+fn rt_putc(c: i64) {
+  raw {
+    if (OS == 1) && (ARCH == 0) {
+      while (inb(1021) & 32) == 0 { }
+      outb(1016, c);
+    }
+    if (OS == 1) && (ARCH == 1) {
+      while (peek(i32, 150994968) & 32) != 0 { }
+      poke(u8, 150994944, c);
+    }
+  }
+}
+fn rt_getc() -> i64 {
+  raw {
+    if (OS == 1) && (ARCH == 0) {
+      while (inb(1021) & 1) == 0 { }
+      return inb(1016);
+    }
+    if (OS == 1) && (ARCH == 1) {
+      while (peek(i32, 150994968) & 16) != 0 { }
+      return peek(u8, 150994944);
+    }
+  }
+  return 0;
+}
+fn rt_write(fd: i64, p: i64, n: i64) -> i64 uses sys {
+  raw {
+    if OS == 0 {
+      if ARCH == 0 { return rt_sys3(1, fd, p, n); }
+      return rt_sys3(64, fd, p, n);
+    }
+    for i in 0..n { rt_putc(peek(u8, p + i)); }
+  }
+  return n;
+}
+fn rt_read(fd: i64, p: i64, n: i64) -> i64 uses sys {
+  raw {
+    if OS == 0 {
+      if ARCH == 0 { return rt_sys3(0, fd, p, n); }
+      return rt_sys3(63, fd, p, n);
+    }
+    // bare: standard input is the serial line, one line at a time; ctrl-D ends it
+    var i: i64 = 0;
+    while i < n {
+      var c: i64 = rt_getc();
+      if c == 4 { return i; }
+      if c == 13 { c = 10; }
+      poke(u8, p + i, c);
+      i = i + 1;
+      if c == 10 { return i; }
+    }
+    return i;
+  }
+}
+global RT_TS: [i64: 2];
+fn rt_clock() -> i64 uses sys {
+  // monotonic nanoseconds on Linux; 0 on bare targets
+  raw {
+    if OS == 0 {
+      if ARCH == 0 { let _: i64 = rt_sys3(228, 1, addr(RT_TS), 0); }
+      else { let _: i64 = rt_sys3(113, 1, addr(RT_TS), 0); }
+    }
+  }
+  return (RT_TS[0] * 1000000000) + RT_TS[1];
+}
+
+// ---- traps ----
+fn rt_lognum(v: i64) {
+  if v >= 10 { rt_lognum(v / 10); }
+  log(sub("0123456789", v % 10, 1));
+}
+fn rt_trap(code: i64, name: i64, n: i64) {
+  let k: i64 = code >> 24;
+  log("trap: ");
+  if k == 1 { log("index out of bounds"); }
+  if k == 2 { log("division by zero"); }
+  if k == 3 { log("assertion failed"); }
+  if k == 4 { log("requires clause violated"); }
+  if k == 5 { log("ensures clause violated"); }
+  log(" in ");
+  raw { log(forge([u8]@static, name, n)); }
+  log(" line ");
+  rt_lognum(code & 16777215);
+  log("\n");
+  exit(134);
+}
+
+// ---- heap ----
+// Every block starts with a 64-byte header: size class, reference count, next free block.
+fn rt_take(n: i64) -> i64 {
+  // returns a block of at least n bytes; contents are unspecified
+  var c: i64 = 0;
+  while (64 << c) < n { c = c + 1; }
+  raw {
+    var p: i64 = RT_LIST[c];
+    if p != 0 { RT_LIST[c] = peek(i64, p + 16); }
+    else {
+      let size: i64 = (64 << c) + 64;
+      if (RT_TOP + size) > HEAP_BYTES { log("trap: out of memory\n"); exit(134); }
+      p = (addr(RT_HEAP) + RT_TOP);
+      RT_TOP = RT_TOP + size;
+    }
+    poke(i64, p, c);
+    poke(i64, p + 8, 1);
+    return p + 64;
+  }
+}
+fn rt_zero(p: i64, n: i64) {
+  raw { for i in 0..((n + 7) >> 3) { poke(i64, p + (i * 8), 0); } }
+}
+fn rt_alloc(n: i64) -> i64 {
+  let p: i64 = rt_take(n);
+  rt_zero(p, n);
+  return p;
+}
+fn rt_free(p: i64) {
+  raw {
+    let h: i64 = p - 64;
+    let c: i64 = peek(i64, h);
+    poke(i64, h + 16, RT_LIST[c]);
+    RT_LIST[c] = h;
+  }
+}
+fn rt_clone(p: i64) -> i64 {
+  raw { poke(i64, p - 56, peek(i64, p - 56) + 1); }
+  return p;
+}
+fn rt_drop(p: i64) {
+  raw {
+    let n: i64 = peek(i64, p - 56) - 1;
+    poke(i64, p - 56, n);
+    if n == 0 { rt_free(p); }
+  }
+}
+
+// ---- regions ----
+// A region is a chain of chunks, freed together. Chunk start: cursor, end, next chunk.
+const RT_CHUNK: i64 = 32768;
+fn rt_region() -> i64 {
+  let h: i64 = rt_take(RT_CHUNK);
+  raw {
+    poke(i64, h, h + 64);
+    poke(i64, h + 8, h + RT_CHUNK);
+    poke(i64, h + 16, 0);
+  }
+  return h;
+}
+fn rt_region_alloc(h: i64, n0: i64) -> i64 {
+  let n: i64 = (n0 + 63) & -64;
+  raw {
+    var p: i64 = peek(i64, h);
+    if (p + n) <= peek(i64, h + 8) { poke(i64, h, p + n); }
+    else {
+      let size: i64 = max(n + 64, RT_CHUNK);
+      let q: i64 = rt_take(size);
+      poke(i64, q + 16, peek(i64, h + 16));
+      poke(i64, h + 16, q);
+      p = q + 64;
+      if size == RT_CHUNK {
+        poke(i64, h, p + n);
+        poke(i64, h + 8, q + RT_CHUNK);
+      }
+    }
+    rt_zero(p, n);
+    return p;
+  }
+}
+fn rt_region_free(h: i64) {
+  raw {
+    var q: i64 = peek(i64, h + 16);
+    while q != 0 {
+      let next: i64 = peek(i64, q + 16);
+      rt_free(q);
+      q = next;
+    }
+  }
+  rt_free(h);
+}

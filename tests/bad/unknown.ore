@@ -1,0 +1,3 @@
+//@tests/bad/unknown.ore
+fn main() -> i64 { return nope; }
+//! E2
