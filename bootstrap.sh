@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the Ore compiler from a 226-byte hex seed. Needs only a shell, cat, cmp, mkdir and chmod:
-# no compiler, assembler, linker or library. Takes well under a second.
+# Builds the Ore compiler from a 226-byte hex seed. Needs only a shell and basic file tools (cat cp
+# mv cmp cut mkdir chmod dirname sha256sum): no compiler, assembler, linker or library.
 #
 #   ./bootstrap.sh          build and check build/orec
 #   ./bootstrap.sh --cross  also rebuild it through an unrelated route (Python + C compiler)
