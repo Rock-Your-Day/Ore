@@ -253,7 +253,11 @@ fn s_while() {
   let lx: i64 = label();
   emit(O_LOOP, 0, lb, 0 - 1, lc, 0 - 1, lh);
   if ARCHV == 2 { jump(lx); setlab(lx); }
+  // the condition runs many times, so it must not move owned values either
+  let own0: i64 = save();
   cond(lb);
+  agree(own0, NL);
+  SNN = own0;
   let ck: i64 = CK;
   pushloop(lc, lb);
   if ck == 0 { NOEMIT = NOEMIT + 1; }

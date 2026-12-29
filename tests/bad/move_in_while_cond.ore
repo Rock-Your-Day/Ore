@@ -1,0 +1,4 @@
+//@tests/bad/move_in_while_cond.ore
+//! E11
+fn t(a: own [i64]) -> bool { drop(a); return true; }
+fn main() -> i64 { let a: own [i64] = new(own, [i64], 4); while t(a) { } return 0; }
