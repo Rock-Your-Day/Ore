@@ -59,6 +59,7 @@ const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
 const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
 const O_PAUSE: i64 = 58;   // waiting for another core
 const O_SP: i64 = 59;      // d = stack pointer
+const O_VDOT: i64 = 61;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
 const O_SARG: i64 = 60;    // outgoing slot K = a for a system call, always in memory
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates

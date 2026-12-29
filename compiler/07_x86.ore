@@ -459,6 +459,57 @@ fn x_vsum(i: i64) {
   vr(PSF3, 0, 88, q, 0, 1);
   fdone(d, q);
 }
+fn x_vdot(i: i64) {
+  let d: i64 = ID[i];
+  let w: i64 = ri(IA[i], 0);
+  let x: i64 = ri(IB[i], 1);
+  var g: i64 = 0;
+  MXR = 0 - 1;
+  MSC = 0;
+  if VLV == 16 {
+    // vpdpbusd zmm0, zmm1, [x] broadcast
+    vr(PS66, 2, 239, 0, 0, 0);
+    while g < IK[i] {
+      MBR = w; MDP = 64 * g;
+      vm(PS0, 2, 16, 1, 0, 64);
+      MBR = x; MDP = 4 * g;
+      vprefix(PS38, 2, 0, 1, 0, hi(x), 1 == 1);
+      CODE[CN0 - 1] = CODE[CN0 - 1] + 16;
+      e1(80);
+      modmem(0, 4);
+      g = g + 1;
+    }
+    let q: i64 = rfd(d, 0);
+    vr(PS0, 2, 91, q, 0, 0);               // vcvtdq2ps
+    fdone(d, q);
+    return;
+  }
+  // widened to 16 bits, first the low half of every group, then the high half
+  var h: i64 = 0;
+  let q: i64 = rfd(d, 0);
+  while h < 2 {
+    vr(PS66, 1, 239, 0, 0, 0);
+    g = 0;
+    while g < IK[i] {
+      MBR = x; MDP = 4 * g;
+      vm(PS38, 0, 88, 2, 0, 1);            // vpbroadcastd xmm2, [x]
+      vr(PS38, 1, 32, 2, 0, 2);            // vpmovsxbw ymm2, xmm2
+      MBR = w; MDP = (32 * g) + (16 * h);
+      vm(PS38, 1, 48, 1, 0, 1);            // vpmovzxbw ymm1, [w]
+      vr(PS66, 1, 245, 2, 2, 1);           // vpmaddwd ymm2, ymm2, ymm1
+      vr(PS66, 1, 254, 0, 0, 2);           // vpaddd ymm0, ymm0, ymm2
+      g = g + 1;
+    }
+    if h == 0 { fmovr(q, 0, 2); if VLOC[d] >= 100 { slot(d); vm(PS0, 1, 17, 0, 0, 32); } }
+    h = h + 1;
+  }
+  if VLOC[d] >= 100 { slot(d); vm(PS0, 1, 16, 1, 0, 32); } else { fmovr(1, q, 2); }
+  vr(PS38, 1, 2, 0, 1, 0);                 // vphaddd ymm0, ymm1, ymm0
+  vr(57, 1, 0, 0, 0, 0);               // vpermq ymm0, ymm0, 216
+  e1(216);
+  vr(PS0, 1, 91, q, 0, 0);
+  fdone(d, q);
+}
 fn x_tile(o: i64, i: i64) {
   let k: i64 = IK[i];
   if o == O_TCFG { MBR = 0 - 1; MXR = 0 - 1; MSC = 0; MDP = DBASE; vm(32, 0, 73, 0, 0, 1); }
@@ -492,6 +543,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_LD { x_load(i); }
   else if o == O_ST { x_store(i); }
   else if o == O_VSUM { x_vsum(i); }
+  else if o == O_VDOT { x_vdot(i); }
   else if o == O_SPLAT {
     let q: i64 = rfd(d, 0);
     vr(PS38, vl(2), 24, q, 0, rf(a, 1));

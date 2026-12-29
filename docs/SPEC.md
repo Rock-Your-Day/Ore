@@ -7,25 +7,33 @@ the compiler refuses what it cannot prove or check. Every example below is compi
 ## A complete program
 
 ```ore
-use text, map, sort;                      // library files; always at the top
-struct Entry@r { word: [u8]@r, count: i64 }
-fn more[a, b](x: Entry@a, y: Entry@b) -> bool {
-  if x.count != y.count { return x.count > y.count; }
-  return compare(x.word, y.word) < 0;
-}
+use text, sort, map;                      // library files; always at the top
+struct Star@r { name: [u8]@r, x: f64, y: f64 }
+fn dist[r](s: Star@r) -> f64 { return sqrt((s.x * s.x) + (s.y * s.y)); }
+fn nearer[a, b](s: Star@a, t: Star@b) -> bool { return dist(s) < dist(t); }
+// Input lines: NAME X Y. Prints the stars from near to far, then how many share each distance in whole units.
 fn main() -> i64 uses read, write {       // the entry; its result is the exit code
   region r {                              // memory made in r is freed at the closing brace
-    let all: [u8]@r = read_all(r);
-    let counts: Map[[u8]@r, i64]@r = new_map[[u8]@r, i64](r);
-    let ws: list [[u8]@r]@r = words(r, all);
-    for i in 0..len(ws) { put(counts, ws[i], get_or(counts, ws[i], 0) + 1); }
-    let es: list [Entry@r]@r = new(r, list [Entry@r]);
-    for i in 0..size(counts) { push(es, Entry(key_at(counts, i), value_at(counts, i))); }
-    sort(es, more);
-    let out: list [u8]@r = new(r, list [u8]);      // collect the output, print it once
-    for i in 0..min(len(es), 10) {
-      append(out, es[i].word); append(out, ": "); add_int(out, es[i].count); push(out, '\n');
+    let in_: Reader@r = input(r);
+    let stars: list [Star@r]@r = new(r, list [Star@r]);
+    while true {
+      match next_word(in_) {
+        None { break; }
+        Some(name) {
+          let x: f64 = f64_or(word_or(in_, ""), 0.0);
+          push(stars, Star(name, x, f64_or(word_or(in_, ""), 0.0)));
+        }
+      }
     }
+    sort(stars, nearer);
+    let shells: Map[i64, i64]@r = new_map[i64, i64](r);
+    let out: list [u8]@r = new(r, list [u8]);        // collect the output, print it once
+    for i in 0..len(stars) {
+      let d: f64 = dist(stars[i]);
+      append(out, stars[i].name); push(out, ' '); add_f64(out, d, 3); push(out, '\n');
+      put(shells, i64(d), get_or(shells, i64(d), 0) + 1);
+    }
+    for i in 0..size(shells) { add_int(out, key_at(shells, i)); append(out, ": "); add_int(out, value_at(shells, i)); push(out, '\n'); }
     print(out);
   }
   return 0;
@@ -110,7 +118,7 @@ fn double(x: i64) -> i64 { return x * 2; }
 - Code that can never run is an error, and so is a path that ends without the promised `return`.
 - `match` works on enums, integers and characters, not on text or floats. Each case is `Name(a, b) { }`,
   without the enum's name; every case must be covered. `break` and `continue` in it act on the loop around it.
-- Unused locals and permissions are allowed.
+- Unused locals and permissions are allowed. `return;` leaves a function without a result.
 
 ## Expressions
 
@@ -185,8 +193,8 @@ fn list_use() -> i64 {
 - `len(a)` is the number of elements. Every index is checked; a wrong one stops the program.
 - A slice, list or array passed to a function is shared, not copied: the function can change its elements.
   Structs and enums are values: they are copied.
-- Globals and literals live in the region `static`; literals cannot be changed. To pass a literal where
-  a caller region is required, use `copied(r, "text")`.
+- Globals and literals live in the region `static`; literals cannot be changed. A literal, or any `[u8]@static`, can be
+  stored, returned or passed wherever a `[u8]@r` is wanted: it outlives every region.
 - A list cannot be an element of a slice, list or array. Use slices there (`flat(l)`), or keep a list in a
   struct that is only held in variables.
 - `region` blocks inside a loop free their memory on every turn. Returning out of one is allowed if the
@@ -318,29 +326,29 @@ Functions that make something take the region first. `l` is a `list [u8]` that t
 | `find(t, what, from)` `find_byte(t, c, from)` | position or -1 |
 | `part(t, from, to)` | from `from` up to, not including, `to`; both are moved into the text |
 | `trim(t)` `chomp(t)` | without spaces around it; without a `\r` at the end |
-| `split(r, t, c)` `words(r, t)` `lines(r, t)` | `list [[u8]@a]@r` of views into `t`; `split` keeps empty pieces |
+| `split(r, t, c)` `words(r, t)` `lines(r, t)` | `list [[u8]@a]@r` of views into `t`; `split` keeps empty pieces; lines come without `\r\n`, and a line end at the end starts no new line |
 | `copied(r, slice)` | a copy in region `r` |
-| `is_space is_digit is_letter lower upper` | of one character (`i64`) |
-| `to_int(t)` `to_f64(t)` | `Option[i64]`, `Option[f64]`; the whole text must be the number |
+| `is_space is_digit is_letter lower upper` | of one character (`i64`); ASCII only; tabs and line ends are space |
+| `to_int(t)` `to_f64(t)` | `Option[i64]`, `Option[f64]`; the whole text must be the number; a sign in front is fine, and `5` is an f64 too |
 | `int_or(t, other)` `f64_or(t, other)` | the number, or `other` |
-| `add_int(l, i)` `add_int_wide(l, i, width, fill)` `add_hex(l, i, digits)` | `add_int_wide(l, 7, 3, '0')` adds `007` |
+| `add_int(l, i)` `add_int_wide(l, i, width, fill)` `add_hex(l, i, digits)` | `add_int_wide(l, 7, 3, '0')` adds `007`; hex in lower case |
 | `add_text_wide(l, t, width)` `add_number(l, x)` | spaces behind; the shortest digits that read back as the same f64 |
-| `read_all(r)` | all standard input |
+| `read_all(r)` | all standard input, a `[u8]@r` |
 | `input(r)` `reader(r, text)` | a `Reader@r` that moves through the text |
-| `next_line(in_)` `next_word(in_)` `next_int(in_)` `at_end(in_)` | `Option`; `None` at the end; words skip spaces and line ends |
+| `next_line(in_)` `next_word(in_)` `next_int(in_)` `at_end(in_)` | `Option`; `None` at the end; words skip spaces and line ends; `next_int` gives `None` for a word that is no number |
 | `line_or(in_, "")` `word_or(in_, "")` `next_int_or(in_, 0)` | the same without `Option` |
 
 | `use sort` | |
 |---|---|
 | `sort(a, before)` | stable; `before(x, y)` says whether x comes first. `up down` (i64) `up64 down64` (f64) `text_before` |
 | `reverse(a)` `position(a, v, before)` | first index in sorted `a` where `v` could go |
-| `heap_push(l, v, before)` `heap_pop(l, before)` | a list as priority queue; pop gives the first |
+| `heap_push(l, v, before)` `heap_pop(l, before)` | a list as priority queue; pop gives the first `T`; on an empty list it stops the program |
 
 | `use map` | keys: numbers, bools, text or structs of these; entries keep the order they were added in |
 |---|---|
 | `new_map[K, V](r)` | `Map[K, V]@r` |
-| `put(m, k, v)` `get(m, k)` `get_or(m, k, other)` | `get` gives an `Option` |
-| `has(m, k)` `remove(m, k)` | bool; the last entry takes the place of the removed one |
+| `put(m, k, v)` `get(m, k)` `get_or(m, k, other)` | `put` replaces what was there; `get` gives an `Option` |
+| `has(m, k)` `remove(m, k)` | bool: whether it was there; the last entry takes the place of the removed one |
 | `size(m)` `key_at(m, i)` `value_at(m, i)` | entries 0 .. size-1 |
 
 Text keys must live in the region of the map: `put(m, copied(r, k), v)` for others. A set is a `Map[K, bool]`.
@@ -498,7 +506,7 @@ The file must have exactly the declared size.
 ## Limits
 
 16 parameters, 4 dimensions, 2 types per generic struct, 250 cases per enum. All memory of a program comes from a heap of
-`-H BYTES` (default 1 GB, taken from the system only as it is used); more stops the program.
+`-H BYTES` (default 256 MB, taken from the system only as it is used); more stops the program.
 
 ## Unchecked code
 
@@ -530,6 +538,6 @@ instead; the compiler stops at the first one. While running: `trap: <reason> in 
 
 ## Reserved words
 
-`const global fn struct enum let var if else match while for in return break continue region borrow raw parallel uses own rc
-static i64 bool f32 f64 vf32 u8 i8 i32 true false`. Every other word, also `type`, `list`, `step` or a built-in's name, can name your
+`const global fn struct enum let var if else match while for in return break continue region borrow raw parallel uses
+static i64 bool f32 f64 vf32 u8 i8 i32 true false`. Every other word, also `type`, `list`, `step`, `rc` or a built-in's name, can name your
 locals and fields. Names use letters, digits and `_`, and cannot start with a digit; `in` is reserved, write `in_`.

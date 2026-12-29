@@ -606,6 +606,37 @@ fn b_vload() {
   index(t, r, l, ')', VLV);
   AT = Y_VF;
 }
+fn b_vdot() {
+  // vdot(w, i, x, j, n): lane k is the sum over g < n and m < 4 of w[i + 4 VL g + 4 k + m] * x[j + 4 g + m]
+  nogpu();
+  expr();
+  toslice();
+  if YE[ET] != Y_U8 { FW = mkty(Y_SLICE, Y_U8, YR[ET], 0); FG = ET; P = P - 1; fail(4); }
+  let w: i64 = ER;
+  let wn: i64 = ES;
+  eat(',');
+  let i: i64 = iexpr();
+  eat(',');
+  expr();
+  toslice();
+  if YE[ET] != Y_I8 { FW = mkty(Y_SLICE, Y_I8, YR[ET], 0); FG = ET; P = P - 1; fail(4); }
+  let x: i64 = ER;
+  let xn: i64 = ES;
+  eat(',');
+  let j: i64 = iexpr();
+  eat(',');
+  let n: i64 = cexpr();
+  // up to 128 groups the sums are exact as f32
+  if (n < 1) || (n > 128) { P = P - 1; fail(5); }
+  eat(')');
+  chk(i, wn, (n * 4) * VLV);
+  chk(j, xn, n * 4);
+  let p: i64 = offset(w, i, 1);
+  let q: i64 = offset(x, j, 1);
+  let r: i64 = nv(2);
+  emit(O_VDOT, Y_VF, r, p, q, 0 - 1, n);
+  setv(Y_VF, r);
+}
 fn syscallok() {
   // the first line of the function must show it: 'sys', 'file', 'net' or a stream parameter
   if (FEF[CF] & (E_SYS | E_FILE | E_NET)) != 0 { return; }
@@ -1072,6 +1103,7 @@ fn builtin(k: i64) {
     return;
   }
   if k == K_SPLAT { expr(); need(Y_F32); eat(')'); if fusesplat() { return; } setv(Y_VF, pure(O_SPLAT, Y_VF, 2, ER, 0 - 1, 0 - 1, 0)); return; }
+  if k == K_VDOT { b_vdot(); return; }
   if k == K_VSUM { expr(); need(Y_VF); eat(')'); setv(Y_F32, pure(O_VSUM, Y_VF, 1, ER, 0 - 1, 0 - 1, 0)); return; }
   if k == K_FMA { b_fma(); return; }
   if k == K_ASSERT {

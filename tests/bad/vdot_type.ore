@@ -1,0 +1,2 @@
+//! E4
+fn main() -> i64 { region r { let a: [u8]@r = new(r, [u8], 999); let v: vf32 = vdot(a, 0, a, 0, 1); return i64(vsum(v)); } }

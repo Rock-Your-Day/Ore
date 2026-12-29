@@ -17,7 +17,7 @@ def build(name):
     else: c = [os.path.join(root, "tools/ore"), "build", "-o", out] + [os.path.join(root, "lib", l) for l in LIBS if "main(" not in l] + [src]
     p = subprocess.run(c, capture_output=True, text=True)
     return ([out], "") if p.returncode == 0 else (None, "compile: " + next((l for l in p.stderr.split("\n") if "rror" in l or ": E" in l), p.stderr[:200]))
-LIBS = os.environ.get("ORE_LIBS", "math.ore io.ore").split()
+LIBS = os.environ.get("ORE_LIBS", "").split()        # round 1 needed "math.ore io.ore" here
 def check(t):
     name, _, solve, inputs = t
     cmd, why = build(name)

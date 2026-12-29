@@ -282,6 +282,37 @@ fn a_ins(i: i64) {
   else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
   else if o == O_LD { a_load(i); }
   else if o == O_ST { a_store(i); }
+  else if o == O_VDOT {
+    // products of bytes fit in 16 bits; pairs are added up in 32, first for the low half of every group
+    let w: i64 = a_ri(a, S0);
+    let x: i64 = a_ri(b, S1);
+    var h: i64 = 0;
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    while h < 2 {
+      a_fconst(F0, 0, 2);
+      var g: i64 = 0;
+      while g < k {
+        AMR = w; AMO = (16 * g) + (8 * h);
+        a_ls(4248829952, F1, 8);                       // ldr d30, [w]
+        a3(789095424, F1, F1, 0);                      // ushll v30.8h, v30.8b, #0
+        AMR = x; AMO = 4 * g;
+        a_ls(3175088128, F2, 4);                       // ldr s31, [x]
+        a3(252224512, F2, F2, 0);                      // sshll v31.8h, v31.8b, #0
+        a3(1309148160, F2, F2, 0);                     // dup v31.2d, v31.d[0]
+        a3(1314954240, F1, F1, F2);                    // mul v30.8h, v30.8h, v31.8h
+        a3(1314940928, F0, F1, 0);                     // sadalp v29.4s, v30.8h
+        g = g + 1;
+      }
+      if h == 0 { if VLOC[d] >= 100 { a_slot(d); a_fls(1, 2, F0); } else { a3(1319115776, q, F0, F0); } }
+      h = h + 1;
+    }
+    var f: i64 = q;
+    if VLOC[d] >= 100 { a_slot(d); a_fls(0, 2, F1); f = F1; }
+    a3(1319156736, F0, f, F0);                         // addp v29.4s, first, second
+    a3(1310840832, q, F0, 0);                          // scvtf .4s
+    a_fdone(d, q);
+  }
   else if o == O_VSUM {
     let x: i64 = a_rf(a, F1);
     var q: i64 = VLOC[d] - 32;

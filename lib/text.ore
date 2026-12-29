@@ -122,8 +122,10 @@ fn add_int_wide[a](l: list [u8]@a, v: i64, width: i64, fill: i64) {
   region t {
     let b: [u8]@t = new(t, [u8], 24);
     let s: i64 = fmt_int(b, v);
+    let sign: i64 = i64((v < 0) && (fill == '0'));      // -07, not 0-7
+    if sign == 1 { push(l, '-'); }
     for i in (24 - s)..width { push(l, fill); }
-    append(l, sub(b, s, 24 - s));
+    append(l, sub(b, s + sign, (24 - s) - sign));
   }
 }
 fn add_hex[a](l: list [u8]@a, v: i64, digits: i64) {
