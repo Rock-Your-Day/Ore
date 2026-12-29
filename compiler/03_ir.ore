@@ -52,6 +52,11 @@ const O_TSTORE: i64 = 50;
 const O_TDP: i64 = 51;     // K = d*64 + a*8 + b
 const O_TREL: i64 = 52;
 const O_IF: i64 = 53;      // structured-if marker, K = merge label
+const O_FADR: i64 = 54;    // d = address of function K
+const O_CALLI: i64 = 55;   // call the function at address a
+const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
+const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
+const O_PAUSE: i64 = 58;   // waiting for another core
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;
@@ -68,6 +73,8 @@ const R_ASSERT: i64 = 3;
 const R_REQ: i64 = 4;
 const R_ENS: i64 = 5;
 const R_STACK: i64 = 6;    // bare targets only; Linux has a guard page
+const R_SPLIT: i64 = 7;    // items of a parallel block do not cover the split memory exactly
+const R_SHARED: i64 = 8;   // split memory can also be reached another way
 
 const MAXI: i64 = 60000;
 const MAXV: i64 = 40000;
@@ -168,7 +175,7 @@ fn pure(o: i64, t: i64, c: i64, a: i64, b: i64, x: i64, k: i64) -> i64 {
     while (i >= 0) && (n < 96) {
       let q: i64 = IO[i];
       let d: i64 = ID[i];
-      if ((q == O_LABEL) || (q == O_LOOP)) || (q == O_CALL) { n = 1000; }
+      if ((q == O_LABEL) || (q == O_LOOP)) || ((q == O_CALL) || (q == O_CALLI)) { n = 1000; }
       else if (q == o) && ((IT[i] == t) && (IK[i] == k)) {
         var ea: bool = IA[i] == a;
         var eb: bool = IB[i] == b;

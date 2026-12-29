@@ -40,6 +40,6 @@ fn main() -> i64 uses write, clock {
   }
   let dt: i64 = clock() - t0;
   print("\n[checksum "); print_int(sum); print("]\n");
-  if dt > 0 { log("tokens per second: "); rt_lognum((fed * 1000000000) / dt); log("\n"); }
+  if dt > 0 { log("tokens per second: "); log_int((fed * 1000000000) / dt); log("\n"); }
   return 0;
 }

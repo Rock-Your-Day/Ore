@@ -19,6 +19,7 @@ global IDEAD: [i64: 60000];
 fn hasd(o: i64) -> bool {
   if o == O_NOP { return 1 == 0; }
   if o <= O_LASTPURE { return 1 == 1; }
+  if (o == O_FADR) || ((o == O_XADD) || (o == O_XCHG)) { return 1 == 1; }
   return ((o == O_PARAM) || (o == O_GETR)) || ((o == O_SYS) || (o == O_INB));
 }
 fn isreg(v: i64) -> bool {
@@ -135,7 +136,7 @@ fn allocate() {
   while i < NI {
     let o: i64 = IO[i];
     if o != O_NOP {
-      if o == O_CALL {
+      if (o == O_CALL) || (o == O_CALLI) {
         // float registers are not preserved by calls
         r = 32;
         while r < 64 {

@@ -1,0 +1,69 @@
+//@tests/ok/parallel.ore
+// Parallel blocks: captured values of every kind, several split views, short last piece, nesting,
+// regions and heap blocks inside, zero items.
+struct Pair { a: i64, b: f32 }
+global G: [i64: 1000];
+global H: [i64: 1000];
+const SCALE: i64 = 3;
+fn fill[r](a: [i64]@r, base: i64) { for i in 0..len(a) { a[i] = base + i; } }
+fn work(n: i64) -> i64 {
+  // allocates and frees on whatever core it runs
+  region r {
+    let t: [i64]@r = new(r, [i64], n);
+    for i in 0..n { t[i] = i * i; }
+    let o: own [i64] = new(own, [i64], n);
+    var s: i64 = 0;
+    borrow v: [i64]@b = o { copy(v, t); for i in 0..n { s = s + v[i]; } }
+    let c: rc [i64] = share(o);
+    let d: rc [i64] = clone(c);
+    drop(c); drop(d);
+    return s;
+  }
+}
+fn sum[r](a: [i64]@r) -> i64 { var s: i64 = 0; for i in 0..len(a) { s = s + a[i]; } return s; }
+fn main() -> i64 uses write {
+  // one global split, with a short last piece of 1000 - 15 * 64 = 40
+  parallel i in 0..16 split g: [i64]@p = flat(G) step 64 { fill(g, i * 64); if i == 15 { g[0] = g[0] + len(g); } }
+  print_int(sum(flat(G))); print("\n");
+  region r {
+    let a: [f32]@r = new(r, [f32], 4096);
+    let m: [f32: 4, 8]@r = new(r, [f32: 4, 8]);
+    let ps: [Pair]@r = new(r, [Pair], 64);
+    let k: f32 = 2.5; let on: bool = true; let v: vf32 = splat(0.5); let off: i64 = -7;
+    var w: i64 = 60; w = w + 4;
+    for i in 0..32 { m[i / 8, i % 8] = f32(i); }
+    parallel i in 0..64 split x: [f32]@p = a step w split q: [Pair]@s = ps step 1 {
+      for j in 0..len(x) { if on { x[j] = (f32(i) * k) + m[i & 3, j & 7]; } }
+      var j: i64 = 0;
+      while (j + VL) <= len(x) { vstore(vload(x, j) + v, x, j); j = j + VL; }
+      q[0].a = (i * SCALE) + off;
+      q[0].b = x[1];
+    }
+    var t: f32 = 0.0;
+    for i in 0..4096 { t = t + a[i]; }
+    print_f32(t, 1); print(" ");
+    print_int(ps[63].a); print(" "); print_f32(ps[63].b, 1); print("\n");
+  }
+  // more items than cores, unequal work, results by item
+  parallel i in 0..1000 split h: [i64]@p = flat(H) step 1 { h[0] = work((i * 37) % 300) + G[i]; }
+  print_int(sum(flat(H))); print("\n");
+  // nested blocks run on the core they are on
+  parallel i in 0..10 split h: [i64]@p = flat(H) step 100 {
+    parallel j in 0..100 split e: [i64]@q = h step 1 { e[0] = (i * 1000) + j; }
+    parallel j in 0..4 split e: [i64]@q = sub(h, 0, 8) step 2 { e[1] = e[0] + j; }
+  }
+  print_int(sum(flat(H))); print("\n");
+  let none: i64 = len(sub(G, 5, 0));
+  parallel i in 0..none split h: [i64]@p = sub(H, 0, 0) step 4 { h[0] = 1; }
+  // many short blocks one after another
+  var n: i64 = 0;
+  for q in 0..20000 { parallel i in 0..4 split h: [i64]@p = sub(H, 0, 4) step 1 { h[0] = (h[0] + i) & 65535; } }
+  for i in 0..4 { n = (n * 65537) + H[i]; }
+  print_int(n); print("\n");
+  return 0;
+}
+//= 499540
+//= 388096.0 182 183.0
+//= 2221276090
+//= 4549520
+//= 85904589051077

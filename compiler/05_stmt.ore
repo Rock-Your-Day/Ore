@@ -127,12 +127,14 @@ fn s_name() {
     if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P]; }
     let t: i64 = VT[g];
     P = P + 1;
+    internal(n, 'R', 'T');
+    reached(g);
     if YK[t] == Y_TENSOR {
       if is('=') { P = P - 1; fail(6); }
       eat('[');
       index(t, kc(VA[g]), 0 - 1, ']', 1);
     }
-    else { AT = t; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; }
+    else { AT = t; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; AR = 0; }
     s_store();
     return;
   }
@@ -153,9 +155,10 @@ fn s_store() {
   let s: i64 = AS;
   let d: i64 = AD;
   let t: i64 = AT;
+  let r: i64 = AR;
   expr();
   need(valty(t));
-  AB = b; AX = x; AS = s; AD = d; AT = t;
+  AB = b; AX = x; AS = s; AD = d; AT = t; AR = r;
   store(ER);
   eat(';');
 }
@@ -355,26 +358,29 @@ fn s_region() {
 }
 fn s_borrow() {
   // borrow view: [T]@r = owner { ... }   introduces region r for the block
+  // borrow view: stream@r = owner { ... }
   P = P + 1;
   let np: i64 = P + 1;
   let n: i64 = name();
   eat(':');
-  eat('[');
-  let e: i64 = elemty();
-  eat(']');
+  var e: i64 = 0 - 1;
+  if isk(K_STREAM) { P = P + 1; }
+  else { eat('['); e = elemty(); eat(']'); }
   eat('@');
   let rp: i64 = P + 1;
   let rn: i64 = name();
   eat('=');
   let l: i64 = ownedname();
   if l < 0 { fail(4); }
-  if YE[LT[l]] != e { P = P - 1; fail(4); }
+  if LT[l] == Y_HANDLE { if e >= 0 { P = P - 1; fail(4); } }
+  else if (e < 0) || (YE[LT[l]] != e) { P = P - 1; fail(4); }
   let q: i64 = P;
   let nl: i64 = NL;
   P = rp;
   bind(rn, Y_REGION, 0 - 1, NREG, 0);
   P = np;
-  bind(n, mkty(Y_SLICE, e, NREG, 0), LR[l], LS[l], 0);
+  if e < 0 { bind(n, mkty(Y_STREAM, 0, NREG, 0), LR[l], 0 - 1, 0); }
+  else { bind(n, mkty(Y_SLICE, e, NREG, 0), LR[l], LS[l], 0); }
   P = q;
   NREG = NREG + 1;
   LB[l] = LB[l] + 1;
@@ -383,6 +389,7 @@ fn s_borrow() {
   NL = nl;
 }
 fn s_return() {
+  if FPAR[CF] > 0 { fail(34); }
   P = P + 1;
   let t: i64 = FRT[CF];
   if t != Y_VOID {
@@ -435,6 +442,7 @@ fn stmt() {
   else if k == K_CONTINUE { s_jump(0); }
   else if k == K_REGION { s_region(); }
   else if k == K_BORROW { s_borrow(); }
+  else if k == K_PARALLEL { s_parallel(); }
   else if k == K_RAW { P = P + 1; RAWD = RAWD + 1; block(); RAWD = RAWD - 1; NOEMIT = NOEMIT + BDEAD; }
   else { s_name(); }
 }
@@ -468,6 +476,7 @@ fn compilefn(f: i64) {
   NI = 0; NVR = 0; NLAB = 0; NL = 0; NLP = 0; NRG = 0; SNN = 0; CSP = 0;
   RAWD = 0; UNSUP = 0; NOEMIT = 0; REACH = 1; LENS = 0 - 1; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
   P = FTK[f];
+  if FPAR[f] > 0 { enterbody(f); }
   let t: i64 = FRT[f];
   var i: i64 = 0;
   var slot: i64 = 0;
@@ -691,6 +700,8 @@ fn d_fn(kern: i64) {
       else if isk(K_WRITE) { FEF[CF] = FEF[CF] | E_WRITE; }
       else if isk(K_CLOCK) { FEF[CF] = FEF[CF] | E_CLOCK; }
       else if isk(K_SYS) { FEF[CF] = FEF[CF] | E_SYS; }
+      else if isk(K_FILE) { FEF[CF] = FEF[CF] | E_FILE; }
+      else if isk(K_NET) { FEF[CF] = FEF[CF] | E_NET; }
       else { fail(1); }
       P = P + 1;
       if is(',') { P = P + 1; } else { more = 0; }

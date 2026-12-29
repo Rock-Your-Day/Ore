@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 uses read { region r { let a: [u8]@r = new(r, [u8], 64); parallel i in 0..4 { let _: i64 = read(0, a); } } return 0; }

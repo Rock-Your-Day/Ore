@@ -1,0 +1,2 @@
+//! E4
+fn main() -> i64 uses write { return write(5, "x"); }

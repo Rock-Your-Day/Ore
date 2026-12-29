@@ -15,6 +15,8 @@ const Y_TENSOR: i64 = 11;  // [T: a, b]@r  pointer, shape known at compile time
 const Y_OWN: i64 = 12;     // own [T]      unique heap block, must be consumed
 const Y_RC: i64 = 13;      // rc [T]       counted heap block, must be consumed
 const Y_STRUCT: i64 = 14;
+const Y_HANDLE: i64 = 15;  // own stream   open file or connection, must be consumed
+const Y_STREAM: i64 = 16;  // stream@r     borrowed view of one
 global YK: [i64: 8192];    // kind
 global YE: [i64: 8192];    // element type, or struct index
 global YR: [i64: 8192];    // region id (0 = static)
@@ -82,6 +84,8 @@ const E_READ: i64 = 1;
 const E_WRITE: i64 = 2;
 const E_CLOCK: i64 = 4;
 const E_SYS: i64 = 8;
+const E_FILE: i64 = 16;
+const E_NET: i64 = 32;
 
 // local scope
 global LN: [i64: 2048];    // name
@@ -132,8 +136,9 @@ fn count(t: i64) -> i64 {
   while i < YN[t] { n = n * YD[(t * 4) + i]; i = i + 1; }
   return n;
 }
-fn isown(t: i64) -> bool { return (YK[t] == Y_OWN) || (YK[t] == Y_RC); }
-fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isown(t); }   // needs two registers
+fn isblock(t: i64) -> bool { return (YK[t] == Y_OWN) || (YK[t] == Y_RC); }
+fn isown(t: i64) -> bool { return isblock(t) || (t == Y_HANDLE); }
+fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isblock(t); }   // needs two registers
 fn slots(t: i64) -> i64 {
   // 8-byte argument slots taken by the first part of a value
   if t == Y_VF { return VLV / 2; }
@@ -239,6 +244,8 @@ fn ptype(mode: i64) -> i64 {
   if v == K_F32 { return Y_F32; }
   if v == K_VF32 { return Y_VF; }
   if v == K_REGION { return Y_REGION; }
+  if v == K_STREAM { eat('@'); return mkty(Y_STREAM, 0, regname(), 0); }
+  if (v == K_OWN) && isk(K_STREAM) { P = P + 1; return Y_HANDLE; }
   if (v == K_OWN) || (v == K_RC) {
     eat('[');
     let e: i64 = elemty();

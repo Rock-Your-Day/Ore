@@ -1,0 +1,5 @@
+//@par_exit_first.ore
+//! trap: assertion failed in main line 5
+global G: [i64: 64];
+global N: i64;
+fn main() -> i64 { parallel i in 0..64 split c: [i64]@p = flat(G) step 1 { if i == 5 { assert(i == 0); } if i > 5 { exit(9); } } return 0; }

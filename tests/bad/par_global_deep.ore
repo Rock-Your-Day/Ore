@@ -1,0 +1,7 @@
+//! E34
+global G: [i64: 64];
+global N: i64;
+fn c(i: i64) { G[i] = 1; }
+fn b(i: i64) { c(i); }
+fn a(i: i64) { if i > 0 { a(i - 1); } b(i); }
+fn main() -> i64 { parallel i in 0..4 { a(i); } return 0; }

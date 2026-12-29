@@ -1,0 +1,2 @@
+//! E13
+fn main() -> i64 { RT_HEAP[5] = 1; return 0; }

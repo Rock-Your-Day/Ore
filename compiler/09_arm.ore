@@ -1,5 +1,6 @@
 //@compiler/09_arm.ore
-// ARM64 code generation. Scratch: x16 x17 x15 and v29 v30 v31. x18 and x29 are never touched.
+// ARM64 code generation. Scratch: x16 x17 x15 and v29 v30 v31, and x29 x30 inside atomics.
+// x18 is never touched.
 // Results come back in x15 and x17, or v29; integer registers are preserved by the callee.
 const S0: i64 = 16;
 const S1: i64 = 17;
@@ -124,7 +125,16 @@ fn a_call(f: i64) {
   NCX = NCX + 1;
   e4(2483027968);
 }
-fn a_patchcall(at: i64, to: i64) { patch4(at, 2483027968 + (((to - at) >> 2) & 67108863)); }
+fn a_patchcall(at: i64, to: i64) {
+  if CODE[at + 3] == 16 {
+    // adr: a byte distance within 1 MB
+    let w: i64 = to - at;
+    if (w >= 1048576) || (w < (0 - 1048576)) { P = NT - 1; fail(22); }
+    patch4(at, ((268435456 + CODE[at]) + ((w & 3) * 536870912)) + (((w >> 2) & 524287) * 32));
+    return;
+  }
+  patch4(at, 2483027968 + (((to - at) >> 2) & 67108863));
+}
 
 fn a_int(o: i64, d: i64, a: i64, b: i64) {
   var q: i64 = VLOC[d];
@@ -344,6 +354,26 @@ fn a_ins(i: i64) {
     else { let q: i64 = a_rf(a, F0); AMR = SP; AMO = k * 8; a_fls(1, VC[a], q); }
   }
   else if o == O_CALL { a_call(k); }
+  else if o == O_CALLI { a3(3594452992, 0, a_ri(a, S0), 0); }          // blr
+  else if o == O_FADR {
+    var q: i64 = VLOC[d];
+    if (q >= 100) || (q < 0) { q = S2; }
+    if NCX > 59990 { fail(22); }
+    CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
+    e4(268435456 + q);                                                // adr q, function
+    a_done(d, q);
+  }
+  else if (o == O_XADD) || (o == O_XCHG) {
+    let n: i64 = a_ri(a, S0);
+    var v: i64 = a_ri(b, S1);
+    let head: i64 = CN0;
+    a3(3361733632, S2, n, 0);                                         // ldaxr x15, [n]
+    if o == O_XADD { a3(2332033024, 30, S2, v); v = 30; }             // add x30, x15, v
+    a3(3355507712, v, n, 29);                                         // stlxr w29, v, [n]
+    e4(889192448 + ((((head - CN0) >> 2) & 524287) * 32) + 29);        // cbnz w29, head
+    if VLOC[d] >= 0 { if VLOC[d] < 100 { a_mov(VLOC[d], S2); } a_done(d, S2); }
+  }
+  else if o == O_PAUSE { e4(3573751871); }                            // yield
   else if o == O_GETR {
     if VLOC[d] >= 0 {
       if VC[d] == 0 {
@@ -474,6 +504,8 @@ fn a_entry() {
   while i < 6 { AMO = i * 8; a_ls(4177526784, i, 8); i = i + 1; }
   AMO = 48;
   a_ls(4177526784, 8, 8);
+  AMO = 56;
+  a_ls(4177526784, 30, 8);              // a new thread starts at the address stored here
   if OSV == 1 {
     i = 0;
     while i < 4 { AMO = 64 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
@@ -491,6 +523,8 @@ fn a_entry() {
   while i < 6 { AMO = i * 8; a_ls(4181721088, i, 8); i = i + 1; }
   AMO = 48;
   a_ls(4181721088, 8, 8);
+  AMO = 56;
+  a_ls(4181721088, 30, 8);
   a_addi(SP, SP, 64, S0);
   e4(3596551104);
 }

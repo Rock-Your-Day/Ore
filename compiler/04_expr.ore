@@ -8,6 +8,7 @@ global AX: i64;
 global AS: i64;
 global AD: i64;
 global AT: i64;            // element type stored there
+global AR: i64;            // its region, or -1 for a raw address
 global RAWD: i64;          // depth of enclosing raw blocks
 global CK: i64;            // last condition: 0/1 when known at compile time, else -1
 global CST: [i64: 4096];   // argument stack: type, operand, second operand
@@ -85,6 +86,7 @@ fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
     et = FDT[i];
   }
   AT = et;
+  AR = YR[t];
   AB = r;
   AX = xv;
 }
@@ -100,7 +102,7 @@ fn load() {
   if AT == Y_I32 { VLO[r] = 0 - 2147483647; VHI[r] = 2147483647; VLO[r] = VLO[r] - 1; }
   setv(valty(AT), r);
 }
-fn store(v: i64) { emit(O_ST, AT, 0 - 1, AB, AX, v, (AD * 16) + AS); }
+fn store(v: i64) { wrote(AR); emit(O_ST, AT, 0 - 1, AB, AX, v, (AD * 16) + AS); }
 
 fn toslice() {
   // any memory view -> element type in ET's YE, pointer ER, length ES
@@ -221,11 +223,20 @@ fn ownedname() -> i64 {
 fn b_io(k: i64) {
   var fd: i64 = 0 - 1;
   if k == K_LOG { fd = kc(2); }
-  else { fd = iexpr(); eat(','); }
+  else {
+    // only standard input and output; other files need a stream
+    var std: i64 = 0;
+    if k == K_WRITE { std = 1; }
+    let c: i64 = cexpr();
+    if c != std { P = P - 1; fail(4); }
+    fd = kc(c);
+    eat(',');
+  }
   expr();
   toslice();
   if YE[ET] != Y_U8 { need(0 - 1); }
   eat(')');
+  if k == K_READ { wrote(YR[ET]); }
   rtarg(0, fd);
   rtarg(1, ER);
   rtarg(2, ES);
@@ -285,9 +296,17 @@ fn b_vload() {
   index(t, r, l, ')', VLV);
   AT = Y_VF;
 }
+fn syscallok() {
+  // the first line of the function must show it: 'sys', 'file', 'net' or a stream parameter
+  if (FEF[CF] & (E_SYS | E_FILE | E_NET)) != 0 { return; }
+  var i: i64 = 0;
+  while i < FPN[CF] { if (YK[FPT[(CF * MAXP) + i]] == Y_STREAM) || (FPT[(CF * MAXP) + i] == Y_HANDLE) { return; } i = i + 1; }
+  P = P - 1;
+  fail(12);
+}
 fn b_syscall() {
   needraw();
-  needeff(E_SYS);
+  syscallok();
   let base: i64 = CSP;
   var n: i64 = 0;
   while no(is(')')) {
@@ -315,6 +334,42 @@ fn rawty() -> i64 {
 fn b_raw(k: i64) {
   needraw();
   if k == K_ADDR { expr(); toslice(); eat(')'); setv(Y_I64, ER); return; }
+  if k == K_ENTRY {
+    // address of a function, for invoke
+    let n: i64 = name();
+    if GK[n] != G_FN { P = P - 1; fail(2); }
+    let r: i64 = nv(0);
+    emit(O_FADR, Y_I64, r, 0 - 1, 0 - 1, 0 - 1, GX[n]);
+    eat(')');
+    setv(Y_I64, r);
+    return;
+  }
+  if k == K_INVOKE {
+    let f: i64 = iexpr();
+    eat(',');
+    let a: i64 = iexpr();
+    eat(',');
+    let b: i64 = iexpr();
+    eat(')');
+    rtarg(0, a);
+    rtarg(1, b);
+    emit(O_CALLI, 0, 0 - 1, f, 0 - 1, 0 - 1, 0);
+    setv(Y_VOID, 0 - 1);
+    return;
+  }
+  if (k == K_ATOMIC_ADD) || (k == K_ATOMIC_SWAP) {
+    let a: i64 = iexpr();
+    eat(',');
+    let b: i64 = iexpr();
+    eat(')');
+    let r: i64 = nv(0);
+    if k == K_ATOMIC_ADD { emit(O_XADD, Y_I64, r, a, b, 0 - 1, 0); } else { emit(O_XCHG, Y_I64, r, a, b, 0 - 1, 0); }
+    setv(Y_I64, r);
+    return;
+  }
+  if k == K_PAUSE { eat(')'); emit(O_PAUSE, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0); setv(Y_VOID, 0 - 1); return; }
+  if k == K_TO_STREAM { let v: i64 = iexpr(); eat(')'); setv(Y_HANDLE, v); return; }
+  if k == K_STREAM_ID { expr(); if YK[ET] != Y_STREAM { need(0 - 1); } eat(')'); ET = Y_I64; return; }
   if k == K_PEEK {
     let t: i64 = rawty();
     eat(',');
@@ -332,7 +387,7 @@ fn b_raw(k: i64) {
     expr();
     need(valty(t));
     eat(')');
-    AT = t; AB = a; AX = 0 - 1; AS = 1; AD = 0;
+    AT = t; AB = a; AX = 0 - 1; AS = 1; AD = 0; AR = 0 - 1;
     store(ER);
     setv(Y_VOID, 0 - 1);
     return;
@@ -383,6 +438,7 @@ fn b_tile(k: i64) {
       eat(',');
       expr();
       toslice();
+      let tr: i64 = YR[ET];
       let p: i64 = ER;
       let by: i64 = ibin(O_MUL, ES, kc(esize(YE[ET])));
       eat(',');
@@ -393,7 +449,7 @@ fn b_tile(k: i64) {
       chk(off, by, (15 * st) + 64);
       let q: i64 = offset(p, off, 1);
       if k == K_TLOAD { emit(O_TLOAD, 0, 0 - 1, q, kc(st), 0 - 1, d); }
-      else { emit(O_TSTORE, 0, 0 - 1, q, kc(st), 0 - 1, d); }
+      else { wrote(tr); emit(O_TSTORE, 0, 0 - 1, q, kc(st), 0 - 1, d); }
     }
   }
   eat(')');
@@ -427,7 +483,7 @@ fn builtin(k: i64) {
   P = P + 1;
   if k == K_LEN {
     let l: i64 = ownedname();
-    if l >= 0 { eat(')'); setv(Y_I64, LS[l]); return; }
+    if l >= 0 { if LT[l] == Y_HANDLE { P = P - 1; fail(4); } eat(')'); setv(Y_I64, LS[l]); return; }
     expr(); toslice(); eat(')');
     setv(Y_I64, ES);
     return;
@@ -466,6 +522,7 @@ fn builtin(k: i64) {
     eat(',');
     expr(); toslice(); eat(')');
     if YE[ET] != YE[t] { need(0 - 1); }
+    wrote(YR[t]);
     if (VK[n] == 1) && (VK[ES] == 1) { if (VLO[n] != VLO[ES]) && (NOEMIT == 0) { P = P - 1; fail(19); } }
     else if n != ES { emit(O_TRC, Y_I64, C_NE, n, ES, 0 - 1, R_BOUNDS); }
     let by: i64 = ibin(O_MUL, n, kc(esize(YE[t])));
@@ -481,7 +538,9 @@ fn builtin(k: i64) {
     expr(); eat(')');
     if no(isown(ET)) { need(0 - 1); }
     rtarg(0, ER);
-    if YK[ET] == Y_OWN { rtcall(K_RT_FREE); } else { rtcall(K_RT_DROP); }
+    if ET == Y_HANDLE { rtcall(K_RT_CLOSE); }
+    else if YK[ET] == Y_OWN { rtcall(K_RT_FREE); }
+    else { rtcall(K_RT_DROP); }
     setv(Y_VOID, 0 - 1);
     return;
   }
@@ -572,7 +631,7 @@ fn builtin(k: i64) {
     return;
   }
   if k == K_SYSCALL { b_syscall(); return; }
-  if (k >= K_PEEK) && (k <= K_INB) { b_raw(k); return; }
+  if (k >= K_PEEK) && (k <= K_STREAM_ID) { b_raw(k); return; }
   if (k >= K_TCFG) && (k <= K_TREL) { b_tile(k); return; }
   P = P - 1;
   fail(1);
@@ -634,6 +693,10 @@ fn call(f: i64) {
       matchreg(f, YR[want], YR[got]);
       if retype(want, YK[want], YR[got]) != got { P = P - 1; fail(4); }
     }
+    else if YK[want] == Y_STREAM {
+      if YK[got] != Y_STREAM { P = P - 1; fail(4); }
+      matchreg(f, YR[want], YR[got]);
+    }
     else if want != got { P = P - 1; fail(4); }
     emit(O_ARG, want, 0 - 1, CSR[base + i], 0 - 1, 0 - 1, slot);
     slot = slot + slots(want);
@@ -641,14 +704,21 @@ fn call(f: i64) {
     i = i + 1;
   }
   CSP = base;
+  if PASS > 0 { fxcall(f); }
   emit(O_CALL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, f);
   var t: i64 = FRT[f];
   if t == Y_VOID { setv(t, 0 - 1); return; }
   if ismem(t) { t = retype(t, YK[t], substreg(f, YR[t])); }
+  if YK[t] == Y_STREAM { t = mkty(Y_STREAM, 0, substreg(f, YR[t]), 0); }
   setv(t, getr(t, 0));
   if two(t) { ES = getr(Y_I64, 1); VLO[ES] = 0; VHI[ES] = MAXLEN; }
 }
 
+fn internal(n: i64, a: i64, b: i64) {
+  // the runtime's own functions (rt_) and globals (RT_) take part in memory safety: raw only
+  let p: i64 = NOFF[n];
+  if (NLEN[n] > 3) && (((SRC[p] == a) && (SRC[p + 1] == b)) && (SRC[p + 2] == '_')) { needraw(); }
+}
 fn varref(l: i64) {
   let t: i64 = LT[l];
   if isown(t) {
@@ -688,10 +758,12 @@ fn prim() {
     else if GK[n] == G_CONST {
       if GT[n] == Y_F32 { setv(Y_F32, fkc(GX[n])); } else { setv(GT[n], kc(GX[n])); }
     }
-    else if GK[n] == G_FN { call(GX[n]); }
+    else if GK[n] == G_FN { internal(n, 'r', 't'); call(GX[n]); }
     else if GK[n] == G_GLOBAL {
       let g: i64 = GX[n];
       let t: i64 = VT[g];
+      internal(n, 'R', 'T');
+      reached(g);
       if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P - 1]; }
       if YK[t] == Y_TENSOR { setv(t, kc(VA[g])); }
       else { AT = t; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; load(); }

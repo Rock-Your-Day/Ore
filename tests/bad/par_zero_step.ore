@@ -1,0 +1,4 @@
+//! trap: parallel items do not cover the split memory exactly
+global G: [i64: 64];
+global N: i64;
+fn main() -> i64 { parallel i in 0..5 split c: [i64]@p = flat(G) step N { c[0] = 1; } return 0; }

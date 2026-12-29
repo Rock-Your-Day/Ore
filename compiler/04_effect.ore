@@ -1,0 +1,85 @@
+//@compiler/04_effect.ore
+// What each function may write and which globals it can reach. Only computed for programs with a
+// 'parallel' block: PASS 1 compiles every function once to collect this, PASS 2 generates code.
+// Memory never holds references, so what a body can reach is: the views it names, the globals it
+// or its callees name, and what it allocates itself.
+global HASPAR: i64;          // 1 if the source contains 'parallel'
+global PASS: i64;            // 0 not needed, 1 collecting, 2 generating
+global FPAR: [i64: 4096];    // body of a parallel block: 1 + enclosing function; otherwise 0
+global FPV: [i64: 4096];     // body: memory in regions below this id is shared with other cores
+global FWR: [i64: 4096];     // writes through region parameter i: bit i; writes to globals: bit 62
+global FGL: [i64: 262144];   // globals reached, 64 words per function
+global EFC: [i64: 60000];    // calls: caller, callee, and where the callee's regions come from
+global EFF: [i64: 60000];
+global EFB: [i64: 60000];
+global EFM: [i64: 200000];
+global NEF: i64;
+global NEM: i64;
+
+fn fxregion(r: i64) -> i64 {
+  // region r as a bit of FWR[CF], or -1 if it is private to this function
+  if r == 0 { return 62; }
+  if (r >= FRB[CF]) && (r < (FRB[CF] + FRN[CF])) { return r - FRB[CF]; }
+  return 0 - 1;
+}
+fn shared(r: i64) {
+  // memory in region r is about to be written: refuse it if other cores can see it
+  if FPAR[CF] > 0 { if (r >= 0) && (r < FPV[CF]) { P = P - 1; fail(34); } }
+}
+fn wrote(r: i64) {
+  if (PASS == 0) || (r < 0) { return; }
+  shared(r);
+  let b: i64 = fxregion(r);
+  if b >= 0 { FWR[CF] = FWR[CF] | (1 << b); }
+}
+fn reached(g: i64) {
+  if PASS == 1 { let w: i64 = (CF * 64) + (g >> 6); FGL[w] = FGL[w] | (1 << (g & 63)); }
+}
+// Call of f from the current function; RSUB holds the regions its parameters stand for.
+fn fxcall(f: i64) {
+  var i: i64 = 0;
+  if PASS == 1 {
+    if (NEF >= 59990) || (NEM >= 199900) { fail(22); }
+    EFC[NEF] = CF;
+    EFF[NEF] = f;
+    EFB[NEF] = NEM;
+    while i < FRN[f] {
+      EFM[NEM + i] = 0 - 1;
+      if RSUB[i] >= 0 { EFM[NEM + i] = fxregion(RSUB[i]); }
+      i = i + 1;
+    }
+    NEM = NEM + FRN[f];
+    NEF = NEF + 1;
+  }
+  if PASS == 2 {
+    while i < FRN[f] { if ((FWR[f] >> i) & 1) == 1 { shared(RSUB[i]); } i = i + 1; }
+    if ((FWR[f] >> 62) & 1) == 1 { shared(0); }
+  }
+}
+// Pass effects up from callees to callers until nothing changes.
+fn fxclose() {
+  let nw: i64 = (NV + 63) >> 6;
+  var again: i64 = 1;
+  while again == 1 {
+    again = 0;
+    var e: i64 = NEF - 1;
+    while e >= 0 {
+      let c: i64 = EFC[e];
+      let f: i64 = EFF[e];
+      var w: i64 = FWR[c] | (FWR[f] & (1 << 62));
+      var i: i64 = 0;
+      while i < FRN[f] {
+        if (((FWR[f] >> i) & 1) == 1) && (EFM[EFB[e] + i] >= 0) { w = w | (1 << EFM[EFB[e] + i]); }
+        i = i + 1;
+      }
+      if w != FWR[c] { FWR[c] = w; again = 1; }
+      i = 0;
+      while i < nw {
+        let q: i64 = FGL[(c * 64) + i] | FGL[(f * 64) + i];
+        if q != FGL[(c * 64) + i] { FGL[(c * 64) + i] = q; again = 1; }
+        i = i + 1;
+      }
+      e = e - 1;
+    }
+  }
+}

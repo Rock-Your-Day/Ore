@@ -45,3 +45,9 @@ fn print_f32(v: f32, places: i64) uses write {
     print_int(frac);
   }
 }
+// Error output needs no permission.
+fn log_int(v: i64) {
+  if v < 0 { log("-"); }
+  if (v >= 10) || (v <= -10) { log_int(abs(v / 10)); }
+  log(sub("0123456789", abs(v % 10), 1));
+}

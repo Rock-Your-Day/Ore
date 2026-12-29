@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 { let o: own [i64] = new(own, [i64], 4); parallel i in 0..4 { borrow v: [i64]@b = o { v[i] = 1; } } drop(o); return 0; }

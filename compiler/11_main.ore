@@ -83,6 +83,20 @@ fn put_all(a: i64, n: i64) uses write {
   }
 }
 
+fn effects() {
+  // first pass over every function, including bodies found on the way
+  if HASPAR == 0 { return; }
+  let nr: i64 = NREG;
+  let ny: i64 = NY;
+  PASS = 1;
+  var i: i64 = 0;
+  while i < NF { compilefn(i); i = i + 1; }
+  fxclose();
+  NREG = nr;
+  NY = ny;
+  NCP = 0;
+  PASS = 2;
+}
 fn genfn(f: i64) {
   compilefn(f);
   allocate();
@@ -109,10 +123,13 @@ fn main() -> i64 uses read, write {
   LINE = 1;
   lex(KWLEN, n);
   tok(T_EOF, 0, n);
+  i = 0;
+  while i < NT { if (TK[i] == T_NAME) && (TV[i] == K_PARALLEL) { HASPAR = 1; } i = i + 1; }
   initty();
   declarations();
-  if ARCHV == 2 { s_module(); return 0; }
+  if ARCHV == 2 { effects(); s_module(); return 0; }
   layout();
+  effects();
   root(K_RT_START);
   root(K_RT_TRAP);
   root(K_MAIN);

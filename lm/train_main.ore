@@ -34,8 +34,8 @@ fn adam(it: i64, b1t: f32, b2t: f32) -> f32 {
 }
 fn log_f32(x: f32) {
   let v: i64 = i64((x * 1000.0) + 0.5);
-  rt_lognum(v / 1000); log(".");
-  rt_lognum((v / 100) % 10); rt_lognum((v / 10) % 10); rt_lognum(v % 10);
+  log_int(v / 1000); log(".");
+  log_int((v / 100) % 10); log_int((v / 10) % 10); log_int(v % 10);
 }
 fn main() -> i64 uses write, clock {
   init(88172645463325252);
@@ -58,9 +58,9 @@ fn main() -> i64 uses write, clock {
         var q: i64 = 99;
         for i in 0..20 { q = batch(TRAIN_LEN, TEXT_LEN - TRAIN_LEN, q); held = held + forward(); }
       }
-      log("step "); rt_lognum(it + 1); log(" loss "); log_f32(avg / 100.0);
+      log("step "); log_int(it + 1); log(" loss "); log_f32(avg / 100.0);
       if held > 0.0 { log(" held-out "); log_f32(held / 20.0); }
-      log(" ms/step "); rt_lognum((clock() - t0) / 100000000); log("\n");
+      log(" ms/step "); log_int((clock() - t0) / 100000000); log("\n");
       avg = 0.0;
       t0 = clock();
     }

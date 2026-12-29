@@ -1,0 +1,3 @@
+//! trap: parallel block can reach its split memory another way
+fn f[a, b](x: [i64]@a, y: [i64]@b) { parallel i in 0..4 split c: [i64]@p = x step 1 { c[0] = y[(i + 1) & 3]; } }
+fn main() -> i64 { region r { let a: [i64]@r = new(r, [i64], 7); f(sub(a, 3, 4), sub(a, 0, 4)); } return 0; }

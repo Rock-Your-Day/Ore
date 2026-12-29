@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 { region r { let a: [f32]@r = new(r, [f32], 64); parallel i in 0..4 { vstore(splat(1.0), a, 0); } } return 0; }

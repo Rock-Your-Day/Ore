@@ -1,0 +1,4 @@
+//! E34
+global G: [i64: 64];
+global N: i64;
+fn main() -> i64 { parallel i in 0..4 split c: [i64]@p = flat(G) step 16 { parallel j in 0..4 { c[j] = 1; } } return 0; }

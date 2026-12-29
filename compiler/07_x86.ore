@@ -553,6 +553,22 @@ fn x_ins(i: i64, f: i64) {
     else { let q: i64 = rf(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
   }
   else if o == O_CALL { callto(k); }
+  else if o == O_CALLI { rto(0, a); e2(255, 208); }
+  else if o == O_FADR {
+    let q: i64 = rd(d, 0);
+    e1(72 + (hi(q) * 4)); e1(141); e1(5 + ((q & 7) * 8));       // lea q, [rip + distance]
+    if NCX > 59990 { fail(22); }
+    CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
+    e4(0);
+    done(d, q);
+  }
+  else if (o == O_XADD) || (o == O_XCHG) {
+    rto(1, a);
+    rto(0, b);
+    if o == O_XADD { e1(240); e4(29429576); } else { e3(72, 135, 1); }    // lock xadd / xchg [rcx], rax
+    let q: i64 = rd(d, 0); movr(q, 0); done(d, q);
+  }
+  else if o == O_PAUSE { e2(243, 144); }
   else if o == O_GETR {
     if VLOC[d] >= 0 {
       if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }
