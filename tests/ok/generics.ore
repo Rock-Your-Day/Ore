@@ -1,0 +1,131 @@
+// lists, generic functions and structs
+//= 1000 499500 999 998
+//= 100 0
+//= 1 2 3 5 8 9
+//= 9 8 5 3 2 1
+//= a bb ccc dddd
+//= 3 7
+//= 2.5
+//= 42 none 7
+//= abc 3
+//= x=1 y=2 z=3 y again 5
+//= 5 5
+//= abcabc
+//= 0 0 9
+//= 12 hi 30
+//= 3 1
+//= one,two,three
+//= 6
+struct Pair[A: type, B: type]@r { a: A, b: B }
+struct Two[T: type] { a: T, b: T }
+enum Option[T: type]@r { Some(T), None }
+struct Dict[V: type]@r { keys: list [[u8]@r]@r, vals: list [V]@r }
+struct Word@r { text: [u8]@r, n: i64 }
+fn nl() uses write { print("\n"); }
+fn sort[T: type, r](a: [T]@r, before: fn(T, T) -> bool) {
+  // heapsort
+  let n: i64 = len(a);
+  for i in 0..n / 2 { sift(a, ((n / 2) - 1) - i, n, before); }
+  for i in 0..n {
+    let last: i64 = (n - 1) - i;
+    let t: T = a[0];
+    a[0] = a[last];
+    a[last] = t;
+    sift(a, 0, last, before);
+  }
+}
+fn sift[T: type, r](a: [T]@r, start: i64, n: i64, before: fn(T, T) -> bool) {
+  var i: i64 = start;
+  while ((2 * i) + 1) < n {
+    var c: i64 = (2 * i) + 1;
+    if (c + 1) < n { if before(a[c], a[c + 1]) { c = c + 1; } }
+    if !before(a[i], a[c]) { return; }
+    let t: T = a[i];
+    a[i] = a[c];
+    a[c] = t;
+    i = c;
+  }
+}
+fn up(a: i64, b: i64) -> bool { return a < b; }
+fn down(a: i64, b: i64) -> bool { return a > b; }
+fn shorter[r, s](a: Word@r, b: Word@s) -> bool { return len(a.text) < len(b.text); }
+fn first[A: type, B: type, r](p: Pair[A, B]@r) -> A { return p.a; }
+fn swap[A: type, B: type, r](p: Pair[A, B]@r) -> Pair[B, A]@r { return Pair(p.b, p.a); }
+fn or_else[T: type, r](o: Option[T]@r, d: T) -> T { match o { Some(v) { return v; } None { return d; } } }
+fn find[T: type, r](a: [T]@r, x: T) -> Option[i64]@static {
+  for i in 0..len(a) { if a[i] == x { return Option.Some(i); } }
+  return Option[i64].None;
+}
+fn same[r, s](a: [u8]@r, b: [u8]@s) -> bool {
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) { if a[i] != b[i] { return false; } }
+  return true;
+}
+fn dict[V: type](r: region) -> Dict[V]@r { return Dict(new(r, list [[u8]@r]), new(r, list [V])); }
+fn put_in[V: type, r](d: Dict[V]@r, k: [u8]@r, v: V) {
+  for i in 0..len(d.keys) { if same(d.keys[i], k) { d.vals[i] = v; return; } }
+  push(d.keys, k);
+  push(d.vals, v);
+}
+fn get[V: type, r, s](d: Dict[V]@r, k: [u8]@s, other: V) -> V {
+  for i in 0..len(d.keys) { if same(d.keys[i], k) { return d.vals[i]; } }
+  return other;
+}
+fn each[T: type, r](a: [T]@r, f: fn(T)) uses write { for i in 0..len(a) { f(a[i]); } }
+fn show(x: i64) uses write { print_int(x); print(" "); }
+fn showw[r](x: Word@r) uses write { print(x.text); if len(x.text) < 4 { print(" "); } }
+fn count[r](l: list [i64]@r, n: i64) { if n > 0 { push(l, n); count(l, n - 1); } }
+fn sum[r](a: [i64]@r) -> i64 { var s: i64 = 0; for i in 0..len(a) { s = s + a[i]; } return s; }
+fn main() -> i64 uses write {
+  region r {
+    let l: list [i64]@r = new(r, list [i64]);
+    for i in 0..1000 { push(l, i); }
+    print_int(len(l)); print(" "); print_int(sum(l)); print(" ");
+    print_int(pop(l)); print(" "); print_int(pop(l)); nl();
+    resize(l, 100); print_int(len(l)); resize(l, 101); print(" "); print_int(l[100]); nl();
+    let a: list [i64]@r = new(r, list [i64]);
+    push(a, 5); push(a, 2); push(a, 9); push(a, 1); push(a, 8); push(a, 3);
+    sort(flat(a), up); print_int(a[0]);
+    for i in 1..len(a) { print(" "); print_int(a[i]); } nl();
+    sort(flat(a), down); print_int(a[0]);
+    for i in 1..len(a) { print(" "); print_int(a[i]); } nl();
+    let w: [Word@r]@r = new(r, [Word@r], 4);
+    w[0] = Word("ccc", 1); w[1] = Word("a", 2); w[2] = Word("dddd", 3); w[3] = Word("bb", 4);
+    sort(w, shorter); each(w, showw); nl();
+    let p: Pair[i64, i64]@static = Pair(7, 3);
+    print_int(first(swap(p))); print(" "); print_int(p.a); nl();
+    let q: Pair[bool, f64]@static = Pair[bool, f64](true, 2.5);
+    print_int(i64(q.b)); print("."); print_int(i64(q.b * 10.0) % 10); nl();
+    let o: Option[i64]@static = Option.Some(42);
+    print_int(or_else(o, 1)); print(" ");
+    match find(flat(a), 77) { Some(i) { print_int(i); } None { print("none"); } }
+    print(" "); print_int(or_else(Option[i64].None, 7)); nl();
+    let t: Pair[[u8]@r, i64]@r = Pair("abc", 3);
+    print(first(t)); print(" "); print_int(t.b); nl();
+    let d: Dict[i64]@r = dict[i64](r);
+    put_in(d, "x", 1); put_in(d, "y", 2); put_in(d, "z", 3);
+    print("x="); print_int(get(d, "x", 0)); print(" y="); print_int(get(d, "y", 0)); print(" z="); print_int(get(d, "z", 0));
+    put_in(d, "y", 5); print(" y again "); print_int(get(d, "y", 0)); nl();
+    let u: Two[i64] = Two(5, 5); print_int(u.a); print(" "); print_int(u.b); nl();
+    let s: list [u8]@r = new(r, list [u8]);
+    append(s, "abc"); append(s, s); print(s); nl();
+    let z: list [Word@r]@r = new(r, list [Word@r]);
+    resize(z, 9); print_int(z[8].n); print(" "); print_int(len(z[0].text)); z[4].n = 9; print(" "); print_int(z[4].n); nl();
+    let dd: Dict[Word@r]@r = dict[Word@r](r);
+    put_in(dd, "k", Word("hi", 12));
+    let g: Word@r = get(dd, "k", Word("", 0));
+    print_int(g.n); print(" "); print(g.text); print(" "); print_int(get(dd, "q", Word("", 30)).n); nl();
+    let c: list [i64]@r = new(r, list [i64]);
+    count(c, 3); print_int(c[0]); print(" "); print_int(c[2]); nl();
+    let parts: list [[u8]@r]@r = new(r, list [[u8]@r]);
+    push(parts, "one"); push(parts, "two"); push(parts, "three");
+    for i in 0..len(parts) { if i > 0 { print(","); } print(parts[i]); } nl();
+    // assignment through a list that grows while the value is worked out
+    let gr: list [i64]@r = new(r, list [i64]);
+    push(gr, 0);
+    gr[0] = grow(gr);
+    print_int(gr[0]); nl();
+  }
+  return 0;
+}
+fn grow[r](l: list [i64]@r) -> i64 { for i in 0..5 { push(l, i); } return len(l); }

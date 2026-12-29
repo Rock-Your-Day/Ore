@@ -10,13 +10,12 @@
 global CPB: [i64: 4096];     // per body: first captured name, number of them
 global CPC: [i64: 4096];
 global CPN: [i64: 32768];    // name
-global CPK: [i64: 32768];    // 0 value, 1 region name only, 2 piece of a split view
+global CPK: [i64: 32768];    // 0 value, followed by an entry of kind 4 for each part; 1 region name only;
+                             // 2 piece of a split view; 3 the item number; 5 function
 global CPT: [i64: 32768];    // type
 global CPO: [i64: 32768];    // offset in the context block, or -1 for a constant
 global CPV: [i64: 32768];    // constant value; region id
 global CPR: [i64: 32768];    // piece: region name
-global CPS: [i64: 32768];    // second part: constant length and whether it is one
-global CPX: [i64: 32768];
 global CPL: [i64: 32768];    // known range of an integer
 global CPH: [i64: 32768];
 global NCP: i64;
@@ -24,19 +23,22 @@ global LITN: i64;            // end of the text literals, which come first in th
 global PSP: [i64: 16];       // split views being parsed: address, bytes, source name
 global PSQ: [i64: 16];
 global PSN: [i64: 16];
+global PSR: [i64: 16];       // its region and element type; 1 if it must not be static memory
+global PSE: [i64: 16];
+global PSS: [i64: 16];
 
 fn bodyfn(at: i64) -> i64 {
-  // the function made from the block whose '{' is token 'at'
+  // the function made from the block whose '{' is token 'at' in the function being compiled
   var i: i64 = 0;
-  while i < NF { if (FPAR[i] > 0) && (FTK[i] == at) { return i; } i = i + 1; }
-  if NF > 4090 { fail(22); }
+  while i < NF { if (FPAR[i] == (CF + 1)) && (FTK[i] == at) { return i; } i = i + 1; }
+  if NF > 4080 { fail(22); }
   NF = NF + 1;
   return i;
 }
 fn capture(n: i64, k: i64, t: i64) -> i64 {
   if NCP > 32700 { fail(22); }
   CPN[NCP] = n; CPK[NCP] = k; CPT[NCP] = t;
-  CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0; CPS[NCP] = 0; CPX[NCP] = 0;
+  CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0;
   CPL[NCP] = 0 - INF; CPH[NCP] = INF;
   NCP = NCP + 1;
   return NCP - 1;
@@ -60,6 +62,40 @@ fn apart(p: i64, n: i64, q: i64, m: i64) {
   rtarg(0, p); rtarg(1, n); rtarg(2, q); rtarg(3, m);
   rtcall(K_RT_APART);
   emit(O_TRC, Y_I64, C_EQ, getr(Y_I64, 0), kc(0), 0 - 1, R_SHARED);
+}
+fn apartall(t: i64, r: i64, s: i64, ns: i64) {
+  // every view that is part of this value must be apart from the split views
+  if isst(t) {
+    if isenum(t) { return; }          // looked at as if it were in memory
+    var i: i64 = SFB[YE[t]];
+    while i < (SFB[YE[t]] + SFN[YE[t]]) {
+      let y: i64 = FDT[i];
+      let at: i64 = r + FDL[i];
+      if isst(y) { apartall(y, at, 0 - 1, ns); } else if ismem(y) { apartall(y, AG[at], AG[at + 1], ns); }
+      i = i + 1;
+    }
+    return;
+  }
+  if no(ismem(t)) { return; }
+  var m: i64 = 0;
+  if YK[t] == Y_TENSOR { m = kc(count(t) * esize(YE[t])); } else { m = ibin(O_MUL, s, kc(esize(YE[t]))); }
+  var i: i64 = 0;
+  while i < ns { apart(PSP[i], PSQ[i], r, m); i = i + 1; }
+}
+fn unreached(t: i64, depth: i64, ns: i64) {
+  // no split view may be reachable through references in memory, starting at a value of type t
+  var i: i64 = 0;
+  while i < ns {
+    YVN = YVN + 1;
+    CLST = 0;
+    if clash(t, PSR[i], PSE[i], depth) { fail(34); }
+    if (CLST == 1) && (PSS[i] == 0) {
+      // only references to static memory are left, and those cannot be told apart by their type
+      PSS[i] = 1;
+      apart(PSP[i], PSQ[i], kc(DBASE), kc(staticlen()));
+    }
+    i = i + 1;
+  }
 }
 fn s_parallel() {
   let line: i64 = P;
@@ -104,6 +140,9 @@ fn s_parallel() {
     if YK[ET] != Y_SLICE { P = P - 1; fail(4); }
     if YE[ET] != e { P = P - 1; fail(4); }
     wrote(YR[ET]);
+    PSR[ns] = YR[ET];
+    PSE[ns] = e;
+    PSS[ns] = 0;
     let p: i64 = nv(0);
     mov(p, ER, Y_I64);
     VPIN[p] = 1;
@@ -137,6 +176,9 @@ fn s_parallel() {
   let body: i64 = P;
   skip('{', '}');
   let end: i64 = P;
+  P = body;
+  var pc: i64 = 0;
+  while pc < ns { unreached(PSE[pc], 1, ns); pc = pc + 1; }
 
   // everything visible that the body names
   var l: i64 = 0;
@@ -160,27 +202,29 @@ fn s_parallel() {
         if isown(t) { fail(34); }
         var i: i64 = 0;
         while i < ns { if PSN[i] == n { fail(34); } i = i + 1; }
-        P = end;
-        let c: i64 = capture(n, 0, t);
-        let r: i64 = LR[l];
-        if VK[r] == 1 { CPV[c] = VLO[r]; }
+        if t == Y_FNREF { let c: i64 = capture(n, 5, t); CPV[c] = LR[l]; }
         else {
-          if t == Y_VF { off = (off + 63) & (0 - 64); }
-          CPO[c] = off;
-          ctxst(ctx, off, t, r);
-          off = off + max8(esizev(t));
-          if (VC[r] == 0) && (VM[r] != 1) { CPL[c] = VLO[r]; CPH[c] = VHI[r]; }
-        }
-        if ismem(t) {
-          var m: i64 = 0;
-          if YK[t] == Y_TENSOR { m = kc(count(t) * esize(YE[t])); }
-          else {
-            let s: i64 = LS[l];
-            if VK[s] == 1 { CPX[c] = 1; CPS[c] = VLO[s]; } else { CPS[c] = off; ctxst(ctx, off, Y_I64, s); off = off + 8; }
-            m = ibin(O_MUL, s, kc(esize(YE[t])));
+          unreached(t, 0, ns);
+          P = end;
+          let c: i64 = capture(n, 0, t);
+          var j: i64 = 0;
+          while j < leaves(t) {
+            let y: i64 = valty(leafty(t, j));
+            let r: i64 = part(t, LR[l], LS[l], j);
+            let q: i64 = capture(n, 4, y);
+            if VK[r] == 1 { CPV[q] = VLO[r]; }
+            else {
+              if y == Y_VF { off = (off + 63) & (0 - 64); }
+              CPO[q] = off;
+              ctxst(ctx, off, y, r);
+              off = off + max8(esize(y));
+              if (VC[r] == 0) && (VM[r] != 1) { CPL[q] = VLO[r]; CPH[q] = VHI[r]; }
+              if leafty(t, j) == Y_LEN { CPL[q] = 0; if CPH[q] > MAXLEN { CPH[q] = MAXLEN; } }
+            }
+            if off > 3900 { P = line; fail(22); }
+            j = j + 1;
           }
-          i = 0;
-          while i < ns { apart(PSP[i], PSQ[i], r, m); i = i + 1; }
+          apartall(t, LR[l], LS[l], ns);
         }
       }
     }
@@ -193,6 +237,9 @@ fn s_parallel() {
   FPAR[f] = CF + 1;
   FPV[f] = priv;
   FTK[f] = body;
+  FTB[f] = FTB[CF];
+  FTC[f] = FTC[CF];
+  FAT[f] = FAT[CF];
   FNM[f] = FNM[CF];
   FNS[f] = FNS[CF];
   FRQ[f] = 0;
@@ -219,8 +266,10 @@ fn s_parallel() {
     var g: i64 = 0;
     while g < NV {
       if ((FGL[(f * 64) + (g >> 6)] >> (g & 63)) & 1) == 1 {
-        var m: i64 = 8;
-        if YK[VT[g]] == Y_TENSOR { m = count(VT[g]) * esize(YE[VT[g]]); }
+        var m: i64 = esize(VT[g]);
+        var d: i64 = 1;
+        if YK[VT[g]] == Y_TENSOR { m = count(VT[g]) * esize(YE[VT[g]]); d = 0; }
+        unreached(VT[g], d, ns);
         i = 0;
         while i < ns { apart(PSP[i], PSQ[i], kc(VA[g]), kc(m)); i = i + 1; }
       }
@@ -236,7 +285,6 @@ fn s_parallel() {
   P = end;
 }
 fn max8(v: i64) -> i64 { if v < 8 { return 8; } return v; }
-fn esizev(t: i64) -> i64 { if t == Y_VF { return VLV * 4; } return 8; }
 
 // Start of a body function: slot 0 is the context block, slot 1 the item.
 fn enterbody(f: i64) {
@@ -255,19 +303,24 @@ fn enterbody(f: i64) {
     let k: i64 = CPK[i];
     if k == 1 { bind(CPN[i], t, 0 - 1, CPV[i], 0); }
     if k == 3 { if CPH[i] < (INF - 1) { VHI[it] = CPH[i]; } bind(CPN[i], t, it, 0 - 1, 0); }
+    if k == 5 { bind(CPN[i], t, CPV[i], 0 - 1, 0); }
     if k == 0 {
-      var r: i64 = 0;
-      if CPO[i] < 0 { r = kc(CPV[i]); VC[r] = cls(t); }
-      else {
-        r = ctxld(ctx, CPO[i], t);
-        if VC[r] == 0 { VLO[r] = CPL[i]; VHI[r] = CPH[i]; }
+      let n: i64 = leaves(t);
+      let b: i64 = agnew(n + 1);
+      var j: i64 = 0;
+      while j < n {
+        i = i + 1;
+        var r: i64 = 0;
+        if CPO[i] < 0 { r = kc(CPV[i]); VC[r] = cls(CPT[i]); }
+        else {
+          r = ctxld(ctx, CPO[i], CPT[i]);
+          if VC[r] == 0 { VLO[r] = CPL[i]; VHI[r] = CPH[i]; }
+        }
+        AG[b + j] = r;
+        j = j + 1;
       }
-      var s: i64 = 0 - 1;
-      if YK[t] == Y_SLICE {
-        if CPX[i] == 1 { s = kc(CPS[i]); }
-        else { s = ctxld(ctx, CPS[i], Y_I64); VLO[s] = 0; VHI[s] = MAXLEN; }
-      }
-      bind(CPN[i], t, r, s, 0);
+      take(t, b);
+      bind(CPN[i], t, ER, ES, 0);
     }
     if k == 2 {
       // piece: address base + item * step, length min(step, total - item * step)

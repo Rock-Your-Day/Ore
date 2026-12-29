@@ -9,6 +9,9 @@ global AS: i64;
 global AD: i64;
 global AT: i64;            // element type stored there
 global AR: i64;            // its region, or -1 for a raw address
+global ALI: i64;           // place in a list: the list, until 'resolve' reads where its data is now
+global AL: i64;            // place in a struct variable: the local and the first leaf
+global AJ: i64;
 global RAWD: i64;          // depth of enclosing raw blocks
 global CK: i64;            // last condition: 0/1 when known at compile time, else -1
 global CST: [i64: 4096];   // argument stack: type, operand, second operand
@@ -20,9 +23,24 @@ global RESR: i64;          // vregs of 'result' inside ensures, or -1
 global RESS: i64;
 
 fn setv(t: i64, r: i64) { ET = t; ER = r; ES = 0 - 1; }
-fn need(t: i64) {
-  if (t == Y_F64) && (ET == Y_F32) { if VLT[ER] != 0 { ER = lit64(ER); ET = Y_F64; } }
-  if ET != t { P = P - 1; fail(4); }
+fn need(t: i64) { if no(fits(t)) { P = P - 1; fail(4); } }
+fn fits(t: i64) -> bool {
+  // may the last value be used as a t? Changes it where that takes no work.
+  if ET == t { return 1 == 1; }
+  if (t == Y_F64) && (ET == Y_F32) {
+    if VLT[ER] == 0 { return 1 == 0; }
+    ER = lit64(ER);
+    ET = t;
+    return 1 == 1;
+  }
+  if (t < Y_FIXED) || (YK[t] != YK[ET]) { return 1 == 0; }
+  // text literals and static memory outlive every region
+  let r: i64 = YR[ET];
+  if (r != RANY) && ((r != 0) || nested(ET)) { return 1 == 0; }
+  if (YK[t] == Y_LIST) || (resub(ET, r, YR[t]) != t) { return 1 == 0; }
+  if r == 0 { wrote(0); }          // static memory under another name: refused where it matters
+  ET = t;
+  return 1 == 1;
 }
 fn setlit(neg: bool) {
   // a number with a point: f32, or f64 where one is needed or f32 cannot hold it
@@ -61,9 +79,138 @@ fn getr(t: i64, k: i64) -> i64 {
   return r;
 }
 
+// ---- values ----
+fn leafreg(y: i64) -> i64 {
+  // a vreg for one leaf, with what its type says about it
+  let r: i64 = nv(cls(y));
+  if y == Y_U8 { VLO[r] = 0; VHI[r] = 255; }
+  if y == Y_BOOL { VLO[r] = 0; VHI[r] = 1; }
+  if y == Y_I8 { VLO[r] = 0 - 128; VHI[r] = 127; }
+  if y == Y_I32 { VLO[r] = 0 - 2147483647; VHI[r] = 2147483647; VLO[r] = VLO[r] - 1; }
+  if y == Y_LEN { VLO[r] = 0; VHI[r] = MAXLEN; }
+  return r;
+}
+fn blank(t: i64, m: i64) {
+  // new vregs for a value of type t; m = 1 for a variable
+  setv(t, 0 - 1);
+  if t == Y_VOID { return; }
+  if isst(t) {
+    let n: i64 = leaves(t);
+    ER = agnew(n);
+    var j: i64 = 0;
+    while j < n { AG[ER + j] = leafreg(leafty(t, j)); VM[AG[ER + j]] = m; j = j + 1; }
+    return;
+  }
+  ER = leafreg(leafty(t, 0));
+  VM[ER] = m;
+  if two(t) { ES = lenreg(); VM[ES] = m; }
+}
+fn narrow(y: i64, v: i64) -> i64 {
+  // what v becomes in a field of type y
+  if y == Y_U8 { if (VLO[v] >= 0) && (VHI[v] <= 255) { return v; } return ibin(O_AND, v, kc(255)); }
+  var s: i64 = 0;
+  if y == Y_I8 { if (VLO[v] < (0 - 128)) || (VHI[v] > 127) { s = 56; } }
+  if y == Y_I32 { if (VLO[v] < (0 - 2147483648)) || (VHI[v] > 2147483647) { s = 32; } }
+  if s == 0 { return v; }
+  let r: i64 = ibin(O_SHR, ibin(O_SHL, v, kc(s)), kc(s));
+  if VK[r] == 0 { VHI[r] = (1 << (63 - s)) - 1; VLO[r] = 0 - (1 << (63 - s)); }
+  return r;
+}
+fn stable(v: i64, y: i64) -> i64 {
+  // a vreg that keeps the present value of v and stays in place
+  var r: i64 = v;
+  if (VM[v] == 1) || ((VK[v] == 1) && (cls(y) > 0)) { r = nv(cls(y)); mov(r, v, y); VLO[r] = VLO[v]; VHI[r] = VHI[v]; }
+  VPIN[r] = 1;
+  return r;
+}
+fn keep() {
+  // the last value, unaffected by later assignments
+  let t: i64 = ET;
+  if isst(t) {
+    let n: i64 = leaves(t);
+    let b: i64 = agnew(n);
+    var j: i64 = 0;
+    while j < n { AG[b + j] = stable(AG[ER + j], valty(leafty(t, j))); j = j + 1; }
+    ER = b;
+    return;
+  }
+  if leaves(t) > 0 { ER = stable(ER, t); }
+  if two(t) { ES = stable(ES, Y_I64); }
+}
+fn setvar(t: i64, d: i64, e: i64) {
+  // variable (d, e) of type t = the last value
+  if isst(t) {
+    let n: i64 = leaves(t);
+    let b: i64 = agnew(n);
+    var j: i64 = 0;
+    // read every part that may change before writing any
+    while j < n {
+      var v: i64 = AG[ER + j];
+      if (VM[v] == 1) && (v != AG[d + j]) { v = nv(VC[v]); mov(v, AG[ER + j], valty(leafty(t, j))); }
+      AG[b + j] = v;
+      j = j + 1;
+    }
+    j = 0;
+    while j < n { if AG[b + j] != AG[d + j] { mov(AG[d + j], AG[b + j], valty(leafty(t, j))); } j = j + 1; }
+    return;
+  }
+  if two(t) {
+    let a: i64 = nv(0);
+    mov(a, ER, Y_I64);
+    mov(e, ES, Y_I64);
+    mov(d, a, Y_I64);
+    return;
+  }
+  assign(d, ER, t);
+}
+fn valty(t: i64) -> i64 {
+  if (((t == Y_U8) || (t == Y_I8)) || (t == Y_I32)) || ((t == Y_PTR) || (t == Y_LEN)) { return Y_I64; }
+  return t;
+}
+
 // ---- memory places ----
-// Parses "i, j, ... <close>" after a slice or tensor; vn = elements touched in the last dimension.
+fn hdr(l: i64, off: i64, y: i64) -> i64 {
+  // field of the header of a list
+  let r: i64 = leafreg(y);
+  emit(O_LD, y, r, l, 0 - 1, 0 - 1, (off * 16) + 1);
+  return r;
+}
+fn scale(ev: i64, sz: i64) {
+  // the place is element ev of the memory at AB
+  peel(ev);
+  AX = PV;
+  AD = AD + (PK * sz);
+  AS = sz;
+  if no((sz == 1) || ((sz == 4) || (sz == 8))) {
+    if AX >= 0 { AX = ibin(O_MUL, AX, kc(sz)); }
+    AS = 1;
+  }
+}
+fn resolve() {
+  if ALI < 0 { return; }
+  let l: i64 = ALI;
+  let ev: i64 = AX;
+  ALI = 0 - 1;
+  chk(ev, hdr(l, 8, Y_LEN), 1);
+  AB = hdr(l, 0, Y_PTR);
+  scale(ev, AS);
+}
+// Parses "i, j, ... <close>" after a slice, tensor or list; vn = elements touched in the last dimension.
 fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
+  let et: i64 = YE[t];
+  let sz: i64 = esize(et);
+  ALI = 0 - 1;
+  AR = YR[t];
+  if YK[t] == Y_LIST {
+    let ev: i64 = iexpr();
+    eat(close);
+    ALI = r;
+    AX = ev;
+    AS = sz;
+    AD = 0;
+    AT = et;
+    return;
+  }
   var n: i64 = YN[t];
   if n == 0 { n = 1; }
   var xv: i64 = 0 - 1;
@@ -87,43 +234,103 @@ fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
     i = i + 1;
   }
   eat(close);
-  var et: i64 = YE[t];
-  let sz: i64 = esize(et);
+  ALI = 0 - 1;
   AS = sz;
-  AD = xk * sz;
-  if YK[et] == Y_STRUCT {
-    if xv >= 0 { xv = ibin(O_MUL, xv, kc(sz)); }
+  if no((sz == 1) || ((sz == 4) || (sz == 8))) {
+    if (xv >= 0) && (et != Y_VF) { xv = ibin(O_MUL, xv, kc(sz)); }
     AS = 1;
-    eat('.');
-    let f: i64 = name();
-    let s: i64 = YE[et];
-    i = SFB[s];
-    while (i < (SFB[s] + SFN[s])) && (FDN[i] != f) { i = i + 1; }
-    if i == (SFB[s] + SFN[s]) { P = P - 1; fail(15); }
-    AD = AD + FDO[i];
-    et = FDT[i];
   }
+  AD = xk * sz;
   AT = et;
   AR = YR[t];
   AB = r;
   AX = xv;
 }
-fn valty(t: i64) -> i64 {
-  if (isflt(t) || (t == Y_VF)) || (t == Y_BOOL) { return t; }
-  return Y_I64;
+fn fieldof(t: i64) -> i64 {
+  // the field of struct type t named by the next word
+  if no(isst(t)) || isenum(t) { P = P - 1; fail(15); }
+  let f: i64 = anyname();
+  let s: i64 = YE[t];
+  var i: i64 = SFB[s];
+  while (i < (SFB[s] + SFN[s])) && (FDN[i] != f) { i = i + 1; }
+  if i == (SFB[s] + SFN[s]) { P = P - 1; fail(15); }
+  return i;
+}
+fn take(t: i64, r: i64) {
+  // the value of type t whose leaves start at r in AG
+  setv(valty(t), r);
+  if isst(t) { return; }
+  ER = AG[r];
+  if two(t) { ES = AG[r + 1]; }
+}
+// Follows '[...]' and '.name' after a value. A place that ends in a variable or in memory is not
+// read, so that it can also be assigned to. m: 0 value in ET, ER, ES; 1 memory at AB..AT; 2 part
+// of variable AL from leaf AJ, of type AT.
+fn postfix(m0: i64) -> i64 {
+  var m: i64 = m0;
+  while is('[') || is('.') {
+    P = P + 1;
+    if TK[P - 1] == '[' {
+      readplace(m);
+      if no(ismem(ET) || (YK[ET] == Y_LIST)) { P = P - 1; fail(14); }
+      index(ET, ER, ES, ']', 1);
+      m = 1;
+    }
+    else if m == 0 {
+      let t: i64 = ET;
+      let r: i64 = ER;
+      let i: i64 = fieldof(t);
+      take(fieldty(t, i), r + FDL[i]);
+    }
+    else {
+      let i: i64 = fieldof(AT);
+      if m == 1 { AD = AD + FDO[i]; } else { AJ = AJ + FDL[i]; }
+      AT = fieldty(AT, i);
+    }
+  }
+  return m;
+}
+fn readplace(m: i64) {
+  if m == 1 { load(); }
+  if m == 2 { take(AT, LR[AL] + AJ); }
 }
 fn load() {
-  let r: i64 = nv(cls(AT));
-  emit(O_LD, AT, r, AB, AX, 0 - 1, (AD * 16) + AS);
-  if AT == Y_U8 { VLO[r] = 0; VHI[r] = 255; }
-  if AT == Y_I8 { VLO[r] = 0 - 128; VHI[r] = 127; }
-  if AT == Y_I32 { VLO[r] = 0 - 2147483647; VHI[r] = 2147483647; VLO[r] = VLO[r] - 1; }
-  setv(valty(AT), r);
+  resolve();
+  let t: i64 = AT;
+  let n: i64 = leaves(t);
+  let b: i64 = agnew(n + 1);
+  var j: i64 = 0;
+  while j < n {
+    let y: i64 = leafty(t, j);
+    AG[b + j] = leafreg(y);
+    emit(O_LD, y, AG[b + j], AB, AX, 0 - 1, ((AD + leafat(t, j)) * 16) + AS);
+    j = j + 1;
+  }
+  take(t, b);
 }
-fn store(v: i64) { wrote(AR); emit(O_ST, AT, 0 - 1, AB, AX, v, (AD * 16) + AS); }
+fn store() {
+  // the place = the last value
+  resolve();
+  wrote(AR);
+  var j: i64 = 0;
+  while j < leaves(AT) {
+    emit(O_ST, leafty(AT, j), 0 - 1, AB, AX, part(ET, ER, ES, j), ((AD + leafat(AT, j)) * 16) + AS);
+    j = j + 1;
+  }
+}
 
+fn unlist() {
+  // a list becomes a view of what it holds now
+  if YK[ET] == Y_LIST {
+    let l: i64 = ER;
+    let t: i64 = ET;
+    setv(mkty(Y_SLICE, YE[t], YR[t], 0), hdr(l, 0, Y_PTR));
+    ES = hdr(l, 8, Y_LEN);
+  }
+}
 fn toslice() {
   // any memory view -> element type in ET's YE, pointer ER, length ES
+  unlist();
   if no(ismem(ET)) { P = P - 1; fail(14); }
   if YK[ET] == Y_TENSOR {
     ES = kc(count(ET));
@@ -199,6 +406,15 @@ fn b_new() {
   }
   eat(',');
   let s: i64 = ptype(1);
+  if YK[s] == Y_LIST {
+    if w > 0 { P = P - 1; fail(4); }
+    eat(')');
+    nogpu();
+    rtarg(0, h);
+    rtcall(K_RT_LIST);
+    setv(mkty(Y_LIST, YE[s], rid, 0), getr(Y_I64, 0));
+    return;
+  }
   if no(ismem(s)) { P = P - 1; fail(4); }
   let sz: i64 = esize(YE[s]);
   var n: i64 = 0;
@@ -227,6 +443,70 @@ fn b_new() {
   let p: i64 = getr(Y_I64, 0);
   if w == 1 { setv(mkty(Y_OWN, YE[s], 0, 0), p); } else { setv(mkty(Y_RC, YE[s], 0, 0), p); }
   ES = n;
+}
+fn nogpu() { if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P]; } }
+fn b_list(k: i64) {
+  // push(l, v)  pop(l)  append(l, slice)  resize(l, n): a list is an address, so its owner sees the change
+  expr();
+  if YK[ET] != Y_LIST { need(0 - 1); }
+  let l: i64 = ER;
+  let t: i64 = ET;
+  let e: i64 = YE[t];
+  let sz: i64 = esize(e);
+  nogpu();
+  if k == K_POP {
+    eat(')');
+    wrote(YR[t]);
+    let n: i64 = hdr(l, 8, Y_LEN);
+    emit(O_TRC, Y_I64, C_EQ, n, kc(0), 0 - 1, R_BOUNDS);
+    let m: i64 = ibin(O_SUB, n, kc(1));
+    VPIN[m] = 1;
+    emit(O_ST, Y_LEN, 0 - 1, l, 0 - 1, m, (8 * 16) + 1);
+    ALI = 0 - 1; AB = hdr(l, 0, Y_PTR); AD = 0; AT = e;
+    scale(m, sz);
+    load();
+    return;
+  }
+  eat(',');
+  if k == K_PUSH {
+    expr();
+    need(valty(e));
+    eat(')');
+    keep();
+    wrote(YR[t]);
+    let n: i64 = hdr(l, 8, Y_LEN);
+    VPIN[n] = 1;
+    let ok: i64 = label();
+    emit(O_BRC, Y_I64, C_LT, n, hdr(l, 16, Y_LEN), 0 - 1, ok);
+    rtarg(0, l);
+    rtarg(1, kc(sz));
+    rtcall(K_RT_GROW);
+    setlab(ok);
+    ALI = 0 - 1; AB = hdr(l, 0, Y_PTR); AD = 0; AT = e; AR = YR[t];
+    scale(n, sz);
+    store();
+    emit(O_ST, Y_LEN, 0 - 1, l, 0 - 1, ibin(O_ADD, n, kc(1)), (8 * 16) + 1);
+  }
+  else {
+    var n: i64 = 0;
+    var from: i64 = 0;
+    if k == K_APPEND {
+      expr();
+      toslice();
+      if no(like(YE[ET], e)) { need(0 - 1); }
+      if YE[ET] != e { need(mkty(Y_SLICE, e, YR[ET], 0)); }
+      from = ER;
+      n = ES;
+    }
+    else { n = iexpr(); }
+    eat(')');
+    wrote(YR[t]);
+    rtarg(0, l);
+    rtarg(1, n);
+    rtarg(2, kc(sz));
+    if k == K_APPEND { rtarg(3, from); rtcall(K_RT_APPEND); } else { rtcall(K_RT_RESIZE); }
+  }
+  setv(Y_VOID, 0 - 1);
 }
 // Names an owned local without consuming it; -1 if the next token is something else.
 fn ownedname() -> i64 {
@@ -411,7 +691,7 @@ fn b_raw(k: i64) {
     eat(',');
     AB = iexpr();
     eat(')');
-    AT = t; AX = 0 - 1; AS = 1; AD = 0;
+    AT = t; AX = 0 - 1; AS = 1; AD = 0; ALI = 0 - 1;
     load();
     return;
   }
@@ -423,8 +703,8 @@ fn b_raw(k: i64) {
     expr();
     need(valty(t));
     eat(')');
-    AT = t; AB = a; AX = 0 - 1; AS = 1; AD = 0; AR = 0 - 1;
-    store(ER);
+    AT = t; AB = a; AX = 0 - 1; AS = 1; AD = 0; AR = 0 - 1; ALI = 0 - 1;
+    store();
     setv(Y_VOID, 0 - 1);
     return;
   }
@@ -541,9 +821,10 @@ fn builtin(k: i64) {
     setv(retype(s, Y_TENSOR, YR[t]), p);
     return;
   }
-  if k == K_FLAT { expr(); if YK[ET] != Y_TENSOR { need(0 - 1); } toslice(); eat(')'); return; }
+  if k == K_FLAT { expr(); if (YK[ET] != Y_TENSOR) && (YK[ET] != Y_LIST) { need(0 - 1); } toslice(); eat(')'); return; }
   if k == K_BYTES {
     expr(); toslice(); eat(')');
+    if no(plain(YE[ET])) { P = P - 1; fail(40); }
     let n: i64 = ibin(O_MUL, ES, kc(esize(YE[ET])));
     ET = mkty(Y_SLICE, Y_U8, YR[ET], 0);
     ES = n;
@@ -570,6 +851,7 @@ fn builtin(k: i64) {
     return;
   }
   if k == K_NEW { b_new(); return; }
+  if (k >= K_PUSH) && (k <= K_RESIZE) { b_list(k); return; }
   if k == K_DROP {
     expr(); eat(')');
     if no(isown(ET)) { need(0 - 1); }
@@ -623,6 +905,7 @@ fn builtin(k: i64) {
   if k == K_I64 {
     expr(); eat(')');
     if ET == Y_BOOL { ET = Y_I64; return; }
+    if isenum(ET) { if leaves(ET) == 1 { setv(Y_I64, AG[ER]); return; } }
     if ET != Y_F64 { need(Y_F32); }
     setv(Y_I64, pure(O_F2I, ET, 0, ER, 0 - 1, 0 - 1, 0));
     return;
@@ -676,7 +959,8 @@ fn builtin(k: i64) {
     let v: i64 = ER;
     eat(',');
     b_vload();
-    store(v);
+    setv(Y_VF, v);
+    store();
     setv(Y_VOID, 0 - 1);
     return;
   }
@@ -697,87 +981,465 @@ fn builtin(k: i64) {
 }
 
 // ---- calls ----
-fn matchreg(f: i64, want: i64, got: i64) {
+global RSX: [i64: 64];     // 1 if the region was found inside memory, where it must be exactly this one
+const FCON: i64 = 4094;    // stands for the constructor of a struct, whose one region parameter is its region
+
+fn matchreg(f: i64, want: i64, got: i64, exact: bool) {
   // region 'want' in the signature of f must agree with region 'got' at the call
   let i: i64 = want - FRB[f];
-  if (i < 0) || (i >= FRN[f]) { if want != got { P = P - 1; fail(4); } return; }
-  if RSUB[i] < 0 { RSUB[i] = got; }
-  if RSUB[i] != got { P = P - 1; fail(7); }
+  if (i < 0) || (i >= FRN[f]) {
+    if (want != got) && (got != RANY) { P = P - 1; fail(7); }
+    return;
+  }
+  var x: i64 = 0;
+  if exact { x = 1; }
+  let h: i64 = RSUB[i];
+  if (h < 0) || ((h == RANY) && (RSX[i] == 0)) { RSUB[i] = got; RSX[i] = x; return; }
+  if h == got { RSX[i] = RSX[i] | x; return; }
+  if got == RANY { return; }
+  // static memory outlives every region
+  if (got == 0) && (x == 0) { wrote(0); return; }
+  if (h == 0) && (RSX[i] == 0) { wrote(0); RSUB[i] = got; RSX[i] = x; return; }
+  P = P - 1;
+  fail(7);
 }
-fn substreg(f: i64, r: i64) -> i64 {
+fn unify(f: i64, w: i64, g: i64, exact: bool) -> bool {
+  // does type g fit parameter type w of f? Finds out what the regions of f stand for.
+  if w < Y_FIXED { return w == g; }
+  let k: i64 = YK[w];
+  if (k != YK[g]) || (YN[w] != YN[g]) { return 1 == 0; }
+  var i: i64 = 0;
+  while i < YN[w] { if YD[(w * 4) + i] != YD[(g * 4) + i] { return 1 == 0; } i = i + 1; }
+  if k == Y_STRUCT {
+    if YE[w] != YE[g] { return 1 == 0; }
+    if SRG[YE[w]] >= 0 { matchreg(f, YR[w], YR[g], exact || nested(w)); }
+    return 1 == 1;
+  }
+  if k == Y_STREAM { matchreg(f, YR[w], YR[g], 1 == 1); return 1 == 1; }
+  if no(unify(f, YE[w], YE[g], 1 == 1)) { return 1 == 0; }
+  if (k != Y_OWN) && (k != Y_RC) { matchreg(f, YR[w], YR[g], exact || (k == Y_LIST)); }
+  return 1 == 1;
+}
+fn substall(f: i64, t: i64) -> i64 {
+  // type t in the signature of f, as the caller sees it
+  let k: i64 = YK[t];
+  if t < Y_FIXED { return t; }
+  if k == Y_STRUCT { if SRG[YE[t]] < 0 { return t; } }
+  var r: i64 = YR[t];
   let i: i64 = r - FRB[f];
-  if (i < 0) || (i >= FRN[f]) { return r; }
-  if RSUB[i] < 0 { P = P - 1; fail(7); }
-  return RSUB[i];
+  if (i >= 0) && (i < FRN[f]) { r = RSUB[i]; if r < 0 { P = P - 1; fail(7); } }
+  var e: i64 = YE[t];
+  if (k != Y_STRUCT) && (k != Y_STREAM) { e = substall(f, e); }
+  var j: i64 = 0;
+  while j < YN[t] { CN[j] = YD[(t * 4) + j]; j = j + 1; }
+  return mkty(k, e, r, YN[t]);
 }
-fn call(f: i64) {
-  let base: i64 = CSP;
+fn pusharg() {
+  if CSP > 4000 { fail(22); }
+  CST[CSP] = ET;
+  CSR[CSP] = ER;
+  CSS[CSP] = ES;
+  CSP = CSP + 1;
+}
+fn passarg(f: i64, want: i64, k: i64) {
+  // argument k on the stack goes to a parameter of type want
+  if (YK[want] == Y_SLICE) && (YK[CST[k]] == Y_LIST) {
+    setv(CST[k], CSR[k]);
+    unlist();
+    CST[k] = ET; CSR[k] = ER; CSS[k] = ES;
+  }
+  if (want == Y_F64) && (CST[k] == Y_F32) { if VLT[CSR[k]] != 0 { CSR[k] = lit64(CSR[k]); CST[k] = want; } }
+  if no(unify(f, want, CST[k], 1 == 0)) { P = P - 1; fail(4); }
+}
+fn noregions(f: i64) {
+  var i: i64 = 0;
+  while i < FRN[f] { RSUB[i] = 0 - 1; RSX[i] = 0; i = i + 1; }
+}
+fn call(f0: i64) {
+  var f: i64 = f0;
+  let at: i64 = P - 1;
+  let first: i64 = CSP;
   let n: i64 = FPN[f];
+  if (FGC[f] == 1) && is('[') {
+    // types given by hand: they go on the stack before the arguments
+    P = P + 1;
+    while no(is(']')) { setv(elemty(), 0); pusharg(); comma(']'); }
+    P = P + 1;
+    if (CSP - first) != FTC[f] { P = P - 1; fail(16); }
+  }
+  let base: i64 = CSP;
   eat('(');
   var i: i64 = 0;
   while i < n {
     if i > 0 { if is(')') { fail(16); } eat(','); }
     else if is(')') { fail(16); }
-    expr();
-    CST[base + i] = ET;
-    CSR[base + i] = ER;
-    CSS[base + i] = ES;
+    if FPT[(f * MAXP) + i] == Y_FNREF { fnarg(); } else { expr(); }
+    pusharg();
     i = i + 1;
-    CSP = base + i;
-    if CSP > 4000 { fail(22); }
   }
   if is(',') { fail(16); }
   if n == 0 { if no(is(')')) { fail(16); } }
   eat(')');
+  if FGC[f] == 1 { f = instantiate(f, first, base, at); }
   needeff(FEF[f]);
-  i = 0;
-  while i < FRN[f] { RSUB[i] = 0 - 1; i = i + 1; }
+  noregions(f);
   // region handles first, so later parameters can refer to them
   i = 0;
   while i < n {
     if FPT[(f * MAXP) + i] == Y_REGION {
       if CST[base + i] != Y_REGION { P = P - 1; fail(4); }
       if CSR[base + i] < 0 { P = P - 1; fail(7); }
-      matchreg(f, FPR[(f * MAXP) + i], CSS[base + i]);
+      matchreg(f, FPR[(f * MAXP) + i], CSS[base + i], 1 == 1);
     }
     i = i + 1;
   }
+  i = 0;
+  while i < n { passarg(f, FPT[(f * MAXP) + i], base + i); i = i + 1; }
+  CSP = first;
+  if PASS > 0 { fxcall(f); }
+  let t: i64 = substall(f, FRT[f]);
+  if inlinable(f) { inlined(f, base); ET = t; return; }
   i = 0;
   var slot: i64 = 0;
   while i < n {
     let want: i64 = FPT[(f * MAXP) + i];
-    var got: i64 = CST[base + i];
-    if (want == Y_F64) && (got == Y_F32) { if VLT[CSR[base + i]] != 0 { CSR[base + i] = lit64(CSR[base + i]); got = Y_F64; } }
-    if ismem(want) {
-      if (YK[got] != YK[want]) || (YE[got] != YE[want]) { P = P - 1; fail(4); }
-      matchreg(f, YR[want], YR[got]);
-      if retype(want, YK[want], YR[got]) != got { P = P - 1; fail(4); }
+    var j: i64 = 0;
+    while j < leaves(want) {
+      let y: i64 = valty(leafty(want, j));
+      emit(O_ARG, y, 0 - 1, part(want, CSR[base + i], CSS[base + i], j), 0 - 1, 0 - 1, slot);
+      slot = slot + slots(y);
+      j = j + 1;
     }
-    else if YK[want] == Y_STREAM {
-      if YK[got] != Y_STREAM { P = P - 1; fail(4); }
-      matchreg(f, YR[want], YR[got]);
-    }
-    else if want != got { P = P - 1; fail(4); }
-    i = i + 1;
-  }
-  CSP = base;
-  if PASS > 0 { fxcall(f); }
-  var t: i64 = FRT[f];
-  if ismem(t) { t = retype(t, YK[t], substreg(f, YR[t])); }
-  if YK[t] == Y_STREAM { t = mkty(Y_STREAM, 0, substreg(f, YR[t]), 0); }
-  if inlinable(f) { inlined(f, base); ET = t; return; }
-  i = 0;
-  while i < n {
-    let want: i64 = FPT[(f * MAXP) + i];
-    emit(O_ARG, want, 0 - 1, CSR[base + i], 0 - 1, 0 - 1, slot);
-    slot = slot + slots(want);
-    if two(want) { emit(O_ARG, Y_I64, 0 - 1, CSS[base + i], 0 - 1, 0 - 1, slot); slot = slot + 1; }
     i = i + 1;
   }
   emit(O_CALL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, f);
-  if t == Y_VOID { setv(t, 0 - 1); return; }
-  setv(t, getr(t, 0));
-  if two(t) { ES = getr(Y_I64, 1); VLO[ES] = 0; VHI[ES] = MAXLEN; }
+  blank(t, 0);
+  if isst(t) {
+    i = 0;
+    while i < leaves(t) { emit(O_GETR, valty(leafty(t, i)), AG[ER + i], 0 - 1, 0 - 1, 0 - 1, 2 + i); i = i + 1; }
+  }
+  else if t != Y_VOID {
+    emit(O_GETR, t, ER, 0 - 1, 0 - 1, 0 - 1, 0);
+    if two(t) { emit(O_GETR, Y_I64, ES, 0 - 1, 0 - 1, 0 - 1, 1); }
+  }
+}
+fn fnarg() {
+  // the name of a function, or of a function parameter of the function being compiled
+  let n: i64 = name();
+  let l: i64 = local(n);
+  setv(Y_FNREF, 0);
+  if l >= 0 { if LT[l] == Y_FNREF { ER = LR[l]; return; } }
+  if GK[n] != G_FN { P = P - 1; fail(43); }
+  internal(n, 'r', 't');
+  ER = GX[n];
+}
+
+// ---- constructors ----
+fn construct(s0: i64) {
+  // Point(1.0, 2.0)   Pair[i64, bool](1, true)   Shape.Circle(2.0)   Option[i64].None
+  var s: i64 = s0;
+  let first: i64 = CSP;
+  if SGC[s] > 0 {
+    if is('[') {
+      P = P + 1;
+      while no(is(']')) { setv(elemty(), 0); pusharg(); comma(']'); }
+      P = P + 1;
+      if (CSP - first) != SGC[s] { P = P - 1; fail(16); }
+    }
+  }
+  let base: i64 = CSP;
+  var v: i64 = 0 - 1;
+  if SVF[s] >= 0 {
+    eat('.');
+    v = caseof(s);
+  }
+  if (v < 0) || is('(') {
+    eat('(');
+    while no(is(')')) { expr(); pusharg(); comma(')'); }
+    P = P + 1;
+  }
+  let n: i64 = CSP - base;
+  // the region of the value is what its parts agree on
+  FRN[FCON] = 1;
+  RSUB[0] = 0 - 1;
+  RSX[0] = 0;
+  if SGC[s] > 0 {
+    s = coninfer(s, v, first, base);
+    if v >= 0 { v = SVF[s] + (v - SVF[s0]); }
+  }
+  FRB[FCON] = SRG[s];
+  let t: i64 = mkty(Y_STRUCT, s, SRG[s], 0);
+  var want: i64 = SFN[s];
+  if v >= 0 { want = VFN[v]; }
+  if n != want { P = P - 1; fail(16); }
+  let b: i64 = agnew(SLN[s]);
+  var j: i64 = 0;
+  if v >= 0 {
+    // leaves that belong to other cases are zero
+    while j < SLN[s] { AG[b + j] = kc(0); VC[AG[b + j]] = cls(leafty(t, j)); j = j + 1; }
+    AG[b] = kc(v - SVF[s]);
+  }
+  var i: i64 = 0;
+  while i < n {
+    var ft: i64 = 0;
+    if v >= 0 { ft = VPT[VFB[v] + i]; } else { ft = FDT[SFB[s] + i]; }
+    passarg(FCON, valty(ft), base + i);
+    j = 0;
+    while j < leaves(ft) {
+      let x: i64 = narrow(leafty(ft, j), part(ft, CSR[base + i], CSS[base + i], j));
+      if v >= 0 { AG[b + VPX[VPB[VFB[v] + i] + j]] = x; } else { AG[(b + FDL[SFB[s] + i]) + j] = x; }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  CSP = first;
+  var r: i64 = 0;
+  if SRG[s] >= 0 { r = RSUB[0]; if r < 0 { r = RANY; } }
+  setv(mkty(Y_STRUCT, s, r, 0), b);
+}
+fn caseof(s: i64) -> i64 {
+  // the case of enum s named by the next word
+  let c: i64 = anyname();
+  var v: i64 = SVF[s];
+  while (v < (SVF[s] + SVN[s])) && (VNM[v] != c) { v = v + 1; }
+  if v == (SVF[s] + SVN[s]) { P = P - 1; fail(15); }
+  return v;
+}
+
+// ---- finding the types a generic declaration is used with ----
+global IGB: i64;           // the type parameters: first in TGN, count
+global IGC: i64;
+global IRN: [i64: 32];     // region parameters by name, and what they stand for
+global IRG: [i64: 32];
+global IRC: i64;
+fn inferreg(r: i64) {
+  // the region name at P stands for r
+  var i: i64 = 0;
+  while i < IRC { if (IRN[i] == TV[P]) && (IRG[i] < 0) { IRG[i] = r; } i = i + 1; }
+  P = P + 1;
+}
+fn isparam() -> i64 {
+  // the type parameter that is the whole type at P, or -1
+  var i: i64 = IGB;
+  while i < (IGB + IGC) { if isk(TGN[i]) { return i; } i = i + 1; }
+  return 0 - 1;
+}
+fn infer(t: i64) {
+  // the type written at P is used with a value of type t, or -1 if unknown. A mismatch is left for later.
+  let i: i64 = isparam();
+  if i >= 0 {
+    if (t >= 0) && (TGT[i] < 0) { TGT[i] = t; }
+    P = P + 1;
+    return;
+  }
+  var k: i64 = 0 - 1;
+  if t >= 0 { k = YK[t]; }
+  if is('[') {
+    P = P + 1;
+    if ((k == Y_SLICE) || (k == Y_TENSOR)) || (k == Y_LIST) { infer(YE[t]); } else { infer(0 - 1); }
+    var d: i64 = 1;
+    while d > 0 { if is('[') { d = d + 1; } if is(']') { d = d - 1; } if is(T_EOF) { fail(1); } P = P + 1; }
+    if is('@') { P = P + 1; if k > 0 { inferreg(YR[t]); } else { P = P + 1; } }
+    return;
+  }
+  let v: i64 = anyname();
+  if v == K_FN { skip('(', ')'); if is(11582) { P = P + 1; infer(0 - 1); } return; }
+  if ((v == K_LIST) || (v == K_OWN)) || (v == K_RC) {
+    if is('[') { P = P + 1; if (k == Y_LIST) || ((k == Y_OWN) || (k == Y_RC)) { infer(YE[t]); } else { infer(0 - 1); } eat(']'); }
+  }
+  else if is('[') {
+    // a generic struct: its types are those the value was made with
+    P = P + 1;
+    var a: i64 = 0 - 1;
+    var b: i64 = 0 - 1;
+    if k == Y_STRUCT {
+      let s: i64 = YE[t];
+      if SGT[s] > 0 { a = resub(TGT[STB[s]], RSELF, YR[t]); b = resub(TGT[STB[s] + 1], RSELF, YR[t]); }
+    }
+    infer(a);
+    if is(',') { P = P + 1; infer(b); }
+    eat(']');
+  }
+  if is('@') { P = P + 1; if k > 0 { inferreg(YR[t]); } else { P = P + 1; } }
+}
+fn frame(first: i64, base: i64, n: i64) {
+  // the n type parameters, set to the types on the stack if there are any
+  IGB = NTG;
+  IGC = n;
+  NTG = NTG + n;
+  if NTG > 16000 { fail(22); }
+  var i: i64 = 0;
+  while i < n {
+    TGT[IGB + i] = 0 - 1;
+    if base > first { TGT[IGB + i] = CST[first + i]; }
+    i = i + 1;
+  }
+}
+fn solved() {
+  var i: i64 = 0;
+  while i < IGC { if TGT[IGB + i] < 0 { P = P - 1; fail(42); } i = i + 1; }
+}
+fn coninfer(s: i64, v: i64, first: i64, base: i64) -> i64 {
+  // the instance of generic struct s that a constructor call makes
+  let p: i64 = P;
+  let n: i64 = CSP - base;
+  frame(first, base, SGC[s]);
+  TGN[IGB] = TV[STK[s] + 1];
+  if SGC[s] == 2 { TGN[IGB + 1] = TV[STK[s] + 5]; }
+  IRC = 0;
+  var bare: i64 = 0;
+  // types that are a parameter and nothing else come last: they accept anything
+  while (bare < 2) && (base == first) {
+    P = STK[s];
+    skip('[', ']');
+    if is('@') { P = P + 2; }
+    eat('{');
+    if v >= 0 {
+      var c: i64 = SVF[s];
+      while c < v { P = P + 1; if is('(') { skip('(', ')'); } comma('}'); c = c + 1; }
+      P = P + 1;
+      if is('(') { P = P + 1; }
+    }
+    var i: i64 = 0;
+    while i < n {
+      if is(')') || is('}') { P = p - 1; fail(16); }
+      if v < 0 { P = P + 2; }
+      if (isparam() >= 0) == (bare == 1) { infer(CST[base + i]); } else { infer(0 - 1); }
+      if is(',') { P = P + 1; }
+      i = i + 1;
+    }
+    bare = bare + 1;
+  }
+  P = p;
+  solved();
+  // the region of the struct: the one its types mention
+  var r: i64 = 0 - 1;
+  var i: i64 = 0;
+  while i < IGC { if r < NREG0 { r = regof(TGT[IGB + i], r); } i = i + 1; }
+  if r >= NREG0 { RSUB[0] = r; }
+  if r < 0 { r = RANY; }
+  i = 0;
+  while i < IGC { TGT[IGB + i] = resub(TGT[IGB + i], RANY, r); i = i + 1; }
+  var b: i64 = 0;
+  if IGC == 2 { b = TGT[IGB + 1]; }
+  return instance(s, TGT[IGB], b, r);
+}
+fn regof(t: i64, r: i64) -> i64 {
+  // a region that t mentions, or r
+  if t < Y_FIXED { return r; }
+  if YK[t] == Y_STRUCT { if SRG[YE[t]] < 0 { return r; } }
+  if (YR[t] >= NREG0) || (YK[t] == Y_STRUCT) { return YR[t]; }
+  return regof(YE[t], r);
+}
+global HID: [i64: 32];     // caller's regions that the types mention
+fn canon(t: i64) -> i64 {
+  // t with the caller's regions replaced by RCAN + region parameter of f
+  if t < Y_FIXED { return t; }
+  let k: i64 = YK[t];
+  if k == Y_STRUCT { if SRG[YE[t]] < 0 { return t; } }
+  var r: i64 = YR[t];
+  if r >= NREG0 {
+    var i: i64 = 0;
+    while (i < IRC) && (IRG[i] != r) { i = i + 1; }
+    if i == IRC {
+      // one that the signature does not name becomes an additional parameter
+      if IRC >= MAXP { fail(22); }
+      IRG[i] = r;
+      IRC = IRC + 1;
+    }
+    r = RCAN + i;
+  }
+  var e: i64 = YE[t];
+  if k != Y_STRUCT { e = canon(e); }
+  return mkty(k, e, r, 0);
+}
+// The function that generic function f stands for in this call. Types are on the stack from 'first',
+// arguments from 'base'.
+fn instantiate(f: i64, first: i64, base: i64, at: i64) -> i64 {
+  let p: i64 = P;
+  let n: i64 = FPN[f];
+  frame(first, base, FTC[f]);
+  var i: i64 = 0;
+  while i < FTC[f] { TGN[IGB + i] = TGN[FTB[f] + i]; i = i + 1; }
+  IRC = FRN[f];
+  i = 0;
+  while i < IRC { IRN[i] = FRM[(f * MAXP) + i]; IRG[i] = 0 - 1; i = i + 1; }
+  i = 0;
+  while i < n {
+    if CST[base + i] == Y_REGION { P = FPX[(f * MAXP) + i] - 2; inferreg(CSS[base + i]); }
+    i = i + 1;
+  }
+  var bare: i64 = 0;
+  while bare < 2 {
+    i = 0;
+    while i < n {
+      P = FPX[(f * MAXP) + i];
+      if (isparam() >= 0) == (bare == 1) { infer(CST[base + i]); }
+      i = i + 1;
+    }
+    bare = bare + 1;
+  }
+  P = p;
+  solved();
+  i = 0;
+  while i < IGC { TGT[IGB + i] = canon(resub(TGT[IGB + i], RANY, 0)); i = i + 1; }
+  // made before?
+  var g: i64 = FNX[f] - 1;
+  while g >= 0 {
+    i = 0;
+    while (i < IGC) && (TGT[(FTB[g] + IGC) + i] == TGT[IGB + i]) { i = i + 1; }
+    if i == IGC {
+      i = 0;
+      while (i < n) && ((CST[base + i] != Y_FNREF) || (FPF[(g * MAXP) + i] == CSR[base + i])) { i = i + 1; }
+      if i == n { NTG = IGB; return g; }
+    }
+    g = FNX[g] - 1;
+  }
+  if NF > 4080 { fail(22); }
+  g = NF;
+  NF = NF + 1;
+  FNX[g] = FNX[f];
+  FNX[f] = g + 1;
+  FGT[g] = f + 1;
+  FNM[g] = FNM[f];
+  FNS[g] = FNS[f];
+  FAT[g] = at;
+  // read the signature again with the types in place
+  let cf: i64 = CF; let tb: i64 = TB; let tc: i64 = TC; let nlb: i64 = NLB;
+  CF = g;
+  NLB = NL;
+  newregions();
+  FTB[g] = NTG;
+  FTC[g] = IGC;
+  NTG = NTG + (2 * IGC);
+  if NTG > 16000 { fail(22); }
+  i = 0;
+  while i < IGC {
+    let c: i64 = TGT[IGB + i];
+    var t: i64 = c;
+    var j: i64 = 0;
+    while j < IRC { t = resub(t, RCAN + j, FRB[g] + j); j = j + 1; }
+    TGN[FTB[g] + i] = TGN[IGB + i];
+    TGT[FTB[g] + i] = t;
+    TGT[(FTB[g] + IGC) + i] = c;
+    i = i + 1;
+  }
+  TB = FTB[g];
+  TC = FTC[g];
+  let extra: i64 = IRC;
+  P = FPS[f];
+  signature(1 == 0);
+  while FRN[g] < extra { FRM[(g * MAXP) + FRN[g]] = 0 - 1; FRN[g] = FRN[g] + 1; }
+  i = 0;
+  while i < n {
+    if CST[base + i] == Y_FNREF {
+      FPF[(g * MAXP) + i] = CSR[base + i];
+      FEF[g] = FEF[g] | FEF[CSR[base + i]];
+    }
+    i = i + 1;
+  }
+  CF = cf; TB = tb; TC = tc; NLB = nlb; P = p;
+  return g;
 }
 
 fn internal(n: i64, a: i64, b: i64) {
@@ -796,22 +1458,50 @@ fn varref(l: i64) {
   ER = LR[l];
   ES = LS[l];
 }
+fn flip() {
+  // the opposite of the last condition
+  let i: i64 = NI - 1;
+  if VK[ER] == 1 { setv(Y_BOOL, kc(1 - VLO[ER])); return; }
+  if (NOEMIT == 0) && (i >= 0) {
+    if (IO[i] == O_SET) && ((ID[i] == ER) && ((VPIN[ER] == 0) && no(isflt(IT[i])))) { IK[i] = IK[i] ^ 1; return; }
+  }
+  setv(Y_BOOL, ibin(O_XOR, ER, kc(1)));
+}
 fn prim() {
   let k: i64 = TK[P];
   if k == T_INT { setv(Y_I64, kc(TV[P])); P = P + 1; }
   else if k == T_FLT { setlit(1 == 0); P = P + 1; }
   else if k == T_STR {
-    if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P]; }
-    setv(mkty(Y_SLICE, Y_U8, 0, 0), kc(DBASE + TV[P]));
+    nogpu();
+    setv(mkty(Y_SLICE, Y_U8, RANY, 0), kc(DBASE + TV[P]));
     ES = kc(TX[P]);
     P = P + 1;
   }
   else if k == '-' {
     P = P + 1;
-    if is(T_INT) { setv(Y_I64, kc(0 - TV[P])); }
-    else if is(T_FLT) { setlit(1 == 1); }
-    else { fail(1); }
+    if is(T_INT) { setv(Y_I64, kc(0 - TV[P])); P = P + 1; }
+    else if is(T_FLT) { setlit(1 == 1); P = P + 1; }
+    else {
+      prim();
+      let t: i64 = ET;
+      if t == Y_I64 { setv(t, ibin(O_SUB, kc(0), ER)); }
+      else {
+        // from minus zero, so that the negative of zero is minus zero
+        var z: i64 = fkc(2147483648);
+        if t == Y_F64 { z = dkc(1 << 63); }
+        else if t == Y_VF { z = pure(O_SPLAT, t, 2, z, 0 - 1, 0 - 1, 0); }
+        else { need(Y_F32); }
+        setv(t, pure(O_SUB, t, cls(t), z, ER, 0 - 1, 0));
+      }
+      return;
+    }
+  }
+  else if k == '!' {
     P = P + 1;
+    prim();
+    need(Y_BOOL);
+    flip();
+    return;
   }
   else if k == '(' { P = P + 1; expr(); eat(')'); }
   else if k != T_NAME { fail(1); }
@@ -819,32 +1509,30 @@ fn prim() {
     let n: i64 = TV[P];
     P = P + 1;
     let l: i64 = local(n);
-    if n < K_MAIN { builtin(n); }
-    else if l >= 0 { varref(l); }
+    let f: bool = is('(');         // a name before '(' is a function, even if a variable has it too
+    if (l >= 0) && (LT[l] == Y_FNREF) { if no(f) { P = P - 1; fail(1); } call(LR[l]); }
+    else if (l >= 0) && no(f) { varref(l); }
+    else if n < K_MAIN { builtin(n); }
     else if GK[n] == G_CONST {
-      if GT[n] == Y_F32 { setv(Y_F32, fkc(GX[n])); }
-      else if GT[n] == Y_F64 { setv(Y_F64, dkc(GX[n])); }
-      else { setv(GT[n], kc(GX[n])); }
+      setv(GT[n], kc(GX[n]));
+      VC[ER] = cls(ET);
+      if two(ET) { ES = kc(GL[n]); }
     }
     else if GK[n] == G_FN { internal(n, 'r', 't'); call(GX[n]); }
+    else if GK[n] == G_STRUCT { construct(GX[n]); }
     else if GK[n] == G_GLOBAL {
       let g: i64 = GX[n];
-      let t: i64 = VT[g];
       internal(n, 'R', 'T');
       reached(g);
-      if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P - 1]; }
-      if YK[t] == Y_TENSOR { setv(t, kc(VA[g])); }
-      else { AT = t; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; load(); }
+      nogpu();
+      if YK[VT[g]] == Y_TENSOR { setv(VT[g], kc(VA[g])); }
+      else { globalplace(g); readplace(postfix(1)); }
     }
-    else { P = P - 1; fail(2); }
+    else { P = P - 1; if l >= 0 { fail(43); } fail(2); }
   }
-  if is('[') {
-    if no(ismem(ET)) { fail(14); }
-    P = P + 1;
-    index(ET, ER, ES, ']', 1);
-    load();
-  }
+  readplace(postfix(0));
 }
+fn globalplace(g: i64) { AT = VT[g]; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; AR = 0; ALI = 0 - 1; }
 
 // ---- operators ----
 fn iscmp(k: i64) -> bool {
@@ -889,8 +1577,9 @@ fn compare(k: i64, t0: i64, a0: i64) {
   if (t == Y_F32) && (ET == Y_F64) { if VLT[a] != 0 { a = lit64(a); t = Y_F64; } }
   need(t);
   let c: i64 = cmpcc(k);
+  if isenum(t) && (c <= C_NE) { if leaves(t) == 1 { a = AG[a]; ER = AG[ER]; t = Y_BOOL; } }
   if (t != Y_I64) && no(isflt(t)) {
-    if (t != Y_BOOL) || (c > C_NE) { P = P - 1; fail(4); }
+    if (t != Y_BOOL) || (c > C_NE) { P = P - 1; fail(41); }
   }
   if (no(isflt(t)) && (VK[a] == 1)) && (VK[ER] == 1) {
     setv(Y_BOOL, kc(cmpfold(c, VLO[a], VLO[ER])));

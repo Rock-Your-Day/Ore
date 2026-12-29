@@ -418,7 +418,7 @@ fn x_load(i: i64) {
   }
   if t == Y_SPL { let q: i64 = rfd(d, 0); vm(PS38, vl(2), 24, q, 0, 4); fdone(d, q); return; }
   let q: i64 = rd(d, 0);
-  if t == Y_U8 { opm(0, 1, 182, q); }
+  if (t == Y_U8) || (t == Y_BOOL) { opm(0, 1, 182, q); }
   else if t == Y_I8 { opm(1, 1, 190, q); }
   else if t == Y_I32 { opm(1, 0, 99, q); }
   else { opm(1, 0, 139, q); }
@@ -436,7 +436,7 @@ fn x_store(i: i64) {
   }
   let q: i64 = ri(v, 2);
   mem(IA[i], IB[i], IK[i]);
-  if (t == Y_U8) || (t == Y_I8) { opm(0, 0, 136, q); }
+  if esize(t) == 1 { opm(0, 0, 136, q); }
   else if t == Y_I32 { opm(0, 0, 137, q); }
   else { opm(1, 0, 137, q); }
 }

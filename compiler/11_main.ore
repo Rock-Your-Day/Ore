@@ -13,11 +13,14 @@ global NW: i64;
 global ENTRY: i64;         // code offset of the entry point
 global ENTRY32: i64;       // code offset of the 32-bit PVH entry point
 
-fn layout() {
+fn bases() {
   IBASE = 4194304;
   if (ARCHV == 1) && (OSV == 1) { IBASE = 1075838976; }
   CBASE = IBASE + 4096;
   DBASE = IBASE + 16777216;
+}
+fn staticlen() -> i64 { return (PBASE + PAYN) - DBASE; }     // all static memory, from DBASE on
+fn layout() {
   BBASE = align(DBASE + DN, 4096);
   STACK = 0;
   if OSV == 1 { STACK = 1048576; }
@@ -56,19 +59,20 @@ fn header(clen: i64, dlen: i64) {
   h4(1);
   h8(CBASE + ENTRY);
   h8(64); h8(0); h4(0);
-  h1(64); h1(0); h1(56); h1(0); h1(5); h1(0); h1(64); h1(0); h4(0);
+  h1(64); h1(0); h1(56); h1(0); h1(6); h1(0); h1(64); h1(0); h4(0);
   phdr(1, 5, 4096, CBASE, clen, clen, 4096);
-  phdr(1, 6, 4096 + clen, DBASE, dlen, BEND - DBASE, 4096);
+  let ro: i64 = align(LITN, 4096);         // text literals cannot be written
+  phdr(1, 6, (4096 + clen) + ro, DBASE + ro, dlen - ro, (BEND - DBASE) - ro, 4096);
   if PAYN > 0 { phdr(1, 6, (4096 + clen) + dlen, PBASE, PAYN, PAYN, 4096); }
   else { phdr(0, 0, 0, 0, 0, 0, 0); }
   phdr(1685382481, 6, 0, 0, 0, 0, 16);
+  if ENTRY32 > 0 { phdr(4, 4, 512, 0, 20, 20, 4); } else { phdr(0, 0, 0, 0, 0, 0, 0); }
+  phdr(1, 4, 4096 + clen, DBASE, ro, ro, 4096);
   if ENTRY32 > 0 {
     // PVH note: type 18, name "Xen", 32-bit physical entry address
-    phdr(4, 4, 512, 0, 20, 20, 4);
     HN = 512;
     h4(4); h4(4); h4(18); h4(7234904); h4(CBASE + ENTRY32);
   }
-  else { phdr(0, 0, 0, 0, 0, 0, 0); }
 }
 fn put_all(a: i64, n: i64) uses write {
   // a: 0 header, 1 code, 2 data
@@ -86,14 +90,10 @@ fn put_all(a: i64, n: i64) uses write {
 fn effects() {
   // first pass over every function, including bodies found on the way
   if HASPAR == 0 { return; }
-  let nr: i64 = NREG;
-  let ny: i64 = NY;
   PASS = 1;
   var i: i64 = 0;
-  while i < NF { compilefn(i); i = i + 1; }
+  while i < NF { if FGC[i] == 0 { compilefn(i); } i = i + 1; }
   fxclose();
-  NREG = nr;
-  NY = ny;
   NCP = 0;
   PASS = 2;
 }
@@ -123,6 +123,7 @@ fn main() -> i64 uses read, write {
   LINE = 1;
   lex(KWLEN, n);
   LITN = DN;
+  DN = align(DN, 4096);
   tok(T_EOF, 0, n);
   i = 0;
   while i < NT { if (TK[i] == T_NAME) && (TV[i] == K_PARALLEL) { HASPAR = 1; } i = i + 1; }
@@ -148,7 +149,7 @@ fn main() -> i64 uses read, write {
   }
   // functions nobody calls are still checked, but produce no code
   i = 0;
-  while i < NF { if WSEEN[i] == 0 { compilefn(i); } i = i + 1; }
+  while i < NF { if (WSEEN[i] == 0) && (FGC[i] == 0) { compilefn(i); } i = i + 1; }
   i = 0;
   while i < NCX {
     let at: i64 = CXS[i];

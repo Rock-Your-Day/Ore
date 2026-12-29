@@ -21,7 +21,7 @@ esac; done
 tmp=$out.tmp$$; tail=
 # a file of kernels needs no main program
 [ "$target" != spirv ] || grep -q "^fn main(" "$@" || tail="fn main() -> i64 { return 0; }"
-{ echo "target $target;"; echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore" "$@"; echo "$tail"; } | "$orec" > "$tmp" || { rm -f "$tmp"; exit 1; }
+{ echo "target $target;"; echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore"; for f in "$@"; do echo "//@+$f"; cat "$f"; echo; done; echo "$tail"; } | "$orec" > "$tmp" || { rm -f "$tmp"; exit 1; }
 # the size the program declares for its payload is in the third program header of the ELF file
 if [ "$target" != spirv ]; then
   need=$(od -An -t d8 -j 208 -N 8 "$tmp" | tr -d ' '); have=0

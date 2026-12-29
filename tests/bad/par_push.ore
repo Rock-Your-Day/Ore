@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 uses write { region a { let l: list [i64]@a = new(a, list [i64]); let d: [i64]@a = new(a, [i64], 64); parallel i in 0..4 split c: [i64]@p = d step 16 { push(l, i); c[0] = 1; } } return 0; }

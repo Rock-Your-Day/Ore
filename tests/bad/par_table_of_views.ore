@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 uses write { region a { let d: [i64]@a = new(a, [i64], 64); let t: [[i64]@a]@a = new(a, [[i64]@a], 2); t[0] = d; parallel i in 0..4 split c: [i64]@p = d step 16 { let v: [i64]@a = t[0]; c[0] = v[(i * 16) % 64]; } } return 0; }

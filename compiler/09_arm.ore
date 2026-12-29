@@ -235,7 +235,7 @@ fn a_load(i: i64) {
   }
   var q: i64 = VLOC[d];
   if q >= 100 { q = S2; }
-  if t == Y_U8 { a_ls(960495616, q, 1); }
+  if (t == Y_U8) || (t == Y_BOOL) { a_ls(960495616, q, 1); }
   else if t == Y_I8 { a_ls(964689920, q, 1); }
   else if t == Y_I32 { a_ls(3112173568, q, 4); }
   else { a_ls(4181721088, q, 8); }
@@ -252,7 +252,7 @@ fn a_store(i: i64) {
   }
   let q: i64 = a_ri(v, S2);
   a_mem(IA[i], IB[i], IK[i]);
-  if (t == Y_U8) || (t == Y_I8) { a_ls(956301312, q, 1); }
+  if esize(t) == 1 { a_ls(956301312, q, 1); }
   else if t == Y_I32 { a_ls(3103784960, q, 4); }
   else { a_ls(4177526784, q, 8); }
 }

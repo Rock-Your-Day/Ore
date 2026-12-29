@@ -255,6 +255,51 @@ fn rt_region_free(h: i64) uses sys {
   }
 }
 
+// ---- lists ----
+// The value of a list is the address of its header: data, length, room, region handle. When a list
+// outgrows its memory the old memory stays as it was until the region ends, so views of it stay valid.
+fn rt_list(h: i64) -> i64 uses sys {
+  raw {
+    let p: i64 = rt_region_alloc(h, 32);
+    poke(i64, p + 24, h);
+    return p;
+  }
+}
+fn rt_room(l: i64, n: i64, by: i64) uses sys {
+  // makes room for n items of 'by' bytes
+  raw {
+    let cap: i64 = peek(i64, l + 16);
+    if n > cap {
+      let more: i64 = max(n, max(cap * 2, (64 / by) + 1));
+      let q: i64 = rt_region_alloc(peek(i64, l + 24), more * by);
+      rt_copy(q, peek(i64, l), peek(i64, l + 8) * by);
+      poke(i64, l, q);
+      poke(i64, l + 16, more);
+    }
+  }
+}
+fn rt_grow(l: i64, by: i64) uses sys { raw { rt_room(l, peek(i64, l + 8) + 1, by); } }
+fn rt_append(l: i64, n: i64, by: i64, from: i64) uses sys {
+  raw {
+    let len0: i64 = peek(i64, l + 8);
+    rt_room(l, len0 + n, by);
+    rt_copy(peek(i64, l) + (len0 * by), from, n * by);
+    poke(i64, l + 8, len0 + n);
+  }
+}
+fn rt_resize(l: i64, n: i64, by: i64) uses sys {
+  raw {
+    assert((n >= 0) && (n < 1099511627776));
+    let len0: i64 = peek(i64, l + 8);
+    rt_room(l, n, by);
+    var p: i64 = peek(i64, l) + (len0 * by);
+    let end: i64 = peek(i64, l) + (n * by);
+    while (p + 8) <= end { poke(i64, p, 0); p = p + 8; }
+    while p < end { poke(u8, p, 0); p = p + 1; }
+    poke(i64, l + 8, n);
+  }
+}
+
 // ---- files and connections ----
 // A stream is a file descriptor; + 2^32 for a socket. A negative number is the error that stopped
 // it from opening: every operation on such a stream just returns that error.
