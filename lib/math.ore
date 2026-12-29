@@ -57,3 +57,96 @@ fn rng_next(s: i64) -> i64 {
   return b ^ lshr(b, 27);
 }
 fn rng_f32(s: i64) -> f32 { return f32(lshr(s * 2685821657736338717, 40)) * 0.000000059604645; }
+
+// ---- 64-bit ----
+// exp64 ln64 sin64 cos64 atan64 are within 4 units of the last digit (tests/math64.py); pow64 with a whole exponent
+// up to 1024 is repeated multiplication, otherwise exp64(y * ln64(x)).
+const PI: f64 = 3.141592653589793;
+global EXP_C: [f64: 14] = [1.6059043836821613e-10, 2.08767569878681e-9, 2.505210838544172e-8, 2.755731922398589e-7, 2.7557319223985893e-6, 2.48015873015873e-5, 0.0001984126984126984, 0.001388888888888889, 0.008333333333333333, 0.041666666666666664, 0.16666666666666666, 0.5, 1.0, 1.0];
+global LN_C: [f64: 13] = [0.08, 0.08695652173913043, 0.09523809523809523, 0.10526315789473684, 0.11764705882352941, 0.13333333333333333, 0.15384615384615385, 0.18181818181818182, 0.2222222222222222, 0.2857142857142857, 0.4, 0.6666666666666666, 2.0];
+global SIN_C: [f64: 9] = [2.8114572543455206e-15, -7.647163731819816e-13, 1.6059043836821613e-10, -2.505210838544172e-8, 2.7557319223985893e-6, -0.0001984126984126984, 0.008333333333333333, -0.16666666666666666, 1.0];
+global COS_C: [f64: 10] = [-1.5619206968586225e-16, 4.779477332387385e-14, -1.1470745597729725e-11, 2.08767569878681e-9, -2.755731922398589e-7, 2.48015873015873e-5, -0.001388888888888889, 0.041666666666666664, -0.5, 1.0];
+global ATAN_C: [f64: 14] = [-0.037037037037037035, 0.04, -0.043478260869565216, 0.047619047619047616, -0.05263157894736842, 0.058823529411764705, -0.06666666666666667, 0.07692307692307693, -0.09090909090909091, 0.1111111111111111, -0.14285714285714285, 0.2, -0.3333333333333333, 1.0];
+fn poly[a](x: f64, c: [f64]@a) -> f64 {
+  // highest power first
+  var s: f64 = 0.0;
+  for i in 0..len(c) { s = (s * x) + c[i]; }
+  return s;
+}
+// Largest whole number not above x, smallest not below x, nearest (halves go away from zero).
+fn floor(x: f64) -> f64 {
+  if !(abs(x) < 4503599627370496.0) { return x; }
+  let t: f64 = f64(i64(x));
+  if t > x { return t - 1.0; }
+  return t;
+}
+fn ceil(x: f64) -> f64 { return -floor(-x); }
+fn round(x: f64) -> f64 {
+  if !(abs(x) < 4503599627370496.0) { return x; }
+  let t: f64 = f64(i64(x));
+  if abs(x - t) >= 0.5 { if x < 0.0 { return t - 1.0; } return t + 1.0; }
+  return t;
+}
+fn exp64(x: f64) -> f64 {
+  if x > 709.782712893384 { return from_bits64(2047 << 52); }
+  if x < -745.2 { return 0.0; }
+  let n: f64 = round(x * 1.4426950408889634);
+  let r: f64 = (x - (n * 0.6931471803691238)) - (n * 1.9082149292705877e-10);
+  let p: f64 = poly(r, EXP_C);
+  // two steps, because 2^n alone may be too small or too large
+  let k: i64 = i64(n) / 2;
+  return (p * from_bits64((k + 1023) << 52)) * from_bits64(((i64(n) - k) + 1023) << 52);
+}
+// Natural logarithm: -inf for 0, nan below.
+fn ln64(x: f64) -> f64 {
+  if x <= 0.0 { if x == 0.0 { return from_bits64(4095 << 52); } return from_bits64(4095 << 51); }
+  if !(x < from_bits64(2047 << 52)) { return x; }
+  var b: i64 = bits(x);
+  var e: i64 = -1023;
+  if b < (1 << 52) { b = bits(x * 18014398509481984.0); e = e - 54; }
+  e = e + (b >> 52);
+  var m: f64 = from_bits64((b & 4503599627370495) | (1023 << 52));
+  if m > 1.4142135623730951 { m = m * 0.5; e = e + 1; }
+  let s: f64 = (m - 1.0) / (m + 1.0);
+  return (f64(e) * 0.6931471803691238) + ((s * poly(s * s, LN_C)) + (f64(e) * 1.9082149292705877e-10));
+}
+fn pow64(x: f64, y: f64) -> f64 {
+  if (y == floor(y)) && (abs(y) <= 1024.0) {
+    var n: i64 = abs(i64(y));
+    var p: f64 = x;
+    var v: f64 = 1.0;
+    while n > 0 { if (n & 1) == 1 { v = v * p; } p = p * p; n = n >> 1; }
+    if y < 0.0 { return 1.0 / v; }
+    return v;
+  }
+  return exp64(y * ln64(x));
+}
+fn quarter(x: f64, shift: i64) -> f64 {
+  // sin(x + shift * pi / 2); x up to a million keeps its accuracy
+  let n: f64 = round(x * 0.6366197723675814);
+  let r: f64 = ((x - (n * 1.5707963267341256)) - (n * 6.077100506303966e-11)) - (n * 2.0222662487959506e-21);
+  let q: i64 = (i64(n) + shift) & 3;
+  var v: f64 = 0.0;
+  if (q & 1) == 0 { v = r * poly(r * r, SIN_C); } else { v = poly(r * r, COS_C); }
+  if q >= 2 { return -v; }
+  return v;
+}
+fn sin64(x: f64) -> f64 { return quarter(x, 0); }
+fn cos64(x: f64) -> f64 { return quarter(x, 1); }
+fn tan64(x: f64) -> f64 { return sin64(x) / cos64(x); }
+fn atan64(x: f64) -> f64 {
+  if x < 0.0 { return -atan64(-x); }
+  if x > 1.0 { return (PI / 2.0) - atan64(1.0 / x); }
+  // twice atan of half the angle, two times
+  let a: f64 = x / (1.0 + sqrt(1.0 + (x * x)));
+  let b: f64 = a / (1.0 + sqrt(1.0 + (a * a)));
+  return 4.0 * (b * poly(b * b, ATAN_C));
+}
+// Angle of the point (x, y), from -PI to PI.
+fn atan2(y: f64, x: f64) -> f64 {
+  if x > 0.0 { return atan64(y / x); }
+  if x < 0.0 { if y < 0.0 { return atan64(y / x) - PI; } return atan64(y / x) + PI; }
+  if y > 0.0 { return PI / 2.0; }
+  if y < 0.0 { return -(PI / 2.0); }
+  return 0.0;
+}

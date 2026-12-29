@@ -20,7 +20,7 @@ fn by_rank[a, b](x: Named@a, y: Named@b) -> bool { return x.rank < y.rank; }
 fn nl() uses write { print("\n"); }
 fn sp() uses write { print(" "); }
 fn yes(b: bool) uses write { if b { print("true"); } else { print("false"); } }
-fn opt(o: Option[i64]@static) uses write { match o { Some(v) { print_int(v); } None { print("none"); } } }
+fn opt(o: Option[i64]) uses write { match o { Some(v) { print_int(v); } None { print("none"); } } }
 fn max(a: i64, b: i64) -> i64 { return 9; }       // a name of its own; the library keeps the built-in one
 fn main() -> i64 uses write {
   region r {

@@ -419,8 +419,12 @@ fn named(v0: i64) -> i64 {
     eat(']');
   }
   var r: i64 = 0;
-  if SRG[s] >= 0 { eat('@'); r = regname(); }
-  if SGC[s] > 0 { s = instance(s, a, b, r); }
+  if (SRG[s] >= 0) && (is('@') || (SGC[s] == 0)) { eat('@'); r = regname(); }
+  if SGC[s] > 0 {
+    s = instance(s, a, b, r);
+    // with types that refer to no memory it needs no region: Option[i64]
+    if SRG[s] < 0 { r = 0; } else if TK[P - 2] != '@' { eat('@'); }
+  }
   return mkty(Y_STRUCT, s, r, 0);
 }
 fn stray(t: i64) -> bool {
@@ -462,6 +466,10 @@ fn instance(s: i64, a0: i64, b0: i64, r: i64) -> i64 {
   TGT[TB + 1] = resub(b, RSELF, SRG[i]);
   NTG = NTG + 4;
   members(i, SVF[s] >= 0);
+  let t: i64 = mkty(Y_STRUCT, i, 0, 0);
+  var j: i64 = 0;
+  while (j < leaves(t)) && (leafty(t, j) != Y_PTR) { j = j + 1; }
+  if j == leaves(t) { SRG[i] = 0 - 1; }
   P = p;
   TB = tb; TC = tc; SRN = sn; SRI = si;
   return i;

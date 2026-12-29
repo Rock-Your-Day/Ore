@@ -1,0 +1,3 @@
+//! E4
+fn f() -> Option[f64] { return Option.Some(true); }
+fn main() -> i64 { let o: Option[f64] = f(); return 0; }

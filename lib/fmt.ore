@@ -25,6 +25,7 @@ fn fmt_int[r](buf: [u8]@r, v: i64) -> i64 {
   return i;
 }
 global FMT_BUF: [u8: 32];
+fn print_bool(b: bool) uses write { if b { print("true"); } else { print("false"); } }
 fn print_int(v: i64) uses write {
   let s: i64 = fmt_int(flat(FMT_BUF), v);
   print(sub(FMT_BUF, s, 32 - s));

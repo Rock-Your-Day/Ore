@@ -1155,6 +1155,14 @@ fn passarg(f: i64, want: i64, k: i64) {
     unlist();
     CST[k] = ET; CSR[k] = ER; CSS[k] = ES;
   }
+  if (YK[want] == Y_SLICE) && (YK[CST[k]] == Y_TENSOR) {
+    // an array of one dimension passes as a slice; others need flat, to show that the shape is lost
+    if YN[CST[k]] == 1 {
+      setv(CST[k], CSR[k]);
+      toslice();
+      CST[k] = ET; CSR[k] = ER; CSS[k] = ES;
+    }
+  }
   if (want == Y_F64) && (CST[k] == Y_F32) { if VLT[CSR[k]] != 0 { CSR[k] = lit64(CSR[k]); CST[k] = want; } }
   if no(unify(f, want, CST[k], 1 == 0)) { P = P - 1; badarg(f, want, CST[k]); }
 }
@@ -1162,7 +1170,7 @@ fn few(f: i64) { FE = f + 1; fail(16); }
 fn badarg(f: i64, want: i64, got: i64) {
   // the wanted type names regions of f
   FW = want; FG = got;
-  NHELP = f + 1;
+  if f != FCON { NHELP = f + 1; }
   fail(4);
 }
 fn noregions(f: i64) {
@@ -1255,6 +1263,7 @@ fn fnarg() {
 fn construct(s0: i64) {
   // Point(1.0, 2.0)   Pair[i64, bool](1, true)   Shape.Circle(2.0)   Option[i64].None
   var s: i64 = s0;
+  let at: i64 = P - 1;
   let first: i64 = CSP;
   if SGC[s] > 0 {
     if is('[') {
@@ -1281,6 +1290,7 @@ fn construct(s0: i64) {
   RSUB[0] = 0 - 1;
   RSX[0] = 0;
   if SGC[s] > 0 {
+    CONAT = at;
     s = coninfer(s, v, first, base);
     if v >= 0 { v = SVF[s] + (v - SVF[s0]); }
   }
@@ -1396,8 +1406,23 @@ fn solved() {
   var i: i64 = 0;
   while i < IGC { if TGT[IGB + i] < 0 { P = P - 1; fail(42); } i = i + 1; }
 }
+global WANTT: i64;         // type that the expression starting at token WANTP must have
+global WANTP: i64;
+global CONAT: i64;         // first token of the constructor call
+fn wanted(t: i64) {
+  // the expression that starts here must have type t
+  WANTT = t;
+  WANTP = P;
+}
 fn coninfer(s: i64, v: i64, first: i64, base: i64) -> i64 {
   // the instance of generic struct s that a constructor call makes
+  if ((base == first) && (CONAT == WANTP)) && (YK[WANTT] == Y_STRUCT) {
+    // let o: Option[i64] = Option.None
+    if SGT[YE[WANTT]] == (s + 1) {
+      if (SRG[YE[WANTT]] >= 0) && (YR[WANTT] >= NREG0) { RSUB[0] = YR[WANTT]; }
+      return YE[WANTT];
+    }
+  }
   let p: i64 = P;
   let n: i64 = CSP - base;
   frame(first, base, SGC[s]);
@@ -1628,7 +1653,7 @@ fn prim() {
     return;
   }
   else if k == '(' { P = P + 1; expr(); eat(')'); }
-  else if k != T_NAME { fail(1); }
+  else if k != T_NAME { if k == '[' { FB = 0 - 7; } fail(1); }
   else {
     var n: i64 = TV[P];
     P = P + 1;

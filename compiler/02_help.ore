@@ -7,7 +7,7 @@ global FB: i64;            // match: first case seen
 global NHELP: i64;         // argument mismatch: the function called + 1
 global ED0: [i64: 80];     // two rows of the edit distance
 global ED1: [i64: 80];
-global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|";
+global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|: lists of values only start a global: global A: [i64: 3] = [1, 2, 3]|";
 
 fn say(k: i64) {
   var p: i64 = 0;
@@ -181,6 +181,7 @@ fn detail(code: i64) {
     }
     if (FW >= Y_FIXED) && ((FG >= Y_FIXED) && (YK[FW] == YK[FG])) { if resub(FG, YR[FG], YR[FW]) == FW { say(7); } }
   }
+  if (code == 1) && (FB == (0 - 7)) { say(27); }
   if code == 6 { say(22); }
   if (code == 10) && (FE > 0) { say(12); sayname(FE); }
   if (code == 12) && (FE > 0) { say(14); saypermission(FE); say(13); sayname(FNM[CF]); }

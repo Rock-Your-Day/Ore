@@ -56,6 +56,7 @@ fn s_let(isvar: i64) {
   eat(':');
   let t: i64 = ptype(0);
   eat('=');
+  wanted(t);
   expr();
   need(t);
   if (isvar == 1) && isown(t) { fail(32); }
@@ -102,6 +103,7 @@ fn s_name() {
     if TK[P + 1] == '=' {
       if LM[l] == 0 { fail(6); }
       P = P + 2;
+      wanted(t);
       expr();
       need(t);
       setvar(t, LR[l], LS[l]);
@@ -519,6 +521,7 @@ fn s_return() {
   P = P + 1;
   let t: i64 = FRT[CF];
   if t != Y_VOID {
+    wanted(t);
     expr();
     need(t);
   }

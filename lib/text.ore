@@ -90,22 +90,22 @@ fn copied[T: type, a](r: region, t: [T]@a) -> [T]@r {
 
 // ---- numbers ----
 // The whole text must be the number: digits with an optional sign.
-fn to_int[a](t: [u8]@a) -> Option[i64]@static {
+fn to_int[a](t: [u8]@a) -> Option[i64] {
   var i: i64 = 0;
   if len(t) > 0 { if (t[0] == '-') || (t[0] == '+') { i = 1; } }
-  if i == len(t) { return Option[i64].None; }
+  if i == len(t) { return Option.None; }
   // negative numbers reach one further, so count downwards
   var v: i64 = 0;
   let neg: bool = starts(t, "-");
   while i < len(t) {
     let d: i64 = t[i] - '0';
-    if (d < 0) || (d > 9) { return Option[i64].None; }
-    if (v < -922337203685477580) || ((v == -922337203685477580) && (d > 8)) { return Option[i64].None; }
+    if (d < 0) || (d > 9) { return Option.None; }
+    if (v < -922337203685477580) || ((v == -922337203685477580) && (d > 8)) { return Option.None; }
     v = (v * 10) - d;
     i = i + 1;
   }
   if neg { return Option.Some(v); }
-  if v == (1 << 63) { return Option[i64].None; }
+  if v == (1 << 63) { return Option.None; }
   return Option.Some(-v);
 }
 fn int_or[a](t: [u8]@a, other: i64) -> i64 { match to_int(t) { Some(v) { return v; } None { return other; } } }
@@ -136,7 +136,7 @@ fn add_text_wide[a, b](l: list [u8]@a, t: [u8]@b, width: i64) {
 }
 
 // The nearest f64 to a decimal number such as "-12.5e3". The whole text must be the number.
-fn to_f64[a](t: [u8]@a) -> Option[f64]@static {
+fn to_f64[a](t: [u8]@a) -> Option[f64] {
   region r {
     // digits without the point, and the power of ten of the last one
     let d: list [u8]@r = new(r, list [u8]);
@@ -158,10 +158,10 @@ fn to_f64[a](t: [u8]@a) -> Option[f64]@static {
       else { break; }
       i = i + 1;
     }
-    if !seen_ { return Option[f64].None; }
+    if !seen_ { return Option.None; }
     if i < len(t) {
-      if (t[i] | 32) != 'e' { return Option[f64].None; }
-      match to_int(part(t, i + 1, len(t))) { Some(x) { e = e + min(max(x, -100000), 100000); } None { return Option[f64].None; } }
+      if (t[i] | 32) != 'e' { return Option.None; }
+      match to_int(part(t, i + 1, len(t))) { Some(x) { e = e + min(max(x, -100000), 100000); } None { return Option.None; } }
     }
     var v: f64 = 0.0;
     if len(d) > 0 { v = nearest(d, e); }
@@ -317,7 +317,7 @@ fn input(r: region) -> Reader@r uses read { return reader(r, read_all(r)); }
 fn at_end[r](in_: Reader@r) -> bool { return in_.at[0] >= len(in_.text); }
 fn next_line[r](in_: Reader@r) -> Option[[u8]@r]@r {
   let s: i64 = in_.at[0];
-  if s >= len(in_.text) { return Option[[u8]@r].None; }
+  if s >= len(in_.text) { return Option.None; }
   var e: i64 = find_byte(in_.text, '\n', s);
   if e < 0 { e = len(in_.text); }
   in_.at[0] = e + 1;
@@ -330,12 +330,12 @@ fn next_word[r](in_: Reader@r) -> Option[[u8]@r]@r {
   let s: i64 = i;
   while i < len(t) { if is_space(t[i]) { break; } i = i + 1; }
   in_.at[0] = i;
-  if i <= s { return Option[[u8]@r].None; }
+  if i <= s { return Option.None; }
   return Option.Some(part(t, s, i));
 }
 // The next word as a number; None at the end or if it is not one.
-fn next_int[r](in_: Reader@r) -> Option[i64]@static {
-  match next_word(in_) { Some(w) { return to_int(w); } None { return Option[i64].None; } }
+fn next_int[r](in_: Reader@r) -> Option[i64] {
+  match next_word(in_) { Some(w) { return to_int(w); } None { return Option.None; } }
 }
 fn line_or[r](in_: Reader@r, other: [u8]@r) -> [u8]@r { match next_line(in_) { Some(l) { return l; } None { return other; } } }
 fn word_or[r](in_: Reader@r, other: [u8]@r) -> [u8]@r { match next_word(in_) { Some(w) { return w; } None { return other; } } }

@@ -8,7 +8,7 @@ fn parse_json(r: region, t: [u8]@r) -> Option[Json@r]@r {
   let at: [i64]@r = new(r, [i64], 1);
   let v: Option[Json@r]@r = json_value(r, t, at, 0);
   json_space(t, at);
-  if at[0] != len(t) { return Option[Json@r].None; }
+  if at[0] != len(t) { return Option.None; }
   return v;
 }
 fn json_space[r](t: [u8]@r, at: [i64]@r) {

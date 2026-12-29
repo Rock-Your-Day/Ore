@@ -209,8 +209,10 @@ fn lexnum(p0: i64) -> i64 {
   var nd: i64 = 0;
   var e: i64 = 0;
   while isdig(SRC[p]) { v = (v * 10) + (SRC[p] - '0'); p = p + 1; nd = nd + 1; }
-  if (SRC[p] == '.') && isdig(SRC[p + 1]) {
-    p = p + 1;
+  let point: bool = (SRC[p] == '.') && isdig(SRC[p + 1]);
+  let power: bool = (SRC[p] == 'e') && (isdig(SRC[p + 1]) || ((SRC[p + 1] == '-') && isdig(SRC[p + 2])));
+  if point || power {
+    if point { p = p + 1; }
     while isdig(SRC[p]) {
       if nd < 18 { v = (v * 10) + (SRC[p] - '0'); e = e - 1; }
       if v != 0 { nd = nd + 1; }

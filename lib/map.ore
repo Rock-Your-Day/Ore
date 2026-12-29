@@ -30,7 +30,7 @@ fn index_of[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> i64 {
 fn has[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> bool { return index_of(m, k) >= 0; }
 fn get[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> Option[V]@r {
   let i: i64 = index_of(m, k);
-  if i < 0 { return Option[V].None; }
+  if i < 0 { return Option.None; }
   return Option.Some(m.vals[i]);
 }
 fn get_or[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q, other: V) -> V {
