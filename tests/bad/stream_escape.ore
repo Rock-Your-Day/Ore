@@ -1,0 +1,4 @@
+//@stream_escape.ore
+//! E7
+//+ lib/io.ore
+fn main() -> i64 uses file { let f: own stream = open_read("x"); borrow s: stream@b = f { } let t: stream@b = f; return 0; }

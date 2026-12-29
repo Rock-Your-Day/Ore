@@ -1,0 +1,3 @@
+//@stream_forge.ore
+//! E13
+fn main() -> i64 { let f: own stream = to_stream(1); drop(f); return 0; }

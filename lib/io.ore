@@ -1,0 +1,150 @@
+//@lib/io.ore
+// Streams (open files and connections) and files. 'own stream' is an open stream that must be given
+// up exactly once: drop(s) closes it. 'stream@r' is a borrowed view, enough to read and write.
+// Opening never stops the program: a stream that failed to open is still a stream, and everything
+// done with it returns the error. Errors are negative system error numbers: -2 not found,
+// -13 not permitted, -17 exists already, -11 timed out, -38 not available on this target.
+
+fn stream_error[s](s: stream@s) -> i64 { raw { return min(stream_id(s), 0); } }      // 0 if it is open
+// Reads what is there, at most len(buf) bytes. 0 means the end.
+fn recv[s, b](s: stream@s, buf: [u8]@b) -> i64 {
+  raw {
+    let f: i64 = stream_id(s);
+    if f < 0 { return f; }
+    if OS == 1 { return -38; }
+    var n: i64 = -4;
+    while n == -4 { n = syscall(rt_nr(0, 63), f & 4294967295, addr(buf), len(buf)); }
+    return n;
+  }
+}
+// Writes some of data; returns how much.
+fn send[s, b](s: stream@s, data: [u8]@b) -> i64 {
+  raw {
+    let f: i64 = stream_id(s);
+    if f < 0 { return f; }
+    if OS == 1 { return -38; }
+    var n: i64 = -4;
+    while n == -4 {
+      if f >= 4294967296 { n = syscall(rt_nr(44, 206), f & 4294967295, addr_ro(data), len(data), 16384, 0, 0); }
+      else { n = syscall(rt_nr(1, 64), f, addr_ro(data), len(data)); }
+    }
+    return n;
+  }
+}
+// Reads until buf is full or the input ends; returns the number of bytes.
+fn recv_all[s, b](s: stream@s, buf: [u8]@b) -> i64 {
+  var at: i64 = 0;
+  while at < len(buf) {
+    let n: i64 = recv(s, sub(buf, at, len(buf) - at));
+    if n < 0 { return n; }
+    if n == 0 { break; }
+    at = at + n;
+  }
+  return at;
+}
+// Writes everything; returns 0, or the error.
+fn send_all[s, b](s: stream@s, data: [u8]@b) -> i64 {
+  var at: i64 = 0;
+  while at < len(data) {
+    let n: i64 = send(s, sub(data, at, len(data) - at));
+    if n < 0 { return n; }
+    if n == 0 { return -5; }
+    at = at + n;
+  }
+  return 0;
+}
+
+// ---- files ----
+// Calls the system with a path (which must not contain a zero byte) and up to two more arguments.
+fn path_call[p](nr: i64, path: [u8]@p, a: i64, b: i64) -> i64 uses file {
+  if OS == 1 { return -38; }
+  region r {
+    let z: [u8]@r = new(r, [u8], len(path) + 1);
+    for i in 0..len(path) { if path[i] == 0 { return -22; } }
+    copy(sub(z, 0, len(path)), path);
+    raw {
+      var n: i64 = -4;
+      while n == -4 { n = syscall(nr, -100, addr_ro(z), a, b); }
+      return n;
+    }
+  }
+}
+fn open_with[p](path: [u8]@p, flags: i64) -> own stream uses file {
+  raw { return to_stream(path_call(rt_nr(257, 56), path, flags | 524544, 420)); }     // openat, closed on exec, rw-r--r--
+}
+fn open_read[p](path: [u8]@p) -> own stream uses file { return open_with(path, 0); }
+fn open_write[p](path: [u8]@p) -> own stream uses file { return open_with(path, 577); }    // created or emptied
+fn open_append[p](path: [u8]@p) -> own stream uses file { return open_with(path, 1089); }
+fn open_new[p](path: [u8]@p) -> own stream uses file { return open_with(path, 193); }      // must not exist yet
+fn file_size[s](s: stream@s) -> i64 {
+  region r {
+    let st: [i64]@r = new(r, [i64], 32);
+    raw {
+      let f: i64 = stream_id(s);
+      if f < 0 { return f; }
+      if OS == 1 { return -38; }
+      let e: i64 = syscall(rt_nr(5, 80), f & 4294967295, addr(st));
+      if e < 0 { return e; }
+    }
+    return st[6];
+  }
+}
+fn seek[s](s: stream@s, at: i64) -> i64 {
+  raw {
+    let f: i64 = stream_id(s);
+    if f < 0 { return f; }
+    if OS == 1 { return -38; }
+    return syscall(rt_nr(8, 62), f & 4294967295, at, 0);
+  }
+}
+// Waits until everything written has reached the disk.
+fn sync[s](s: stream@s) -> i64 {
+  raw {
+    let f: i64 = stream_id(s);
+    if f < 0 { return f; }
+    if OS == 1 { return -38; }
+    return syscall(rt_nr(74, 82), f & 4294967295);
+  }
+}
+fn remove_file[p](path: [u8]@p) -> i64 uses file { raw { return path_call(rt_nr(263, 35), path, 0, 0); } }
+fn make_dir[p](path: [u8]@p) -> i64 uses file { raw { return path_call(rt_nr(258, 34), path, 493, 0); } }
+fn rename_file[a, b](from: [u8]@a, to: [u8]@b) -> i64 uses file {
+  region r {
+    let z: [u8]@r = new(r, [u8], len(to) + 1);
+    for i in 0..len(to) { if to[i] == 0 { return -22; } }
+    copy(sub(z, 0, len(to)), to);
+    raw { return path_call(rt_nr(264, 38), from, -100, addr_ro(z)); }
+  }
+}
+// Replaces a file in one step: readers see the old contents or the new, never a part, even after a
+// power cut. Returns 0, or the error.
+fn save_file[p, d](path: [u8]@p, data: [u8]@d) -> i64 uses file {
+  region r {
+    let t: [u8]@r = new(r, [u8], len(path) + 4);
+    copy(sub(t, 0, len(path)), path);
+    copy(sub(t, len(path), 4), ".tmp");
+    let f: own stream = open_write(t);
+    var e: i64 = 0;
+    borrow s: stream@b = f { e = send_all(s, data); if e == 0 { e = sync(s); } }
+    drop(f);
+    if e == 0 { e = rename_file(t, path); }
+    if e < 0 { let _: i64 = remove_file(t); }
+    return e;
+  }
+}
+
+// ---- command line ----
+fn arg_count() -> i64 uses read { raw { if RT_SP == 0 { return 0; } return peek(i64, RT_SP); } }
+// Argument i as a copy in r; 0 is the program's own name.
+fn arg(r: region, i: i64) -> [u8]@r uses read
+  requires ((i >= 0) && (i < arg_count()))
+{
+  raw {
+    let p: i64 = peek(i64, (RT_SP + 8) + (i * 8));
+    var n: i64 = 0;
+    while peek(u8, p + n) != 0 { n = n + 1; }
+    let a: [u8]@r = new(r, [u8], n);
+    for j in 0..n { a[j] = peek(u8, p + j); }
+    return a;
+  }
+}

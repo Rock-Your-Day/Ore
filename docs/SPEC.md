@@ -40,6 +40,8 @@ Build: `tools/ore build -o out FILE...`, run: `tools/ore run FILE...`.
 | `own [T]` | heap block with one owner |
 | `rc [T]` | heap block with counted owners |
 | `region` | a region handle, only as a parameter |
+| `own stream` | an open file or connection with one owner |
+| `stream@r` | a borrowed view of one, enough to read and write |
 
 `T` is `i64 i32 i8 u8 f32` or a struct. `i32 i8 u8` exist only in memory: loading widens to `i64`,
 storing keeps the low bits. `bool` and `vf32` cannot be elements. No value converts by itself:
@@ -148,6 +150,39 @@ Choose: `region` for working memory, `own` for a result with one user, `rc` when
 
 Structs live in arrays only: `a[i].x`, `a[i].x = 1.0;`.
 
+## Several cores
+
+```ore
+fn squares[a, b](out: [f32]@a, in_: [f32]@b)
+  requires (len(out) == len(in_))
+{
+  let items: i64 = (len(out) + 999) / 1000;
+  parallel i in 0..items split part: [f32]@p = out step 1000 {
+    for j in 0..len(part) { let x: f32 = in_[(i * 1000) + j]; part[j] = x * x; }
+  }
+}
+```
+
+The body runs once per item, on any core and in any order; the block ends when all items are done.
+`split NAME: [T]@REGION = SLICE step W` gives item `i` the elements from `i * W`, `W` of them (the last
+item may get fewer). Several `split` clauses may follow each other. The range starts at `0`.
+
+Data races cannot happen, and results do not depend on the number of cores:
+
+- A body can write only to its split parts and to memory it allocates itself. Writing to anything else
+  outside, also through a function it calls, is error 34. Everything outside can be read.
+- Outside variables are copies: they cannot be assigned. Owned values cannot be used, only views of
+  them borrowed before the block. `return` is not allowed.
+- The items must cover each split slice exactly, and split memory must not be reachable another way: through
+  another split, a view the body names, or a global that it or its callees name. This is checked
+  when the block starts and stops the program otherwise.
+- If items fail, the failure of the lowest item is reported. A block inside another runs on one core.
+- To add up results, let each item write its own element and add them after the block.
+
+Make items big enough to matter: starting a block costs about a microsecond. A body may use the
+permissions of its function; the order of what it reads, prints or logs is then not fixed.
+On bare machines a block runs on one core. Kernels cannot contain one.
+
 ## Permissions and contracts
 
 ```ore
@@ -160,15 +195,17 @@ fn percent(x: i64, all: i64) -> i64
 }
 ```
 
-Permissions: `read` (input), `write` (output), `clock`, `sys` (system calls). A function must list
-every permission that it or anything it calls needs, so its first line shows all it can do.
+Permissions: `read` (input, arguments), `write` (output), `file` (open, change or delete files), `net` (open
+connections), `clock`, `sys` (other system calls). A function must list every permission that it or
+anything it calls needs, so its first line shows all it can do. Using a stream that someone else
+opened needs no permission: the stream parameter shows it.
 `log(bytes)` (error output), `assert(condition)` and `exit(code)` need none.
 
 ## Built-in functions
 
 | Call | Result |
 |---|---|
-| `read(0, buf)` / `write(1, buf)` | bytes transferred, 0 at the end, negative on error |
+| `read(0, buf)` / `write(1, buf)` | standard input and output: bytes transferred, 0 at the end, negative on error |
 | `clock()` | nanoseconds; 0 on bare machines |
 | `min max abs sqrt` | `min(a,b)` is exactly `a < b ? a : b`, also for floats and vectors |
 | `bits(x)` `from_bits(i)` | the raw bits of an `f32` |
@@ -176,7 +213,7 @@ every permission that it or anything it calls needs, so its first line shows all
 | `splat(x)` `vsum(v)` | vector from one float; sum of a vector |
 | `fma(a, b, c)` | `(a * b) + c`, rounded once |
 
-Library: `print(slice)`, `print_int(i)`, `print_f32(x, places)` are always present.
+Library: `print(slice)`, `print_int(i)`, `print_f32(x, places)`, `log_int(i)` are always present.
 `lib/math.ore`: `exp ln vexp softmax rng_next rng_f32`. `lib/linalg.ore`: `gemm gemm_ta gemm_tb gemv
 transpose`. `lib/amx.ore`: `amx_on gemm_i8`.
 
@@ -193,6 +230,67 @@ fn dot[a, b](x: [f32]@a, y: [f32]@b) -> f32 requires (len(x) == len(y)) {
   return t;
 }
 ```
+
+## Files and network
+
+Build with `lib/io.ore`, and `lib/net.ore` for the network. Opening never stops the program: a stream that
+failed to open is still a stream, must still be dropped, and everything done with it returns the
+error. Errors are negative system numbers: -2 not found, -11 time limit, -13 not permitted, -17 exists,
+-38 not on this target (bare machines have no files or network).
+
+```ore
+//+ lib/io.ore
+//+ lib/net.ore
+fn count_lines[p](path: [u8]@p) -> i64 uses file {
+  let f: own stream = open_read(path);
+  var lines: i64 = 0;
+  region r {
+    let buf: [u8]@r = new(r, [u8], 4096);
+    borrow s: stream@b = f {                      // look at the stream without giving it up
+      while true {
+        let n: i64 = recv(s, buf);                // bytes read, 0 at the end, negative on error
+        if n < 0 { lines = n; }
+        if n <= 0 { break; }
+        for i in 0..n { if buf[i] == '\n' { lines = lines + 1; } }
+      }
+    }
+  }
+  drop(f);                                        // closes it; forgetting this is an error
+  return lines;
+}
+fn greet[c](to: stream@c) -> i64 { return send_all(to, "hello\n"); }
+fn server() uses net {
+  let l: own stream = listen(ip(127, 0, 0, 1), 8080);
+  borrow s: stream@b = l {
+    parallel w in 0..4 {                          // up to four connections at once
+      let c: own stream = accept(s, 5000);        // nothing done with it may take over 5000 ms
+      borrow p: stream@q = c { let _: i64 = greet(p); }
+      drop(c);
+    }
+  }
+  drop(l);
+}
+```
+
+| `lib/io.ore` | |
+|---|---|
+| `open_read(path)` `open_write(path)` `open_append(path)` `open_new(path)` | `own stream`; `open_write` empties the file, `open_new` fails if it exists |
+| `stream_error(s)` | 0, or why it did not open |
+| `recv(s, buf)` `send(s, data)` | some bytes; returns how many |
+| `recv_all(s, buf)` `send_all(s, data)` | until full or the end, returns how many; everything, returns 0 or the error |
+| `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
+| `save_file(path, data)` | replaces a file in one step |
+| `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
+| `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
+
+| `lib/net.ore` | TCP over IPv4 |
+|---|---|
+| `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |
+| `listen(address, port)` `accept(s, ms)` | `ip(127, 0, 0, 1)`: this machine only, `ip(0, 0, 0, 0)`: every network |
+| `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
+| `set_timeout(s, ms)` `local_port(s)` | |
+
+Connections are not encrypted.
 
 ## Kernels
 
@@ -214,8 +312,11 @@ The file must have exactly the declared size.
 ## Unchecked code
 
 `raw { }` allows `peek(T, address)`, `poke(T, address, v)`, `addr(a)`, `forge([T]@r, address, n)`,
-`syscall(n, ...)`, `outb`, `inb`. Nothing in it is checked. The runtime needs it; programs should not.
-Search for `raw` to find every place where safety depends on review.
+`syscall(n, ...)`, `outb`, `inb`, `to_stream(number)`, `stream_id(s)`, `atomic_add(address, v)`,
+`atomic_swap(address, v)`, `pause()`, `entry(function)`, `invoke(address, i64, i64)`, `stack_top()`, and the
+runtime's own names `rt_...` and `RT_...`. Nothing in it is checked. The runtime needs it; programs should not.
+Search for `raw` to find every place where safety depends on review. For the rules of parallel blocks
+`addr(a)` counts as a write to `a`; use `addr_ro(a)` for memory that is only read. `poke` is not seen at all.
 
 ## Errors
 
@@ -232,9 +333,10 @@ Search for `raw` to find every place where safety depends on review.
 | 7 region out of scope | 15 no such field | 23 bad character | 31 constant divided by zero |
 | 8 already moved | 16 wrong number of arguments | 24 bad number | 32 owned values need `let` |
 
-33: the function returns nothing. While running: `trap: <reason> in <function> line <n>`, exit code 134.
+33: the function returns nothing. 34: not allowed in a parallel block. While running: `trap: <reason> in <function> line <n>`, exit code 134.
 
 ## Reserved words
 
-All type, statement and built-in names above, plus `step in static true false result main payload`.
+All type, statement, permission and built-in names above, plus `step in static true false result main
+payload split`.
 They cannot be used as names for anything else.

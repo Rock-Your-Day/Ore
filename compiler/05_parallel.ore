@@ -6,7 +6,7 @@
 // Why no data race is possible: a body can only write to its own pieces and to memory it allocates
 // itself (anything else is error 34, also through calls), pieces of one view never overlap, and
 // each split view is checked at run time to be apart from every other split view, every outside
-// view the body names, and every global the body or its callees name.
+// view the body names, every global the body or its callees name, and all text literals.
 global CPB: [i64: 4096];     // per body: first captured name, number of them
 global CPC: [i64: 4096];
 global CPN: [i64: 32768];    // name
@@ -20,6 +20,7 @@ global CPX: [i64: 32768];
 global CPL: [i64: 32768];    // known range of an integer
 global CPH: [i64: 32768];
 global NCP: i64;
+global LITN: i64;            // end of the text literals, which come first in the data segment
 global PSP: [i64: 16];       // split views being parsed: address, bytes, source name
 global PSQ: [i64: 16];
 global PSN: [i64: 16];
@@ -212,6 +213,8 @@ fn s_parallel() {
   CPC[f] = NCP - first;
   if PASS == 1 { fxcall(f); }
   else {
+    i = 0;
+    while i < ns { apart(PSP[i], PSQ[i], kc(DBASE), kc(LITN)); i = i + 1; }
     // globals the body or its callees name, now that they are known
     var g: i64 = 0;
     while g < NV {

@@ -11,7 +11,10 @@ static void gemm(float *restrict c, const float *restrict a, const float *restri
 }
 #else
 typedef float V __attribute__((vector_size(64), aligned(4)));
-enum { KC = 256, MC = 240, MR = 6, NR = 32 };
+#ifndef ROWS
+#define ROWS 240
+#endif
+enum { KC = 256, MC = ROWS, MR = 6, NR = 32 };   // -fopenmp -DROWS=48: all cores
 static void kern(int kc, const float *a, const float *b, float *c, int ld) {
   V x[MR][2] = {0};
   for (int k = 0; k < kc; k++, a += MR, b += NR) {
@@ -22,10 +25,13 @@ static void kern(int kc, const float *a, const float *b, float *c, int ld) {
   for (int r = 0; r < MR; r++) { *(V *)(c + r*ld) += x[r][0]; *(V *)(c + r*ld + 16) += x[r][1]; }
 }
 static float pa[(MC + MR) * KC] __attribute__((aligned(64))), pb[(2048 + NR) * KC] __attribute__((aligned(64)));
+#pragma omp threadprivate(pa)
 static void gemm(float *c, const float *a, const float *b, int n) {
   for (int pc = 0; pc < n; pc += KC) {
     int kc = n - pc < KC ? n - pc : KC;
+    #pragma omp parallel for schedule(dynamic, 4) if (n > 128)
     for (int j = 0; j < n; j += NR) for (int l = 0; l < kc; l++) for (int q = 0; q < NR; q++) pb[j*KC + l*NR + q] = j+q < n ? b[(pc+l)*n + j+q] : 0;
+    #pragma omp parallel for schedule(dynamic) if (n > 128)
     for (int ic = 0; ic < n; ic += MC) {
       int mc = n - ic < MC ? n - ic : MC;
       for (int i = 0; i < mc; i += MR) for (int r = 0; r < MR; r++) for (int l = 0; l < kc; l++) pa[i*KC + l*MR + r] = i+r < mc ? a[(ic+i+r)*n + pc+l] : 0;

@@ -1,0 +1,34 @@
+//@examples/fetch.ore
+// Fetches a page over plain HTTP and writes the reply to standard output.
+//   tools/ore build -o fetch lib/io.ore lib/net.ore examples/fetch.ore && ./fetch localhost 8080 /
+fn fail[a](what: [u8]@a, e: i64) -> i64 { log(what); log(": error "); log_int(e); log("\n"); return 1; }
+fn main() -> i64 uses read, write, file, net {
+  region r {
+    if arg_count() != 4 { log("usage: fetch HOST PORT PATH\n"); return 2; }
+    let host: [u8]@r = arg(r, 1);
+    var port: i64 = 0;
+    let digits: [u8]@r = arg(r, 2);
+    for i in 0..len(digits) { if port < 65536 { port = (port * 10) + (digits[i] - '0'); } }
+    if (port < 1) || (port > 65535) { log("bad port\n"); return 2; }
+    let addr4: i64 = resolve(host);
+    if addr4 < 0 { return fail(host, addr4); }
+    let c: own stream = connect(addr4, port, 10000);
+    var e: i64 = 0;
+    borrow s: stream@b = c {
+      e = send_all(s, "GET ");
+      if e == 0 { e = send_all(s, arg(r, 3)); }
+      if e == 0 { e = send_all(s, " HTTP/1.1\r\nHost: "); }
+      if e == 0 { e = send_all(s, host); }
+      if e == 0 { e = send_all(s, "\r\nConnection: close\r\n\r\n"); }
+      let buf: [u8]@r = new(r, [u8], 65536);
+      while e == 0 {
+        let n: i64 = recv(s, buf);
+        if n == 0 { break; }
+        if n < 0 { e = n; } else { print(sub(buf, 0, n)); }
+      }
+    }
+    drop(c);
+    if e < 0 { return fail(host, e); }
+    return 0;
+  }
+}

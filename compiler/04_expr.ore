@@ -333,7 +333,13 @@ fn rawty() -> i64 {
 }
 fn b_raw(k: i64) {
   needraw();
-  if k == K_ADDR { expr(); toslice(); eat(')'); setv(Y_I64, ER); return; }
+  if (k == K_ADDR) || (k == K_ADDR_RO) {
+    // addr counts as a write to the memory, since a system call may fill it; addr_ro promises not to
+    expr(); toslice(); eat(')');
+    if k == K_ADDR { wrote(YR[ET]); }
+    setv(Y_I64, ER);
+    return;
+  }
   if k == K_ENTRY {
     // address of a function, for invoke
     let n: i64 = name();

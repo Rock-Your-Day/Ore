@@ -1,0 +1,64 @@
+//@tests/io/files.ore
+// Run by tests/io.py in an empty directory.
+fn show[a](what: [u8]@a, v: i64) uses write { print(what); print(" "); print_int(v); print("\n"); }
+fn check[p](path: [u8]@p) uses write, file {
+  let f: own stream = open_read(path);
+  region r {
+    borrow s: stream@b = f {
+      show("error", stream_error(s));
+      let n: i64 = file_size(s);
+      show("size", n);
+      let buf: [u8]@r = new(r, [u8], 64);
+      let got: i64 = recv_all(s, buf);
+      show("read", got);
+      if got > 0 { print(sub(buf, 0, got)); }
+      show("seek", seek(s, 2));
+      show("again", recv(s, sub(buf, 0, 3)));
+    }
+  }
+  drop(f);
+}
+fn main() -> i64 uses read, write, file {
+  region r {
+    for i in 1..arg_count() { let a: [u8]@r = arg(r, i); show(a, len(a)); }
+    check("missing");
+    show("save", save_file("a.txt", "hello file\n"));
+    check("a.txt");
+    let f: own stream = open_append("a.txt");
+    borrow s: stream@b = f { show("append", send_all(s, "more\n")); }
+    drop(f);
+    check("a.txt");
+    let g: own stream = open_new("a.txt");
+    borrow s: stream@b = g { show("new", stream_error(s)); show("send", send(s, "x")); }
+    drop(g);
+    show("dir", make_dir("d"));
+    show("dir", make_dir("d"));
+    show("rename", rename_file("a.txt", "d/b.txt"));
+    check("d/b.txt");
+    check("d");
+    check("bad\0name");
+    show("rename", rename_file("d/b.txt", "x\0y"));
+    show("save", save_file("nowhere/x", "1"));
+    // big enough to need many system calls, written and read back in pieces by every core
+    let n: i64 = 10000000;
+    let big: [i32]@r = new(r, [i32], n);
+    for i in 0..n { big[i] = i * 7; }
+    show("big", save_file("big", bytes(big)));
+    let back: [i32]@r = new(r, [i32], n);
+    parallel i in 0..10 split p: [i32]@p_ = back step 1000000 {
+      let h: own stream = open_read("big");
+      borrow s: stream@b = h { if seek(s, i * 4000000) >= 0 { let _: i64 = recv_all(s, bytes(p)); } }
+      drop(h);
+    }
+    var same: i64 = 0;
+    for i in 0..n { if back[i] == big[i] { same = same + 1; } }
+    show("same", same);
+    // 5000 opens: every drop must really close, or the process runs out of descriptors
+    var bad: i64 = 0;
+    for i in 0..5000 { let h: own stream = open_read("big"); borrow s: stream@b = h { if stream_error(s) != 0 { bad = bad + 1; } } drop(h); }
+    show("bad", bad);
+    show("remove", remove_file("big"));
+    show("remove", remove_file("big"));
+  }
+  return 0;
+}

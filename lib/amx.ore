@@ -33,17 +33,20 @@ fn gemm_i8[c, a, b](c: [i32]@c, a: [i8]@a, b: [i8]@b, m: i64, k: i64, n: i64)
   requires (((((m > 0) && (n > 0)) && (k > 0)) && (len(c) >= (m * n))) && ((len(a) >= (m * k)) && (len(b) >= (k * n))))
 {
   region w {
-    let nb: i64 = (n + 63) >> 6;
-    let pb: [i8]@w = new(w, [i8], (nb * 64) * AK);
+    // rows of C and columns of B per item; small products stay on one core
+    let big: bool = ((m * n) * min(k, AK)) > 4000000;
     var rows: i64 = 512;
-    if ((m * n) * min(k, AK)) > 4000000 { rows = 64; }
+    var cols: i64 = (n + 63) & -64;
+    if big { rows = 64; cols = 64; }
+    let nb: i64 = ((n + cols) - 1) / cols;
+    let pb: [i8]@w = new(w, [i8], (nb * cols) * AK);
     for pc in 0..k step AK {
       let kc: i64 = min(k - pc, AK);
       let depth: i64 = (kc + 63) & -64;
       // B: groups of four consecutive rows interleaved, 16 columns per panel
-      parallel g in 0..nb split part: [i8]@part_ = pb step 64 * AK {
-        for j in (g * 64)..min(n, (g + 1) * 64) step 16 {
-          let d: [i8]@part_ = sub(part, (j - (g * 64)) * AK, 16 * AK);
+      parallel g in 0..nb split part: [i8]@part_ = pb step cols * AK {
+        for j in (g * cols)..min(n, (g + 1) * cols) step 16 {
+          let d: [i8]@part_ = sub(part, (j - (g * cols)) * AK, 16 * AK);
           let w16: i64 = min(16, n - j);
           for p in 0..kc {
             let s: [i8]@b = sub(b, ((pc + p) * n) + j, w16);

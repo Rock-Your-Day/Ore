@@ -1,0 +1,250 @@
+//@lib/net.ore
+// TCP over IPv4, and name lookup. Needs lib/io.ore. Addresses are integers: ip(127, 0, 0, 1).
+// Every connection has a time limit, so a silent peer cannot hold the program forever: when it is
+// over, recv and send return -11.
+const SOCK: i64 = 4294967296;             // marks a stream as a socket
+fn ip(a: i64, b: i64, c: i64, d: i64) -> i64
+  requires ((((a & 255) == a) && ((b & 255) == b)) && (((c & 255) == c) && ((d & 255) == d)))
+{ return (((a << 24) | (b << 16)) | (c << 8)) | d; }
+// "10.0.0.1" as an address, or -1.
+fn parse_ip[t](t: [u8]@t) -> i64 {
+  var v: i64 = 0; var part: i64 = -1; var dots: i64 = 0;
+  for i in 0..len(t) {
+    if (t[i] >= '0') && (t[i] <= '9') {
+      if part == 0 { return -1; }          // no leading zeros: some programs read those as octal
+      part = (max(part, 0) * 10) + (t[i] - '0');
+      if part > 255 { return -1; }
+    }
+    else {
+      if (t[i] != '.') || ((part < 0) || (dots == 3)) { return -1; }
+      v = (v << 8) | part; part = -1; dots = dots + 1;
+    }
+  }
+  if (part < 0) || (dots != 3) { return -1; }
+  return (v << 8) | part;
+}
+fn net_addr(r: region, addr4: i64, port: i64) -> [u8]@r {
+  let a: [u8]@r = new(r, [u8], 16);
+  a[0] = 2;
+  a[2] = port >> 8; a[3] = port;
+  for i in 0..4 { a[4 + i] = addr4 >> (24 - (i * 8)); }
+  return a;
+}
+fn net_option[s, v](s: stream@s, level: i64, name: i64, value: [i64]@v) -> i64 {
+  raw {
+    if stream_id(s) < 0 { return stream_id(s); }
+    return syscall(rt_nr(54, 208), stream_id(s) & 4294967295, level, name, addr_ro(value), min(len(value) * 8, 16));
+  }
+}
+// Longest time that one recv, send, accept or connect may take. 0 means no limit.
+fn set_timeout[s](s: stream@s, ms: i64) -> i64 requires (ms >= 0) {
+  region r {
+    let t: [i64]@r = new(r, [i64], 2);
+    t[0] = ms / 1000; t[1] = (ms % 1000) * 1000;
+    let e: i64 = net_option(s, 1, 20, t);
+    if e < 0 { return e; }
+    return net_option(s, 1, 21, t);
+  }
+}
+fn net_socket(kind: i64) -> own stream uses net {
+  if OS == 1 { raw { return to_stream(-38); } }
+  raw {
+    let f: i64 = syscall(rt_nr(41, 198), 2, kind | 524288, 0);
+    if f < 0 { return to_stream(f); }
+    return to_stream(f | SOCK);
+  }
+}
+fn net_call[s, a](nr: i64, s: stream@s, a: [u8]@a) -> i64 {
+  raw {
+    if stream_id(s) < 0 { return stream_id(s); }
+    return syscall(nr, stream_id(s) & 4294967295, addr_ro(a), len(a));
+  }
+}
+fn connect(addr4: i64, port: i64, ms: i64) -> own stream uses net { return net_connect(1, addr4, port, ms); }
+fn net_connect(kind: i64, addr4: i64, port: i64, ms: i64) -> own stream uses net
+  requires (((port > 0) && (port < 65536)) && ((addr4 >= 0) && (addr4 < 4294967296)))
+{
+  let f: own stream = net_socket(kind);
+  var e: i64 = 0;
+  borrow s: stream@b = f {
+    e = set_timeout(s, ms);
+    region r {
+      let one: [i64]@r = new(r, [i64], 1);
+      one[0] = 1;
+      if (e == 0) && (kind == 1) { e = net_option(s, 6, 1, one); }        // send small packets at once
+      if e == 0 { raw { e = net_call(rt_nr(42, 203), s, net_addr(r, addr4, port)); } }
+    }
+  }
+  if e == 0 { return f; }
+  drop(f);
+  if e == -115 { e = -11; }                // "in progress" here means the time limit was reached
+  raw { return to_stream(e); }
+}
+// Accepts connections on one of this machine's addresses; ip(0, 0, 0, 0) means all of them,
+// ip(127, 0, 0, 1) only this machine itself. Port 0 picks a free one: see local_port.
+fn listen(addr4: i64, port: i64) -> own stream uses net
+  requires (((port >= 0) && (port < 65536)) && ((addr4 >= 0) && (addr4 < 4294967296)))
+{
+  let f: own stream = net_socket(1);
+  var e: i64 = 0;
+  borrow s: stream@b = f {
+    region r {
+      let one: [i64]@r = new(r, [i64], 1);
+      one[0] = 1;
+      e = net_option(s, 1, 2, one);
+      if e == 0 { raw { e = net_call(rt_nr(49, 200), s, net_addr(r, addr4, port)); } }
+      if e == 0 { raw { e = syscall(rt_nr(50, 201), stream_id(s) & 4294967295, 1024); } }
+    }
+  }
+  if e == 0 { return f; }
+  drop(f);
+  raw { return to_stream(e); }
+}
+// Waits for the next connection; ms is the time limit for everything done with it.
+fn accept[l](l: stream@l, ms: i64) -> own stream {
+  var e: i64 = 0;
+  raw {
+    let f: i64 = stream_id(l);
+    if f < 0 { return to_stream(f); }
+    e = -4;
+    // interrupted, or the client had already gone: wait for the next one
+    while (e == -4) || (e == -103) { e = syscall(rt_nr(288, 242), f & 4294967295, 0, 0, 524288); }
+    if e < 0 { return to_stream(e); }
+    let c: own stream = to_stream(e | SOCK);
+    borrow s: stream@b = c {
+      e = set_timeout(s, ms);
+      region r {
+        let one: [i64]@r = new(r, [i64], 1);
+        one[0] = 1;
+        if e == 0 { e = net_option(s, 6, 1, one); }
+      }
+    }
+    if e == 0 { return c; }
+    drop(c);
+    return to_stream(e);
+  }
+}
+fn local_port[s](s: stream@s) -> i64 {
+  region r {
+    let a: [u8]@r = new(r, [u8], 16);
+    let n: [i32]@r = new(r, [i32], 1);
+    n[0] = 16;
+    raw {
+      if stream_id(s) < 0 { return stream_id(s); }
+      let e: i64 = syscall(rt_nr(51, 204), stream_id(s) & 4294967295, addr(a), addr(n));
+      if e < 0 { return e; }
+    }
+    return (a[2] << 8) | a[3];
+  }
+}
+
+// ---- names ----
+// The IPv4 address of a host name such as "example.com", or an error; -2 means it has none.
+// Asks the name servers in /etc/resolv.conf; /etc/hosts is not consulted.
+fn resolve[n](name: [u8]@n) -> i64 uses file, net {
+  let direct: i64 = parse_ip(name);
+  if direct >= 0 { return direct; }
+  if (len(name) == 9) && starts(name, "localhost") { return ip(127, 0, 0, 1); }
+  region r {
+    let conf: [u8]@r = new(r, [u8], 4096);
+    let f: own stream = open_read("/etc/resolv.conf");
+    var got: i64 = 0;
+    borrow s: stream@b = f { got = recv_all(s, conf); }
+    drop(f);
+    if got < 0 { return got; }
+    // every line "nameserver <address>"
+    var e: i64 = -2;
+    var i: i64 = 0;
+    while i < got {
+      var z: i64 = i;
+      while (z < got) && (conf[z] != '\n') { z = z + 1; }
+      if ((z - i) > 11) && starts(sub(conf, i, z - i), "nameserver ") {
+        var a: i64 = i + 11;
+        while (a < z) && (conf[a] == ' ') { a = a + 1; }
+        var b: i64 = a;
+        while (b < z) && (conf[b] > ' ') { b = b + 1; }
+        let server: i64 = parse_ip(sub(conf, a, b - a));
+        if server >= 0 {
+          e = resolve_at(server, 53, name);
+          if (e >= 0) || (e == -2) { return e; }
+        }
+      }
+      i = z + 1;
+    }
+    return e;
+  }
+}
+fn starts[a, b](t: [u8]@a, with: [u8]@b) -> bool {
+  if len(t) < len(with) { return false; }
+  for i in 0..len(with) { if t[i] != with[i] { return false; } }
+  return true;
+}
+// Asks one name server (DNS over UDP). The answer comes from outside, so nothing in it is trusted.
+fn resolve_at[n](server: i64, port: i64, name: [u8]@n) -> i64 uses net {
+  if (len(name) == 0) || (len(name) > 253) { return -22; }
+  for i in 0..len(name) { if (name[i] <= ' ') || (name[i] > '~') { return -22; } }
+  region r {
+    let q: [u8]@r = new(r, [u8], 18 + len(name));
+    // a random number that the answer must repeat, one question, recursion wanted
+    raw { if syscall(rt_nr(318, 278), addr(q), 2, 0) != 2 { return -5; } }
+    q[2] = 1; q[5] = 1;
+    var at: i64 = 12;                      // where the length of the current label goes
+    for i in 0..(len(name) + 1) {
+      if (i == len(name)) || (name[min(i, len(name) - 1)] == '.') {
+        let l: i64 = (13 + i) - (at + 1);
+        if l > 63 { return -22; }
+        if (l == 0) && (i < len(name)) { return -22; }
+        q[at] = l;
+        at = 13 + i;
+      }
+      else { q[13 + i] = name[i]; }
+    }
+    // a name ending in a dot has its final empty label already
+    var end: i64 = at + 1;
+    if q[at - 1] == 0 { end = at; }
+    q[end + 1] = 1; q[end + 3] = 1;        // address record, internet
+    let ask: [u8]@r = sub(q, 0, end + 4);
+    let a: [u8]@r = new(r, [u8], 4096);
+    var e: i64 = -11;
+    for try in 0..3 {
+      let f: own stream = net_connect(2, server, port, 2000);
+      borrow s: stream@b = f {
+        e = send(s, ask);
+        if e >= 0 { e = recv(s, a); }
+      }
+      drop(f);
+      if e >= 0 { e = dns_answer(sub(a, 0, e), ask); if e != -74 { return e; } }
+    }
+    return e;
+  }
+}
+// First address in a DNS answer to 'ask'; -2 if the name has none, -74 if it is not a valid answer.
+fn dns_answer[a, q](a: [u8]@a, ask: [u8]@q) -> i64 {
+  let n: i64 = len(a);
+  if n < len(ask) { return -74; }
+  if ((a[0] != ask[0]) || (a[1] != ask[1])) || ((a[2] & 128) == 0) { return -74; }
+  for i in 12..len(ask) {
+    // the question must be ours; servers may change the case of letters
+    var x: i64 = a[i]; var y: i64 = ask[i];
+    if (x >= 'A') && (x <= 'Z') { x = x + 32; }
+    if (y >= 'A') && (y <= 'Z') { y = y + 32; }
+    if x != y { return -74; }
+  }
+  if (a[3] & 15) == 3 { return -2; }
+  if (a[3] & 15) != 0 { return -5; }
+  var p: i64 = len(ask);
+  for k in 0..((a[6] << 8) | a[7]) {
+    // owner name: labels, ended by a zero or by a two-byte reference to an earlier name
+    while (p < n) && ((a[p] > 0) && (a[p] < 64)) { p = (p + a[p]) + 1; }
+    if p >= n { return -74; }
+    if a[p] >= 192 { p = p + 2; } else { if a[p] != 0 { return -74; } p = p + 1; }
+    if (p + 10) > n { return -74; }
+    let size: i64 = (a[p + 8] << 8) | a[p + 9];
+    if ((p + 10) + size) > n { return -74; }
+    if (((a[p] == 0) && (a[p + 1] == 1)) && ((a[p + 2] == 0) && (a[p + 3] == 1))) && (size == 4) {
+      return ip(a[p + 10], a[p + 11], a[p + 12], a[p + 13]);
+    }
+    p = (p + 10) + size;
+  }
+  return -2;
+}

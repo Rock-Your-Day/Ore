@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Files and networking against independent peers written in Python. Usage: tests/io.py [target ...]"""
+import concurrent.futures as cf, os, random, socket, struct, subprocess, sys, tempfile, threading, time
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"]}
+if "avx512f" not in open("/proc/cpuinfo").read(): del T["x86_avx512 linux"]
+tmp = tempfile.mkdtemp(); fails = 0
+def ok(good, what, got=""):
+    global fails
+    print(("ok  " if good else "BAD ") + what + ("" if good else f"\n{got}")); fails += not good
+def build(t, name):
+    out = f"{tmp}/{name}-{t.replace(' ', '-')}"
+    subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, root + "/lib/io.ore", root + "/lib/net.ore", f"{root}/tests/io/{name}.ore"], check=True)
+    return T[t] + [out]
+def run(cmd, *a, cwd=None):
+    r = subprocess.run(cmd + list(a), capture_output=True, timeout=60, cwd=cwd); return r.returncode, r.stdout.decode(errors="replace") + r.stderr.decode(errors="replace")
+FILES = """one 3
+two words 9
+error -2
+size -2
+read -2
+seek -2
+again -2
+save 0
+error 0
+size 11
+read 11
+hello file
+seek 2
+again 3
+append 0
+error 0
+size 16
+read 16
+hello file
+more
+seek 2
+again 3
+new -17
+send -17
+dir 0
+dir -17
+rename 0
+error 0
+size 16
+read 16
+hello file
+more
+seek 2
+again 3
+"""
+AFTER = "seek 2\nagain -21\nerror -22\nsize -22\nread -22\nseek -22\nagain -22\nrename -22\nsave -2\nbig 0\nsame 10000000\nbad 0\nremove 0\nremove -2\n"
+def dns(sock, answers):
+    while True:
+        try: q, who = sock.recvfrom(4096)
+        except OSError: return
+        name = b""; p = 12
+        while q[p]: name += q[p+1:p+1+q[p]] + b"."; p += q[p] + 1
+        for a in answers(q, name.decode()): sock.sendto(a, who)
+def answer(q, recs, rcode=0, **k):
+    h = bytes([q[0], q[1], 0x81, 0x80 | rcode]) + struct.pack(">HHHH", 1, len(recs), 0, 0)
+    return h + q[12:] + b"".join(recs)
+A = lambda a, name=b"\xc0\x0c": name + struct.pack(">HHIH", 1, 1, 60, 4) + bytes(a)
+def answers(q, n):
+    if n == "good.test.": return [answer(q, [A([10, 1, 2, 3])])]
+    if n == "alias.test.": return [answer(q, [b"\xc0\x0c" + struct.pack(">HHIH", 5, 1, 60, 6) + b"\x04good\xc0", b"\xc0\x0c" + struct.pack(">HHIH", 28, 1, 60, 16) + bytes(16), A([10, 9, 8, 7], b"\x04good\x04test\x00")])]
+    if n == "none.test.": return [answer(q, [], 3)]
+    if n == "empty.test.": return [answer(q, [])]
+    if n == "spoof.test.": return [bytes([q[0] ^ 1]) + answer(q, [A([6, 6, 6, 6])])[1:]] if q[1] & 3 else [answer(q, [A([10, 0, 0, 1])])]
+    if n == "refused.test.": return [answer(q, [], 5)]
+    # hostile: truncated anywhere, lengths and counts that lie, random bytes
+    g = bytearray(answer(q, [A([1, 2, 3, 4])] * 3)); r = random.Random(n)
+    for _ in range(r.randrange(1, 6)): g[r.randrange(4, len(g))] = r.choice([0, 1, 63, 64, 191, 192, 255, r.randrange(256)])
+    return [bytes(g[:r.choice([len(g), r.randrange(len(g))])])]
+def target(t):
+    f, n = build(t, "files"), build(t, "net")
+    d = tempfile.mkdtemp(); c, o = run(f, "one", "two words", cwd=d)
+    dirs = o[len(FILES):].split("\n", 2)      # a directory: opens, has some size, cannot be read
+    ok(c == 0 and o.startswith(FILES) and dirs[0] == "error 0" and dirs[1].startswith("size ") and dirs[2] == "read -21\n" + AFTER, f"{t}: files", o)
+    ok(open(d + "/d/b.txt").read() == "hello file\nmore\n" and sorted(os.listdir(d)) == ["d"], f"{t}: nothing left behind", os.listdir(d))
+    # Ore as a server: 100 Python clients, 8 at a time, up to 1 MB each way
+    p = subprocess.Popen(n + ["e", "0"], stdout=subprocess.PIPE); port = int(p.stdout.readline())
+    def client(i):
+        r = random.Random(i); data = r.randbytes(r.choice([1, 100, 70000, 1000000])); got = b""
+        s = socket.create_connection(("127.0.0.1", port), 30); th = threading.Thread(target=lambda: (s.sendall(data), s.shutdown(socket.SHUT_WR))); th.start()
+        while x := s.recv(65536): got += x
+        th.join(); s.close(); return got == data
+    with cf.ThreadPoolExecutor(8) as ex: good = sum(ex.map(client, range(100)))
+    ok(good == 100 and p.wait(30) == 0, f"{t}: echo server, 100 clients", good)
+    # Ore as a client: a peer that answers and leaves, one that stays silent, no peer
+    l = socket.create_server(("127.0.0.1", 0)); port = l.getsockname()[1]
+    def peer(): s, _ = l.accept(); x = s.recv(100); s.sendall(x.upper()); s.close()
+    th = threading.Thread(target=peer); th.start(); c, o = run(n, "c", str(port)); th.join()
+    ok((c, o) == (0, "error 0\nsend 0\nrecv 4\nPING\npeer gone\n"), f"{t}: client", (c, o))
+    t0 = time.time(); c, o = run(n, "t", str(port)); ok(c == 0 and "recv -11\n" in o and time.time() - t0 < 5, f"{t}: silent peer times out", o)
+    ok("error -98" in run(n, "l", str(port))[1], f"{t}: port in use"); l.close()
+    c, o = run(n, "c", str(port)); ok(c == 0 and "error -111\nsend -111\nrecv -111\n" in o, f"{t}: nobody listening", o)
+    # name lookup, with a server that lies
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+    threading.Thread(target=dns, args=(s, answers), daemon=True).start()
+    ip = lambda *a: int.from_bytes(bytes(a), "big")
+    want = {"good.test": ip(10, 1, 2, 3), "GOOD.test.": None, "alias.test": ip(10, 9, 8, 7), "none.test": -2, "empty.test": -2, "refused.test": -5, "a..b": -22, "x" * 64 + ".test": -22, "": -22, "a b": -22}
+    del want["GOOD.test."]
+    c, o = run(n, "d", str(port), *want); ok(o == "".join(f"{k} {v}\n" for k, v in want.items()), f"{t}: name lookup", o)
+    o = [run(n, "d", str(port), "spoof.test")[1] for _ in range(20)]; ok(not any(str(ip(6, 6, 6, 6)) in x for x in o), f"{t}: forged answers ignored", o)
+    c, o = run(n, "d", str(port), *[f"h{i}.test" for i in range(400)]); ok(c == 0 and o.count("\n") == 400, f"{t}: 400 hostile answers", o[-300:])
+    s.close()
+    want = {"1.2.3.4": ip(1, 2, 3, 4), "255.255.255.255": 2**32 - 1, "0.0.0.0": 0, "256.1.1.1": -1, "1.2.3": -1, "1.2.3.4.5": -1, "01.2.3.4": -1, "1..2.3": -1, "": -1, "1.2.3.4 ": -1, "99999999999999999999.1.1.1": -1}
+    c, o = run(n, "p", "0", *want); ok(o == "".join(f"{k} {v}\n" for k, v in want.items()), f"{t}: addresses", o)
+for t in sys.argv[1:] or T: target(t)
+sys.exit(fails > 0)

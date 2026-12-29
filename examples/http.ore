@@ -1,0 +1,125 @@
+//@examples/http.ore
+// A web server for the files of one directory, using every core.
+//   tools/ore build -o http lib/io.ore lib/net.ore examples/http.ore && ./http 8080 public
+// Listens on this machine only; serves GET and HEAD; one request per connection.
+// Its permissions show what it can do: it never uses more than these.
+fn number[a](t: [u8]@a) -> i64 {
+  var v: i64 = 0;
+  for i in 0..len(t) { if (t[i] < '0') || ((t[i] > '9') || (v > 99999)) { return -1; } v = (v * 10) + (t[i] - '0'); }
+  return v;
+}
+fn same[a, b](x: [u8]@a, y: [u8]@b) -> bool { return (len(x) == len(y)) && starts(x, y); }
+fn ends[a, b](t: [u8]@a, with: [u8]@b) -> bool { return (len(t) >= len(with)) && same(sub(t, max(len(t) - len(with), 0), min(len(with), len(t))), with); }
+// Only plain names: letters, digits and - _ . / where no part starts with a dot. That leaves no way
+// out of the directory and hides files like .git.
+fn safe[a](path: [u8]@a) -> bool {
+  if (len(path) == 0) || (path[0] != '/') { return false; }
+  for i in 1..len(path) {
+    let c: i64 = path[i];
+    let word: bool = (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || ((c >= '0') && (c <= '9'));
+    if (word == false) && (((c == '-') || (c == '_')) == false) {
+      if ((c == '.') || (c == '/')) == false { return false; }
+      if path[i - 1] == '/' { return false; }
+    }
+  }
+  return true;
+}
+fn kind[a](path: [u8]@a) -> [u8]@static {
+  if ends(path, ".html") { return "text/html; charset=utf-8"; }
+  if ends(path, ".txt") { return "text/plain; charset=utf-8"; }
+  if ends(path, ".css") { return "text/css"; }
+  if ends(path, ".js") { return "text/javascript"; }
+  if ends(path, ".png") { return "image/png"; }
+  if ends(path, ".svg") { return "image/svg+xml"; }
+  return "application/octet-stream";
+}
+// Appends t to buf at position at; returns the new position.
+fn add[a, b](buf: [u8]@a, at: i64, t: [u8]@b) -> i64 { copy(sub(buf, at, len(t)), t); return at + len(t); }
+fn reply[s, a, b](to: stream@s, status: [u8]@a, type: [u8]@b, size: i64) {
+  region r {
+    let h: [u8]@r = new(r, [u8], 512);
+    let digits: [u8]@r = new(r, [u8], 32);
+    let d: i64 = fmt_int(digits, size);
+    var n: i64 = add(h, 0, "HTTP/1.1 ");
+    n = add(h, n, status);
+    n = add(h, n, "\r\nContent-Type: ");
+    n = add(h, n, type);
+    n = add(h, n, "\r\nContent-Length: ");
+    n = add(h, n, sub(digits, d, 32 - d));
+    n = add(h, n, "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+    let _: i64 = send_all(to, sub(h, 0, n));
+  }
+}
+// Time limit for a whole request, so that a client sending a byte now and then cannot hold a core.
+fn late(start: i64, seconds: i64) -> bool uses clock { return (clock() - start) > (seconds * 1000000000); }
+fn serve[s, d](to: stream@s, dir: [u8]@d) uses file, clock {
+  region r {
+    let start: i64 = clock();
+    // the request must fit in 4 KB, as far as the end of its first line
+    let q: [u8]@r = new(r, [u8], 4096);
+    var n: i64 = 0; var end: i64 = -1;
+    while end < 0 {
+      if n == len(q) { reply(to, "414 URI Too Long", "text/plain", 0); return; }
+      let got: i64 = recv(to, sub(q, n, len(q) - n));
+      if (got <= 0) || late(start, 5) { return; }
+      for i in n..(n + got) { if (end < 0) && (q[i] == '\n') { end = i; } }
+      n = n + got;
+    }
+    let head: bool = starts(q, "HEAD ");
+    if (head || starts(q, "GET ")) == false { reply(to, "405 Method Not Allowed", "text/plain", 0); return; }
+    var a: i64 = 4; if head { a = 5; }
+    var z: i64 = a;
+    while (z < end) && ((q[z] > ' ') && (q[z] != '?')) { z = z + 1; }
+    let path: [u8]@r = sub(q, a, z - a);
+    if safe(path) == false { reply(to, "400 Bad Request", "text/plain", 0); return; }
+    let full: [u8]@r = new(r, [u8], (len(dir) + len(path)) + 10);
+    var m: i64 = add(full, 0, dir);
+    m = add(full, m, path);
+    if path[len(path) - 1] == '/' { m = add(full, m, "index.html"); }
+    let f: own stream = open_read(sub(full, 0, m));
+    borrow s: stream@b = f {
+      let size: i64 = file_size(s);
+      let buf: [u8]@r = new(r, [u8], 65536);
+      var k: i64 = recv(s, buf);             // fails for a directory
+      if (size < 0) || (k < 0) { reply(to, "404 Not Found", "text/plain", 0); }
+      else {
+        reply(to, "200 OK", kind(sub(full, 0, m)), size);
+        var left: i64 = size;                // never more than promised, even if the file grows
+        while (head == false) && ((k > 0) && (left > 0)) {
+          if (send_all(to, sub(buf, 0, min(k, left))) != 0) || late(start, 60) { break; }
+          left = left - k;
+          k = recv(s, buf);
+        }
+      }
+    }
+    drop(f);
+  }
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 3 { print("usage: http PORT DIRECTORY\n"); return 2; }
+    let port: i64 = number(arg(r, 1));
+    let dir: [u8]@r = arg(r, 2);
+    if (port < 0) || (port > 65535) { print("bad port\n"); return 2; }
+    let l: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow s: stream@b = l {
+      bad = stream_error(s);
+      if bad == 0 {
+        print("http://127.0.0.1:"); print_int(local_port(s)); print("/\n");
+        // each core answers one connection at a time; a client has 5 seconds to ask
+        // and 60 to take the answer
+        parallel w in 0..128 {
+          while true {
+            let c: own stream = accept(s, 5000);
+            borrow p: stream@q = c { serve(p, dir); }
+            drop(c);
+          }
+        }
+      }
+    }
+    drop(l);
+    print("cannot listen: error "); print_int(bad); print("\n");
+    return 1;
+  }
+}

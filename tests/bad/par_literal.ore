@@ -1,0 +1,4 @@
+//@par_literal.ore
+//! trap: parallel block can reach its split memory another way
+fn text() -> [u8]@static { return "abcdefgh"; }
+fn main() -> i64 { parallel i in 0..8 split c: [u8]@p = text() step 1 { c[0] = text()[(i + 1) & 7]; } return 0; }
