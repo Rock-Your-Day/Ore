@@ -1,4 +1,489 @@
 //@compiler/09_arm.ore
-fn a_fn(f: i64) { }
-fn a_entry() { }
-fn a_patchcall(at: i64, to: i64) { }
+// ARM64 code generation. Scratch: x16 x17 x15 and v29 v30 v31. x18 and x29 are never touched.
+// Results come back in x15 and x17, or v29; integer registers are preserved by the callee.
+const S0: i64 = 16;
+const S1: i64 = 17;
+const S2: i64 = 15;
+const SP: i64 = 31;
+const F0: i64 = 29;
+const F1: i64 = 30;
+const F2: i64 = 31;
+global AMR: i64;           // memory operand: base register and byte offset
+global AMO: i64;
+
+fn a3(op: i64, d: i64, n: i64, m: i64) { e4(((op + d) + (n * 32)) + (m * 65536)); }
+fn a_movi(r: i64, v: i64) {
+  // movz/movn, then movk for the other 16-bit pieces
+  let inv: bool = v < 0;
+  var skip16: i64 = 0;
+  if inv { skip16 = 65535; }
+  var first: i64 = 1;
+  var i: i64 = 0;
+  while i < 4 {
+    let p: i64 = (v >> (16 * i)) & 65535;
+    if (p != skip16) || ((i == 3) && (first == 1)) {
+      if first == 0 { e4(((4068474880 + r) + (p * 32)) + (i * 2097152)); }
+      else if inv { e4(((2457862144 + r) + ((65535 - p) * 32)) + (i * 2097152)); }
+      else { e4(((3531603968 + r) + (p * 32)) + (i * 2097152)); }
+      first = 0;
+    }
+    i = i + 1;
+  }
+}
+fn a_mov(d: i64, a: i64) { if d != a { a3(2852127712, d, 0, a); } }
+fn a_addi(d: i64, a: i64, k: i64, t: i64) {
+  // d = a + k; t is a scratch register different from a
+  if (k >= 0) && (k < 4096) { if (k != 0) || (d != a) { e4(((2432696320 + d) + (a * 32)) + (k * 1024)); } }
+  else if (k < 0) && (k > (0 - 4096)) { e4(((3506438144 + d) + (a * 32)) + ((0 - k) * 1024)); }
+  else {
+    a_movi(t, k);
+    if a == SP { a3(2334155744 - 992, d, a, t); } else { a3(2332033024, d, a, t); }
+  }
+}
+// Load or store with the current memory operand; op is the unsigned-offset form, sz the access size.
+fn a_ls(op: i64, r: i64, sz: i64) {
+  if ((AMO % sz) == 0) && ((AMO >= 0) && ((AMO / sz) < 4096)) {
+    e4(((op + r) + (AMR * 32)) + ((AMO / sz) * 1024));
+    return;
+  }
+  var t: i64 = S0;
+  if AMR == S0 { t = S1; }
+  a_addi(t, AMR, AMO, t);
+  e4((op + r) + (t * 32));
+}
+fn a_slot(v: i64) { AMR = SP; AMO = SPB + ((VLOC[v] - 100) * 8); }
+fn a_ri(v: i64, s: i64) -> i64 {
+  if VK[v] == 1 { a_movi(s, VLO[v]); return s; }
+  if VLOC[v] >= 100 { a_slot(v); a_ls(4181721088, s, 8); return s; }
+  return VLOC[v];
+}
+fn a_done(v: i64, r: i64) { if VLOC[v] >= 100 { a_slot(v); a_ls(4177526784, r, 8); } }
+fn a_fmov(d: i64, a: i64, c: i64) {
+  if d != a { if c == 1 { a3(505430016, d, a, 0); } else { a3(1319115776, d, a, a); } }
+}
+fn a_fconst(s: i64, b: i64) {
+  if b == 0 { e4(1862329344 + s); }          // movi v.2d, #0
+  else { a_movi(S0, b); a3(505872384, s, S0, 0); }
+}
+fn a_fls(st: i64, c: i64, r: i64) {
+  if c == 1 { a_ls(3175088128 - (st * 4194304), r, 4); } else { a_ls(1035993088 - (st * 4194304), r, 16); }
+}
+fn a_rf(v: i64, s: i64) -> i64 {
+  if VK[v] == 1 { a_fconst(s, VLO[v]); return s; }
+  if VLOC[v] >= 100 { a_slot(v); a_fls(0, VC[v], s); return s; }
+  return VLOC[v] - 32;
+}
+fn a_fdone(v: i64, r: i64) { if VLOC[v] >= 100 { a_slot(v); a_fls(1, VC[v], r); } }
+fn a_mem(a: i64, b: i64, k: i64) {
+  var base: i64 = S0;
+  var d: i64 = k >> 4;
+  let sc: i64 = log2(k & 15);
+  if VK[a] == 1 { a_movi(S0, VLO[a] + d); d = 0; } else { base = a_ri(a, S0); }
+  if b >= 0 {
+    // add x16, base, index, lsl #scale
+    let x: i64 = a_ri(b, S1);
+    a3(2332033024 + (sc * 1024), S0, base, x);
+    base = S0;
+  }
+  AMR = base;
+  AMO = d;
+}
+fn a_cmp(a: i64, b: i64) {
+  let x: i64 = a_ri(a, S0);
+  if VK[b] == 1 {
+    let k: i64 = VLO[b];
+    if (k >= 0) && (k < 4096) { e4((4043309087 + (x * 32)) + (k * 1024)); return; }
+    if (k < 0) && (k > (0 - 4096)) { e4((2969567263 + (x * 32)) + ((0 - k) * 1024)); return; }
+  }
+  a3(3942645791, 0, x, a_ri(b, S1));
+}
+fn a_cc(c: i64) -> i64 {
+  if c == C_EQ { return 0; }
+  if c == C_NE { return 1; }
+  if c == C_LT { return 11; }
+  if c == C_GE { return 10; }
+  if c == C_LE { return 13; }
+  if c == C_GT { return 12; }
+  if c == C_ULT { return 3; }
+  return 2;
+}
+fn a_fcc(c: i64) -> i64 {
+  // these are false when either side is NaN, and their negations true
+  if c == C_LT { return 4; }
+  if c == C_LE { return 9; }
+  return a_cc(c);
+}
+fn a_fcmp(a: i64, b: i64) { let x: i64 = a_rf(a, F1); a3(505421824, 0, x, a_rf(b, F2)); }
+// Branch sites carry the instruction; the distance is filled in at the end of the function.
+fn a_jump(l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(335544320); }
+fn a_jcc(c: i64, l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(1409286144 + c); }
+fn a_call(f: i64) {
+  if NCX > 59990 { fail(22); }
+  CXS[NCX] = CN0;
+  CXF[NCX] = f;
+  NCX = NCX + 1;
+  e4(2483027968);
+}
+fn a_patchcall(at: i64, to: i64) { patch4(at, 2483027968 + (((to - at) >> 2) & 67108863)); }
+
+fn a_int(o: i64, d: i64, a: i64, b: i64) {
+  var q: i64 = VLOC[d];
+  if q >= 100 { q = S0; }
+  if o == O_ADD {
+    if VK[b] == 1 { a_addi(q, a_ri(a, S0), VLO[b], S1); a_done(d, q); return; }
+  }
+  if ((o >= O_SHL) && (o <= O_LSHR)) && (VK[b] == 1) {
+    let s: i64 = VLO[b] & 63;
+    let x: i64 = a_ri(a, S0);
+    if o == O_SHL { e4((((3544186880 + q) + (x * 32)) + (((64 - s) & 63) * 65536)) + ((63 - s) * 1024)); }
+    else if o == O_SHR { a3(2470509568, q, x, s); }
+    else { a3(3544251392, q, x, s); }
+    a_done(d, q);
+    return;
+  }
+  let x: i64 = a_ri(a, S0);
+  let y: i64 = a_ri(b, S1);
+  if o == O_ADD { a3(2332033024, q, x, y); }
+  else if o == O_SUB { a3(3405774848, q, x, y); }
+  else if o == O_MUL { a3(2600500224, q, x, y); }
+  else if o == O_AND { a3(2315255808, q, x, y); }
+  else if o == O_OR { a3(2852126720, q, x, y); }
+  else if o == O_XOR { a3(3388997632, q, x, y); }
+  else if o == O_SHL { a3(2596282368, q, x, y); }
+  else if o == O_LSHR { a3(2596283392, q, x, y); }
+  else if o == O_SHR { a3(2596284416, q, x, y); }
+  else if o == O_DIV { a3(2596277248, q, x, y); }
+  else if o == O_REM {
+    a3(2596277248, S2, x, y);
+    a3(2600501248 + (x * 1024), q, S2, y);
+  }
+  else {
+    a3(3942645791, 0, x, y);
+    if o == O_MIN { a3(2592079872 + (11 * 4096), q, x, y); } else { a3(2592079872 + (12 * 4096), q, x, y); }
+  }
+  a_done(d, q);
+}
+fn a_float(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let c: i64 = VC[d];
+  let s: bool = c == 1;
+  var q: i64 = VLOC[d] - 32;
+  if VLOC[d] >= 100 { q = F0; }
+  if o == O_MOV {
+    if VK[IA[i]] == 1 { a_fconst(q, VLO[IA[i]]); } else { a_fmov(q, a_rf(IA[i], q), c); }
+    a_fdone(d, q);
+    return;
+  }
+  let a: i64 = a_rf(IA[i], F1);
+  if o == O_SQRT { if s { a3(505528320, q, a, 0); } else { a3(1856108544, q, a, 0); } a_fdone(d, q); return; }
+  let b: i64 = a_rf(IB[i], F2);
+  if o == O_ADD { if s { a3(505423872, q, a, b); } else { a3(1310774272, q, a, b); } }
+  else if o == O_SUB { if s { a3(505427968, q, a, b); } else { a3(1319162880, q, a, b); } }
+  else if o == O_MUL { if s { a3(505415680, q, a, b); } else { a3(1847647232, q, a, b); } }
+  else if o == O_DIV { if s { a3(505419776, q, a, b); } else { a3(1847655424, q, a, b); } }
+  else if o == O_FMA {
+    if s { a3(520093696 + (a_rf(IC[i], F0) * 1024), q, a, b); }
+    else if (q == a) || (q == b) {
+      a_fmov(F0, a_rf(IC[i], F0), c);
+      a3(1310772224, F0, a, b);
+      a_fmov(q, F0, c);
+    }
+    else { a_fmov(q, a_rf(IC[i], q), c); a3(1310772224, q, a, b); }
+  }
+  else if s {
+    // min(a, b) is exactly a < b ? a : b, as on x86
+    a3(505421824, 0, a, b);
+    if o == O_MIN { a3(505416704 + (4 * 4096), q, a, b); } else { a3(505416704 + (12 * 4096), q, a, b); }
+  }
+  else {
+    if o == O_MIN { a3(1856037888, F0, b, a); } else { a3(1856037888, F0, a, b); }
+    a3(1851792384, F0, a, b);
+    a_fmov(q, F0, c);
+  }
+  a_fdone(d, q);
+}
+fn a_load(i: i64) {
+  let t: i64 = IT[i];
+  let d: i64 = ID[i];
+  a_mem(IA[i], IB[i], IK[i]);
+  if VC[d] > 0 {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    if t == Y_SPL {
+      if AMO != 0 { a_addi(S0, AMR, AMO, S1); AMR = S0; }
+      e4((1296091136 + q) + (AMR * 32));
+    }
+    else { a_fls(0, VC[d], q); }
+    a_fdone(d, q);
+    return;
+  }
+  var q: i64 = VLOC[d];
+  if q >= 100 { q = S2; }
+  if t == Y_U8 { a_ls(960495616, q, 1); }
+  else if t == Y_I8 { a_ls(964689920, q, 1); }
+  else if t == Y_I32 { a_ls(3112173568, q, 4); }
+  else { a_ls(4181721088, q, 8); }
+  a_done(d, q);
+}
+fn a_store(i: i64) {
+  let t: i64 = IT[i];
+  let v: i64 = IC[i];
+  if VC[v] > 0 {
+    let q: i64 = a_rf(v, F0);
+    a_mem(IA[i], IB[i], IK[i]);
+    a_fls(1, VC[v], q);
+    return;
+  }
+  let q: i64 = a_ri(v, S2);
+  a_mem(IA[i], IB[i], IK[i]);
+  if (t == Y_U8) || (t == Y_I8) { a_ls(956301312, q, 1); }
+  else if t == Y_I32 { a_ls(3103784960, q, 4); }
+  else { a_ls(4177526784, q, 8); }
+}
+fn a_epilogue() {
+  var r: i64 = 0;
+  var k: i64 = SPB + (NSPILL * 8);
+  AMR = SP;
+  while r < 32 {
+    if (USED[r] == 1) || (r == 30) { AMR = SP; AMO = k; a_epls(4181721088, r); k = k + 8; }
+    r = r + 1;
+  }
+  a_addi(SP, SP, FRAME, S0);
+  e4(3596551104);
+}
+fn a_epls(op: i64, r: i64) {
+  // saved registers may sit beyond the immediate range; x15 and x17 hold results, so only use x16
+  if AMO < 32760 { a_ls(op, r, 8); }
+  else { a_movi(S0, AMO); a3(2334154752, S0, SP, S0); e4((op + r) + (S0 * 32)); }
+}
+fn a_ins(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let k: i64 = IK[i];
+  if o == O_NOP { }
+  else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
+  else if o == O_LD { a_load(i); }
+  else if o == O_ST { a_store(i); }
+  else if o == O_VSUM {
+    let x: i64 = a_rf(a, F1);
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    a3(1847645184, F0, x, x);
+    a3(2117130240, q, F0, 0);
+    a_fdone(d, q);
+  }
+  else if o == O_SPLAT {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    a3(1308886016, q, a_rf(a, F1), 0);
+    a_fdone(d, q);
+  }
+  else if (o == O_I2F) || (o == O_FBITS) {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    let x: i64 = a_ri(a, S0);
+    if o == O_I2F { a3(2653028352, q, x, 0); } else { a3(505872384, q, x, 0); }
+    a_fdone(d, q);
+  }
+  else if (o == O_F2I) || (o == O_BITS) {
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    let x: i64 = a_rf(a, F1);
+    if o == O_F2I { a3(2654470144, q, x, 0); } else { a3(505806848, q, x, 0); }
+    a_done(d, q);
+  }
+  else if o == O_SET {
+    var c: i64 = 0;
+    if IT[i] == Y_F32 { a_fcmp(a, b); c = a_fcc(k); } else { a_cmp(a, b); c = a_cc(k); }
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    e4((2594113504 + q) + ((c ^ 1) * 4096));
+    a_done(d, q);
+  }
+  else if o == O_LEA {
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    a_mem(a, b, k);
+    if AMR == S0 { a_addi(q, S0, AMO, S1); } else { a_addi(q, AMR, AMO, S0); }
+    a_done(d, q);
+  }
+  else if (o <= O_FMA) && (VC[d] > 0) { a_float(i); }
+  else if o == O_MOV {
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    a_mov(q, a_ri(a, q));
+    a_done(d, q);
+  }
+  else if o <= O_MAX { a_int(o, d, a, b); }
+  else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
+  else if o == O_BR { if no(nextis(i, k)) { a_jump(k); } }
+  else if o == O_BRC {
+    if IT[i] == Y_F32 {
+      a_fcmp(a, b);
+      var c: i64 = a_fcc(d & 7);
+      if d >= 8 { c = c ^ 1; }
+      a_jcc(c, k);
+    }
+    else { a_cmp(a, b); a_jcc(a_cc(d), k); }
+  }
+  else if o == O_TRC { a_cmp(a, b); a_jcc(a_cc(d), trapto(k, IL[i])); }
+  else if o == O_TRAP { a_jump(trapto(k, IL[i])); }
+  else if o == O_PARAM {
+    if VLOC[d] >= 0 {
+      AMR = SP;
+      AMO = FRAME + (k * 8);
+      if VC[d] == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } a_ls(4181721088, q, 8); a_done(d, q); }
+      else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } a_fls(0, VC[d], q); a_fdone(d, q); }
+    }
+  }
+  else if o == O_ARG {
+    if VC[a] == 0 { let q: i64 = a_ri(a, S2); AMR = SP; AMO = k * 8; a_ls(4177526784, q, 8); }
+    else { let q: i64 = a_rf(a, F0); AMR = SP; AMO = k * 8; a_fls(1, VC[a], q); }
+  }
+  else if o == O_CALL { a_call(k); }
+  else if o == O_GETR {
+    if VLOC[d] >= 0 {
+      if VC[d] == 0 {
+        let s: i64 = S2 + (k * 2);
+        if VLOC[d] < 100 { a_mov(VLOC[d], s); }
+        a_done(d, s);
+      }
+      else { if VLOC[d] < 100 { a_fmov(VLOC[d] - 32, F0, VC[d]); } a_fdone(d, F0); }
+    }
+  }
+  else if o == O_RETV {
+    if VC[a] == 0 { a_mov(S2 + (k * 2), a_ri(a, S2 + (k * 2))); }
+    else { a_fmov(F0, a_rf(a, F0), VC[a]); }
+  }
+  else if o == O_RET { a_epilogue(); }
+  else if o == O_SYS {
+    e4(2483027968 + (((SYSAD - CN0) >> 2) & 67108863));
+    if VLOC[d] >= 0 { if VLOC[d] < 100 { a_mov(VLOC[d], S2); } a_done(d, S2); }
+  }
+}
+fn a_fn(f: i64) {
+  NFX = 0;
+  NTR = 0;
+  while (CN0 & 15) != 0 { e4(3558866944); }
+  FAD[f] = CN0;
+  SPB = NOUT * 8;
+  FRAME = (SPB + (NSPILL * 8)) + 8;
+  var r: i64 = 0;
+  while r < 32 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
+  FRAME = align(FRAME, 16);
+  if FRAME > 32000 { fail(22); }
+  a_addi(SP, SP, 0 - FRAME, S0);
+  r = 0;
+  var k: i64 = SPB + (NSPILL * 8);
+  while r < 32 {
+    if (USED[r] == 1) || (r == 30) { AMR = SP; AMO = k; a_epls(4177526784, r); k = k + 8; }
+    r = r + 1;
+  }
+  var i: i64 = 0;
+  while i < NI { a_ins(i); i = i + 1; }
+  if NTR > 0 {
+    let common: i64 = label();
+    i = 0;
+    while i < NTR { LAB[TRK[i]] = CN0; a_movi(S2, TRC[i]); a_jump(common); i = i + 1; }
+    LAB[common] = CN0;
+    a_addi(SP, SP, 0 - 32, S0);
+    AMR = SP; AMO = 0;
+    a_ls(4177526784, S2, 8);
+    a_movi(S2, DBASE + FNS[f]);
+    AMO = 8;
+    a_ls(4177526784, S2, 8);
+    a_movi(S2, NLEN[FNM[f]]);
+    AMO = 16;
+    a_ls(4177526784, S2, 8);
+    a_call(GX[K_RT_TRAP]);
+  }
+  i = 0;
+  while i < NFX {
+    let at: i64 = FXS[i];
+    let w: i64 = (LAB[FXL[i]] - at) >> 2;
+    let op: i64 = ((CODE[at] + (CODE[at + 1] * 256)) + (CODE[at + 2] * 65536)) + (CODE[at + 3] * 16777216);
+    if op == 335544320 { patch4(at, op + (w & 67108863)); }
+    else {
+      if (w >= 262144) || (w < (0 - 262144)) { fail(22); }
+      patch4(at, op + ((w & 524287) * 32));
+    }
+    i = i + 1;
+  }
+}
+fn a_entry() {
+  ENTRY = CN0;
+  if OSV == 1 {
+    // QEMU virt starts at EL1 with caches and address translation off. Table at the bottom of the
+    // stack area: 1 GB device memory, then 3 GB of normal cached memory, mapped to itself.
+    let t: i64 = BEND - STACK;
+    a_movi(S0, BEND);
+    a_addi(SP, S0, 0, S1);
+    a_movi(0, 3145728);
+    e4(3575124032);                       // msr cpacr_el1, x0: allow float registers
+    a_movi(1, t);
+    AMR = 1;
+    a_movi(0, 1025 + 27021597764222976);  // block, accessed, never executable, device
+    AMO = 0;
+    a_ls(4177526784, 0, 8);
+    var i: i64 = 1;
+    while i < 4 {
+      a_movi(0, (1073741824 * i) + 1797); // block, accessed, shareable, normal
+      AMO = i * 8;
+      a_ls(4177526784, 0, 8);
+      i = i + 1;
+    }
+    a_movi(0, 65280);
+    e4(3575161344);                       // msr mair_el1: type 0 device, type 1 write-back
+    a_movi(0, 8598336793);
+    e4(3575128128);                       // msr tcr_el1: 39-bit addresses, 4 KB pages
+    e4(3575128064 + 1);                   // msr ttbr0_el1, x1
+    e4(3573759903);                       // dsb sy
+    e4(3574105887);                       // tlbi vmalle1
+    e4(3573759903);                       // dsb sy
+    e4(3573759967);                       // isb
+    e4(3577221120);                       // mrs x0, sctlr_el1
+    a_movi(1, 4101);
+    a3(2852126720, 0, 0, 1);              // translation, data and instruction caches on
+    a_movi(1, 2);
+    a3(2317352960, 0, 0, 1);              // bic x0, x0, x1: no alignment faults
+    e4(3575123968);                       // msr sctlr_el1, x0
+    e4(3573759967);                       // isb
+    a_movi(S2, 0);
+  }
+  else { a_addi(S2, SP, 0, S0); }
+  a_addi(SP, SP, 0 - 64, S0);
+  AMR = SP; AMO = 0;
+  a_ls(4177526784, S2, 8);
+  a_call(GX[K_RT_START]);
+  e4(3558866944);
+  // system-call stub: arguments in the caller's outgoing slots, result in x15
+  SYSAD = CN0;
+  a_addi(SP, SP, 0 - 64, S0);
+  var i: i64 = 0;
+  AMR = SP;
+  while i < 6 { AMO = i * 8; a_ls(4177526784, i, 8); i = i + 1; }
+  AMO = 48;
+  a_ls(4177526784, 8, 8);
+  if OSV == 1 {
+    i = 0;
+    while i < 4 { AMO = 64 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
+    e4(3556769794);                       // hvc #0: x0 = function, x1.. = arguments
+  }
+  else {
+    AMO = 64;
+    a_ls(4181721088, 8, 8);
+    i = 0;
+    while i < 6 { AMO = 72 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
+    e4(3556769793);                       // svc #0: x8 = number, x0.. = arguments
+  }
+  a_mov(S2, 0);
+  i = 0;
+  while i < 6 { AMO = i * 8; a_ls(4181721088, i, 8); i = i + 1; }
+  AMO = 48;
+  a_ls(4181721088, 8, 8);
+  a_addi(SP, SP, 64, S0);
+  e4(3596551104);
+}

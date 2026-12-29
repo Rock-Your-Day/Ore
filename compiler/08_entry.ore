@@ -1,6 +1,69 @@
 //@compiler/08_entry.ore
 // Code that runs before rt_start on x86-64.
+fn x_boot() {
+  // Bare x86-64. Two ways in: PVH (QEMU and other hypervisors) starts in 32-bit protected mode;
+  // the Linux 64-bit boot protocol (Firecracker) starts at the ELF entry, already in long mode.
+  let t: i64 = BEND - STACK;            // page tables: 6 zeroed pages below the stack
+  // 32-bit descriptor table: null, 64-bit code
+  let gdt: i64 = CN0;
+  e8(0);
+  e8(49427445715107839);
+  let gdtr: i64 = CN0;
+  e2(15, 0);                            // limit 15
+  e4(CBASE + gdt);
+  ENTRY32 = CN0;
+  e1(191); e4(t);                       // mov edi, tables
+  e2(141, 135); e4(4099);               // lea eax, [edi+0x1003]
+  e2(137, 7);                           // mov [edi], eax            level 4 -> level 3
+  e2(141, 135); e4(8195);               // lea eax, [edi+0x2003]
+  e2(49, 201);                          // xor ecx, ecx
+  e3(137, 132, 207); e4(4096);          // mov [edi+ecx*8+0x1000], eax   level 3 -> level 2
+  e1(5); e4(4096);                      // add eax, 0x1000
+  e1(65);                               // inc ecx
+  e3(131, 249, 4);                      // cmp ecx, 4
+  e2(117, 238);                         // jne
+  e1(184); e4(131);                     // mov eax, 0x83             2 MB pages, first 4 GB
+  e2(49, 201);                          // xor ecx, ecx
+  e3(137, 132, 207); e4(8192);          // mov [edi+ecx*8+0x2000], eax
+  e1(5); e4(2097152);                   // add eax, 0x200000
+  e1(65);                               // inc ecx
+  e2(129, 249); e4(2048);               // cmp ecx, 2048
+  e2(117, 235);                         // jne
+  e3(15, 34, 223);                      // mov cr3, edi
+  e3(15, 32, 224);                      // mov eax, cr4
+  e3(131, 200, 32);                     // or eax, 0x20              physical address extension
+  e3(15, 34, 224);                      // mov cr4, eax
+  e1(185); e4(3221225600);              // mov ecx, 0xC0000080       EFER
+  e2(15, 50);                           // rdmsr
+  e1(13); e4(256);                      // or eax, 0x100             long mode
+  e2(15, 48);                           // wrmsr
+  e3(15, 32, 192);                      // mov eax, cr0
+  e1(13); e4(2147483649);               // or eax, 0x80000001        paging, protection
+  e3(15, 34, 192);                      // mov cr0, eax
+  e3(15, 1, 21); e4(CBASE + gdtr);      // lgdt [gdtr]
+  e1(234); e4((CBASE + CN0) + 6); e2(8, 0);   // jmp 8:next
+  ENTRY = CN0;
+  e3(15, 32, 224);                      // mov rax, cr4
+  e1(13); e4(263680);                   // or eax, 0x40600           SSE, exceptions, XSAVE
+  e3(15, 34, 224);                      // mov cr4, rax
+  e3(15, 32, 192);                      // mov rax, cr0
+  e3(131, 224, 243);                    // and eax, -13
+  e3(131, 200, 2);                      // or eax, 2
+  e3(15, 34, 192);                      // mov cr0, rax
+  e2(49, 201);                          // xor ecx, ecx
+  e2(49, 210);                          // xor edx, edx
+  e1(184);                              // mov eax, vector state to enable
+  if VLV == 16 { e4(231); } else { e4(7); }
+  e3(15, 1, 209);                       // xsetbv
+  e1(188); e4(BEND - 64);               // mov esp, top of stack
+  movi(0, 0);
+  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 0;
+  opm(1, 0, 137, 0);                    // mov [rsp], rax
+  callto(GX[K_RT_START]);
+  e2(15, 11);
+}
 fn x_entry() {
+  if OSV == 1 { x_boot(); return; }
   // Linux: rsp points at argc. Hand that address to rt_start on an aligned stack.
   ENTRY = CN0;
   opr(1, 0, 139, 0, 4);                 // mov rax, rsp

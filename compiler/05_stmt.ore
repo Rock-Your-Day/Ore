@@ -713,7 +713,7 @@ fn d_target() {
   else { fail(1); }
   P = P + 1;
   if isk(K_LINUX) { OSV = 0; }
-  else if isk(K_BARE) { OSV = 1; }
+  else if isk(K_BARE) { OSV = 1; AMXV = 0; }
   else { fail(1); }
   P = P + 1;
   eat(';');
