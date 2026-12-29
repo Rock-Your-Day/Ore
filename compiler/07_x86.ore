@@ -545,6 +545,26 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_ST { x_store(i); }
   else if o == O_VSUM { x_vsum(i); }
   else if o == O_VDOT { x_vdot(i); }
+  else if o == O_MULHI {
+    rto(0, a);
+    opr(1, 0, 247, 4, ri(b, 1));           // mul
+    let q: i64 = rd(d, 0);
+    movr(q, 2);
+    done(d, q);
+  }
+  else if o == O_VINT {
+    let q: i64 = rfd(d, 0);
+    let x: i64 = rf(a, 1);
+    if k == 0 { vr(PS66, vl(2), 254, q, x, rf(b, 2)); }                        // vpaddd
+    else if k == 1 { vr(PS66, vl(2), 239, q, x, rf(b, 2)); }                   // vpxor
+    else if VLV == 16 { vr(PS66, 2, 114, 1, q, x); e1(k - 64); }               // vprold
+    else {
+      vr(PS66, 1, 114, 6, 2, x); e1(k - 64);                                   // vpslld, vpsrld, vpor
+      vr(PS66, 1, 114, 2, 0, x); e1(96 - k);
+      vr(PS66, 1, 235, q, 2, 0);
+    }
+    fdone(d, q);
+  }
   else if o == O_SPLAT {
     let q: i64 = rfd(d, 0);
     vr(PS38, vl(2), 24, q, 0, rf(a, 1));

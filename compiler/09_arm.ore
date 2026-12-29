@@ -314,6 +314,26 @@ fn a_ins(i: i64) {
     a3(1310840832, q, F0, 0);                          // scvtf .4s
     a_fdone(d, q);
   }
+  else if o == O_MULHI {
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    let x: i64 = a_ri(a, S0);
+    a3(2613083136, q, x, a_ri(b, S1));                   // umulh
+    a_done(d, q);
+  }
+  else if o == O_VINT {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    let x: i64 = a_rf(a, F1);
+    if k == 0 { a3(1319142400, q, x, a_rf(b, F2)); }     // add .4s
+    else if k == 1 { a3(1847598080, q, x, a_rf(b, F2)); }          // eor
+    else {
+      a3(1325421568, F0, x, k - 32);                     // shl .4s, then sri puts in the bits that fell out
+      a3(1862288384, F0, x, k - 32);
+      a_fmov(q, F0, 2);
+    }
+    a_fdone(d, q);
+  }
   else if o == O_VSUM {
     let x: i64 = a_rf(a, F1);
     var q: i64 = VLOC[d] - 32;

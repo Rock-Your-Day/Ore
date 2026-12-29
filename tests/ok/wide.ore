@@ -1,0 +1,43 @@
+//@tests/ok/wide.ore
+// mulhi, and vectors of 32-bit integers
+global A: [f32: 16]; global B: [f32: 16]; global X: [i64: 7] = [0, 1, -1, 4294967296, 9223372036854775807, 6148914691236517205, -7046029254386353131];
+fn high(a: i64, b: i64) -> i64 {
+  // the same from 32-bit halves
+  let m: i64 = 0xffffffff;
+  let mid: i64 = ((a & m) * lshr(b, 32)) + lshr((a & m) * (b & m), 32);
+  let mid2: i64 = (lshr(a, 32) * (b & m)) + (mid & m);
+  return ((lshr(a, 32) * lshr(b, 32)) + lshr(mid, 32)) + lshr(mid2, 32);
+}
+fn main() -> i64 uses write {
+  var bad: i64 = 0;
+  for i in 0..7 { for j in 0..7 { if mulhi(X[i], X[j]) != high(X[i], X[j]) { bad = bad + 1; } } }
+  var x: i64 = 1; var y: i64 = 7;
+  for i in 0..2000 { x = (x * 6364136223846793005) + 1442695040888963407; y = (y * 6364136223846793005) + x; if mulhi(x, y) != high(x, y) { bad = bad + 1; } }
+  print_int(bad); print("\n");
+  print_int(mulhi(-1, -1)); print(" "); print_int(mulhi(1 << 63, 6)); print("\n");
+  for i in 0..16 { x = (x * 6364136223846793005) + 1442695040888963407; A[i] = from_bits(lshr(x, 40)); B[i] = from_bits(lshr(x, 8) & 0x7f7fffff); }
+  var h: i64 = 0;
+  for k in 0..(16 / VL) {
+    let a: vf32 = vload(flat(A), k * VL); let b: vf32 = vload(flat(B), k * VL);
+    var v: vf32 = vrotl(vxor(vaddi(a, b), a), 7);
+    v = vaddi(vrotl(v, 16), vrotl(vxor(v, b), 31));
+    v = vxor(vrotl(v, 1), v);
+    vstore(v, flat(A), k * VL);
+    for i in 0..VL {
+      let p: i64 = bits(a_of(a, i)); let q: i64 = bits(a_of(b, i));
+      var w: i64 = turn((p + q) ^ p, 7);
+      w = turn(w, 16) + turn(w ^ q, 31);
+      w = turn(w, 1) ^ (w & 0xffffffff);
+      if (bits(A[(k * VL) + i]) & 0xffffffff) != w { bad = bad + 1; }
+      h = (h * 31) + w;
+    }
+  }
+  print_int(bad); print(" "); print_int(h); print("\n");
+  return 0;
+}
+global T: [f32: 16];
+fn a_of(v: vf32, i: i64) -> f32 { vstore(v, flat(T), 0); return T[i]; }
+fn turn(x: i64, n: i64) -> i64 { let y: i64 = x & 0xffffffff; return ((y << n) | (y >> (32 - n))) & 0xffffffff; }
+//= 0
+//= -2 3
+//= 0 -7309706249606580593

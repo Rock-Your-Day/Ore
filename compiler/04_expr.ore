@@ -596,6 +596,23 @@ fn b_fma() {
   setv(t, pure(O_FMA, t, cls(t), a, b, ER, 0));
   if lit { VLT[ER] = LITOP; }
 }
+fn b_vint(k: i64) {
+  // vaddi(a, b)  vxor(a, b)  vrotl(a, n): lanes as 32-bit integers, n a constant from 1 to 31
+  nogpu();
+  expr(); need(Y_VF);
+  let a: i64 = ER;
+  eat(',');
+  if k == K_VROTL {
+    let n: i64 = iexpr();
+    if (VK[n] != 1) || ((VLO[n] < 1) || (VLO[n] > 31)) { P = P - 1; fail(31); }
+    eat(')');
+    setv(Y_VF, pure(O_VINT, Y_VF, 2, a, 0 - 1, 0 - 1, 64 + VLO[n]));
+    return;
+  }
+  expr(); need(Y_VF);
+  eat(')');
+  setv(Y_VF, pure(O_VINT, Y_VF, 2, a, ER, 0 - 1, k - K_VADDI));
+}
 fn b_vload(ints: bool) -> bool {
   // the place of VL elements; whether they are i32
   expr();
@@ -1109,6 +1126,16 @@ fn builtin(k: i64) {
     setv(Y_I64, ibin(O_LSHR, a, b));
     return;
   }
+  if k == K_MULHI {
+    let a: i64 = iexpr();
+    eat(',');
+    let b: i64 = iexpr();
+    eat(')');
+    nogpu();
+    setv(Y_I64, pure(O_MULHI, Y_I64, 0, a, b, 0 - 1, 0));
+    return;
+  }
+  if (k >= K_VADDI) && (k <= K_VROTL) { b_vint(k); return; }
   if k == K_VLOAD {
     if b_vload(1 == 1) {
       nogpu();

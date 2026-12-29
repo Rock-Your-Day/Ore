@@ -28,7 +28,9 @@ const O_SPLAT: i64 = 23;
 const O_VSUM: i64 = 24;
 const O_FMA: i64 = 25;     // d = a*b + c
 const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
-const O_LASTPURE: i64 = 26;
+const O_MULHI: i64 = 27;   // upper half of the unsigned product
+const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
+const O_LASTPURE: i64 = 28;
 const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
 const O_LABEL: i64 = 31;   // K = label
 const O_BR: i64 = 32;      // K = label
