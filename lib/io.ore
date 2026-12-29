@@ -11,6 +11,7 @@ fn recv[s, b](s: stream@s, buf: [u8]@b) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
+    if rt_secure(f) != 0 { return rt_secure_do(0, rt_secure(f), addr(buf), len(buf)); }
     var n: i64 = -4;
     while n == -4 { n = syscall(rt_nr(0, 63), f & 4294967295, addr(buf), len(buf)); }
     return n;
@@ -21,6 +22,7 @@ fn send[s, b](s: stream@s, data: [u8]@b) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
+    if rt_secure(f) != 0 { return rt_secure_do(1, rt_secure(f), addr_ro(data), len(data)); }
     var n: i64 = -4;
     while n == -4 {
       if f >= 4294967296 { n = syscall(rt_nr(44, 206), f & 4294967295, addr_ro(data), len(data), 16384, 0, 0); }

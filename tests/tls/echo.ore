@@ -1,0 +1,32 @@
+//@tests/tls/echo.ore
+use io, net, text, tls, http;
+// echo PORT KEY.pem: encrypted web server for the tests; /N gives N bytes, anything else the body back.
+fn answer[s, q](r: region, to: stream@s, q: Request@q, with: i64) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  let n: i64 = int_or(part(q.path, 1, len(q.path)), -1);
+  if (n >= 0) && (n < 100000000) { add_head(o, 200, "application/octet-stream", n, q.keep); for i in 0..n { push(o, (i * 7) + (i >> 8)); } }
+  else { add_reply(o, 200, "application/octet-stream", q.body, q.keep); }
+  return send_all(to, o) == 0;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let f: own stream = open_read(arg(r, 2)); let pem: [u8]@r = new(r, [u8], 100000); var n: i64 = 0;
+    borrow s: stream@b = f { n = recv_all(s, pem); }
+    drop(f);
+    let key: TlsKey@r = tls_key(r, sub(pem, 0, max(n, 0)));
+    if len(key.bad) > 0 { print(key.bad); print("\n"); return 1; }
+    let l: own stream = listen(ip(127, 0, 0, 1), int_or(arg(r, 1), 0));
+    borrow s: stream@b = l {
+      print("port "); print_int(local_port(s)); print(" pin "); print(key.pin); print("\n");
+      parallel w in 0..64 {
+        while true {
+          let c: own stream = accept(s, 5000);
+          borrow p: stream@q = c { let e: i64 = secure(p, key, 5000); if e == 0 { serve_requests(p, 40000000, 10, 0, answer); let _: i64 = finish(p, 1000); } }
+          drop(c);
+        }
+      }
+    }
+    drop(l);
+  }
+  return 0;
+}

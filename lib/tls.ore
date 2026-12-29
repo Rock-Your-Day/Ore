@@ -1,0 +1,795 @@
+//@lib/tls.ore
+use io, net, text, crypto;
+// TLS 1.3 (RFC 8446), nothing older: X25519, ChaCha20-Poly1305 with SHA-256, certificates with P-256 keys.
+//   let key: TlsKey@r = tls_key(r, pem);           // the text of a PEM file with the key and its certificates
+//   if secure(s, key, 5000) == 0 { ... }            // from here on everything sent and received is encrypted
+// A stream whose handshake failed gives errors from then on; nothing ever leaves it unencrypted.
+// A caller says which server it means by the hash of that server's public key: secure_to(s, name, pin, 5000).
+// There is no list of trusted authorities, no resumption and no client certificate.
+// Not reviewed by anyone outside this project: see docs/SPEC.md, "Encryption".
+//
+// Results below -1000 are failures of the other side to be told to it: -1000 - alert.
+const TLS_ILLEGAL: i64 = -1047; const TLS_DECODE: i64 = -1050; const TLS_UNEXPECTED: i64 = -1010; const TLS_NONE: i64 = -1040; const TLS_VERSION: i64 = -1070; const TLS_MISSING: i64 = -1109;
+global TLS_TABLE: [i64: 65536];
+// The state of a connection: 64 numbers, the received record, the record to send; 32 KB in all.
+const TLS_SIZE: i64 = 32704; const TLS_IN: i64 = 16704; const TLS_OUT: i64 = 15488; const TLS_PART: i64 = 15360;
+const TH_READ: i64 = 0; const TH_WRITE: i64 = 8;        // locks: one core at a time reads, one writes
+const TH_ID: i64 = 1;
+const TH_RSEQ: i64 = 2; const TH_RON: i64 = 3;          // records read with the present key; whether there is a key
+const TH_AT: i64 = 4; const TH_END: i64 = 5;            // decrypted bytes that nobody has taken yet
+const TH_NEXT: i64 = 6; const TH_HAVE: i64 = 7;         // received bytes that are not decrypted yet
+const TH_WSEQ: i64 = 9; const TH_WON: i64 = 10;
+const TH_BROKEN: i64 = 11;                              // why nothing can be sent any more, or 0
+const TH_ENDED: i64 = 12;                               // why nothing can be received any more: 1 the end, or an error
+const TH_OWE: i64 = 13;                                 // the other side asked for a new key
+const TH_LIMIT: i64 = 14; const TH_SKIP: i64 = 15;      // when the handshake must be over; bytes of early data to pass over
+const TH_RKEY: i64 = 16; const TH_WKEY: i64 = 27; const TH_RSEC: i64 = 38; const TH_WSEC: i64 = 42;
+const TH_HEAD: i64 = 46; const TH_VALUE: i64 = 47; const TH_LEFT: i64 = 48;     // a message after the handshake: bytes of its head, the head, bytes of its body to come
+const TH_CALLER: i64 = 49; const TH_DUMMY: i64 = 50;    // this side called; whether the meaningless "change cipher spec" may come
+struct Link@r { h: [i64]@r, in_: [u8]@r, out: [u8]@r }        // always in memory of its own: @static
+fn tls_link(p: i64) -> Link@static {
+  raw { return Link(forge([i64]@static, p, 64), forge([u8]@static, p + 512, TLS_IN), forge([u8]@static, (p + 512) + TLS_IN, TLS_OUT)); }
+}
+
+// ---- keys ----
+fn tls_label[s, l, c, o](secret: [u8]@s, label: [u8]@l, context: [u8]@c, out: [u8]@o) {
+  region r {
+    let i: list [u8]@r = new(r, list [u8]);
+    push(i, len(out) >> 8); push(i, len(out)); push(i, len(label) + 6); append(i, "tls13 "); append(i, label);
+    push(i, len(context)); append(i, context);
+    hkdf_expand(secret, i, out);
+  }
+}
+// Uses a new secret for reading or writing from now on.
+fn tls_turn[s](l: Link@static, reading: bool, secret: [u8]@s) requires (len(secret) == 32) {
+  var k: i64 = TH_WKEY; var s: i64 = TH_WSEC; var q: i64 = TH_WSEQ; var on: i64 = TH_WON;
+  if reading { k = TH_RKEY; s = TH_RSEC; q = TH_RSEQ; on = TH_RON; }
+  region r {
+    let key: [u8]@r = new(r, [u8], 32); let iv: [u8]@r = new(r, [u8], 12);
+    tls_label(secret, "key", "", key); tls_label(secret, "iv", "", iv);
+    cipher_key(sub(l.h, k, 11), key, iv);
+    wipe(key);
+  }
+  copy(bytes(sub(l.h, s, 4)), secret);
+  l.h[q] = 0; l.h[on] = 1;
+}
+fn tls_update(l: Link@static, reading: bool) {
+  region r {
+    var s: i64 = TH_WSEC; if reading { s = TH_RSEC; }
+    let next: [u8]@r = new(r, [u8], 32);
+    tls_label(bytes(sub(l.h, s, 4)), "traffic upd", "", next);
+    tls_turn(l, reading, next);
+    wipe(next);
+  }
+}
+
+// ---- records ----
+fn tls_system_recv[b](id: i64, buf: [u8]@b) -> i64 uses net {
+  var n: i64 = -4;
+  raw { while n == -4 { n = syscall(rt_nr(0, 63), id & 4294967295, addr(buf), len(buf)); } }
+  return n;
+}
+fn tls_system_send[b](id: i64, data: [u8]@b) -> i64 uses net {
+  var at: i64 = 0;
+  while at < len(data) {
+    var n: i64 = -4;
+    raw { while n == -4 { n = syscall(rt_nr(44, 206), id & 4294967295, addr_ro(data) + at, len(data) - at, 16384, 0, 0); } }
+    if n < 0 { return n; }
+    if n == 0 { return -5; }
+    at = at + n;
+  }
+  return 0;
+}
+// Sends one record; type 23 is data, 22 the handshake, 21 an alert.
+fn tls_put[d](l: Link@static, type: i64, data: [u8]@d) -> i64 uses net requires (len(data) <= TLS_PART) {
+  let o: [u8]@static = l.out;
+  let n: i64 = len(data);
+  copy(sub(o, 5, n), data);
+  o[1] = 3; o[2] = 3;
+  if l.h[TH_WON] == 0 { o[0] = type; put_be(o, 3, n, 2); return tls_system_send(l.h[TH_ID], sub(o, 0, n + 5)); }
+  o[0] = 23; put_be(o, 3, n + 17, 2);
+  o[n + 5] = type;
+  seal(sub(l.h, TH_WKEY, 11), l.h[TH_WSEQ], sub(o, 0, 5), sub(o, 5, n + 1), sub(o, n + 6, 16));
+  l.h[TH_WSEQ] = l.h[TH_WSEQ] + 1;
+  return tls_system_send(l.h[TH_ID], sub(o, 0, n + 22));
+}
+fn tls_alert(l: Link@static, level: i64, what: i64) -> i64 uses net {
+  region r { let a: [u8]@r = new(r, [u8], 2); a[0] = level; a[1] = what; return tls_put(l, 21, a); }
+}
+// Waits until n bytes that are not decrypted yet are there. 1, 0 at the end, or the error.
+fn tls_fill(l: Link@static, n: i64) -> i64 uses net, clock {
+  let h: [i64]@static = l.h;
+  if (h[TH_NEXT] + n) > TLS_IN {
+    let m: i64 = h[TH_HAVE] - h[TH_NEXT];
+    for i in 0..m { l.in_[i] = l.in_[h[TH_NEXT] + i]; }
+    h[TH_NEXT] = 0; h[TH_HAVE] = m;
+  }
+  while (h[TH_HAVE] - h[TH_NEXT]) < n {
+    if h[TH_HAVE] == h[TH_NEXT] { h[TH_HAVE] = 0; h[TH_NEXT] = 0; }
+    let k: i64 = tls_system_recv(h[TH_ID], sub(l.in_, h[TH_HAVE], TLS_IN - h[TH_HAVE]));
+    if k <= 0 { return k; }
+    h[TH_HAVE] = h[TH_HAVE] + k;
+    if h[TH_LIMIT] != 0 { if clock() > h[TH_LIMIT] { return -11; } }
+  }
+  return 1;
+}
+// Reads the next record and decrypts it: TH_AT to TH_END. Returns its type or an error.
+fn tls_next(l: Link@static) -> i64 uses net, clock {
+  let h: [i64]@static = l.h; let in_: [u8]@static = l.in_;
+  while true {
+    var e: i64 = tls_fill(l, 5);
+    if e <= 0 { if e == 0 { return -104; } return e; }
+    var type: i64 = in_[h[TH_NEXT]];
+    var n: i64 = (in_[h[TH_NEXT] + 3] << 8) | in_[h[TH_NEXT] + 4];
+    if ((type < 20) || (type > 23)) || (in_[h[TH_NEXT] + 1] != 3) { return TLS_UNEXPECTED; }
+    if n > (16384 + (256 * h[TH_RON])) { return -1022; }
+    e = tls_fill(l, 5 + n);
+    if e <= 0 { if e == 0 { return -104; } return e; }
+    let at: i64 = h[TH_NEXT];
+    h[TH_NEXT] = (at + 5) + n;
+    if type == 20 {
+      // sent for the sake of old network equipment
+      if (h[TH_DUMMY] == 1) && ((n == 1) && (in_[at + 5] == 1)) { continue; }
+      return TLS_UNEXPECTED;
+    }
+    if h[TH_RON] == 0 {
+      if type == 23 {
+        if h[TH_SKIP] < n { return TLS_UNEXPECTED; }
+        h[TH_SKIP] = h[TH_SKIP] - n;
+        continue;
+      }
+    }
+    else if type != 23 {
+      // a caller that did not like the first answer says so without a key
+      if (type == 21) && ((h[TH_RSEQ] == 0) && (h[TH_LIMIT] != 0)) { return -104; }
+      return TLS_UNEXPECTED;
+    }
+    else {
+      if n < 17 { return -1020; }
+      if !unseal(sub(h, TH_RKEY, 11), h[TH_RSEQ], sub(in_, at, 5), sub(in_, at + 5, n - 16), sub(in_, (at + n) - 11, 16)) {
+        if h[TH_SKIP] < n { return -1020; }
+        h[TH_SKIP] = h[TH_SKIP] - n;
+        continue;
+      }
+      h[TH_RSEQ] = h[TH_RSEQ] + 1; h[TH_SKIP] = 0;
+      // the last byte that is not 0 is the type
+      n = n - 16;
+      while (n > 0) && (in_[(at + 4) + n] == 0) { n = n - 1; }
+      if n == 0 { return TLS_UNEXPECTED; }
+      n = n - 1;
+      type = in_[(at + 5) + n];
+      if (type < 21) || (type > 23) { return TLS_UNEXPECTED; }
+      if n > 16384 { return -1022; }
+    }
+    if (n == 0) && (type != 23) { return TLS_UNEXPECTED; }
+    h[TH_AT] = at + 5; h[TH_END] = (at + 5) + n;
+    return type;
+  }
+}
+// Ends the connection after a failure and tells the other side if it is its fault.
+fn tls_fail(l: Link@static, e: i64) -> i64 uses net {
+  var error: i64 = e;
+  if e <= -1000 { if l.h[TH_BROKEN] == 0 { let _: i64 = tls_alert(l, 2, -1000 - e); } error = -71; }
+  if l.h[TH_BROKEN] == 0 { l.h[TH_BROKEN] = error; }
+  l.h[TH_ENDED] = error;
+  return error;
+}
+
+// ---- data ----
+fn tls_read[b](l: Link@static, buf: [u8]@b) -> i64 uses net, clock {
+  let h: [i64]@static = l.h;
+  if len(buf) == 0 { return 0; }
+  while h[TH_AT] == h[TH_END] {
+    if h[TH_ENDED] == 1 { return 0; }
+    if h[TH_ENDED] != 0 { return h[TH_ENDED]; }
+    let t: i64 = tls_next(l);
+    if t == -11 { return t; }                                // the time limit of one step: the caller may try again
+    if t < 0 { return t; }
+    if t == 21 {
+      if (h[TH_END] - h[TH_AT]) != 2 { return TLS_DECODE; }
+      let what: i64 = l.in_[h[TH_AT] + 1];
+      h[TH_AT] = h[TH_END];
+      if what == 0 { h[TH_ENDED] = 1; } else if what != 90 { return -104; }
+    }
+    if t == 22 { let e: i64 = tls_later(l); if e < 0 { return e; } }
+  }
+  let n: i64 = min(len(buf), h[TH_END] - h[TH_AT]);
+  copy(sub(buf, 0, n), sub(l.in_, h[TH_AT], n));
+  h[TH_AT] = h[TH_AT] + n;
+  return n;
+}
+// Messages after the handshake: a new key, or (for a caller) tickets, which are not used.
+fn tls_later(l: Link@static) -> i64 {
+  let h: [i64]@static = l.h;
+  while h[TH_AT] < h[TH_END] {
+    if h[TH_HEAD] < 4 {
+      h[TH_VALUE] = (h[TH_VALUE] << 8) | l.in_[h[TH_AT]]; h[TH_AT] = h[TH_AT] + 1; h[TH_HEAD] = h[TH_HEAD] + 1;
+      if h[TH_HEAD] == 4 {
+        h[TH_LEFT] = h[TH_VALUE] & 0xffffff; h[TH_VALUE] = h[TH_VALUE] >> 24;
+        let update: bool = h[TH_VALUE] == 24; let ticket: bool = (h[TH_VALUE] == 4) && (h[TH_CALLER] == 1);
+        if !update && !ticket { return TLS_UNEXPECTED; }
+        if (update && (h[TH_LEFT] != 1)) || (ticket && ((h[TH_LEFT] < 13) || (h[TH_LEFT] > 131072))) { return TLS_DECODE; }
+      }
+    }
+    else {
+      let n: i64 = min(h[TH_LEFT], h[TH_END] - h[TH_AT]);
+      let v: i64 = l.in_[h[TH_AT]];
+      h[TH_AT] = h[TH_AT] + n; h[TH_LEFT] = h[TH_LEFT] - n;
+      if h[TH_LEFT] == 0 {
+        if h[TH_VALUE] == 24 {
+          if v > 1 { return TLS_ILLEGAL; }
+          if h[TH_AT] != h[TH_END] { return TLS_UNEXPECTED; }        // what follows must have the new key
+          tls_update(l, true);
+          if v == 1 { h[TH_OWE] = 1; }
+        }
+        h[TH_HEAD] = 0; h[TH_VALUE] = 0;
+      }
+    }
+  }
+  return 0;
+}
+fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net {
+  if l.h[TH_BROKEN] != 0 { return l.h[TH_BROKEN]; }
+  if len(data) == 0 { return 0; }
+  var e: i64 = 0;
+  if l.h[TH_OWE] == 1 {
+    l.h[TH_OWE] = 0;
+    region r { let m: [u8]@r = new(r, [u8], 5); m[0] = 24; m[3] = 1; e = tls_put(l, 22, m); }
+    tls_update(l, false);
+  }
+  let n: i64 = min(len(data), TLS_PART);
+  if e == 0 { e = tls_put(l, 23, sub(data, 0, n)); }
+  if e < 0 { l.h[TH_BROKEN] = e; return e; }                 // a part of a record may have left
+  return n;
+}
+// Called by recv (0), send (1), finish (2), and when the stream is dropped (3).
+fn tls_call(c: i64, k: i64) uses sys, net, clock {
+  raw {
+    let w: [i64]@static = forge([i64]@static, c, 4);
+    let l: Link@static = tls_link(w[0]);
+    if k == 0 {
+      rt_lock(w[0]);
+      w[3] = tls_read(l, forge([u8]@static, w[1], w[2]));
+      if ((w[3] < 0) && (w[3] != -11)) && (l.h[TH_ENDED] == 0) { rt_lock(w[0] + (TH_WRITE * 8)); w[3] = tls_fail(l, w[3]); rt_unlock(w[0] + (TH_WRITE * 8)); }
+      rt_unlock(w[0]);
+      return;
+    }
+    if k == 3 {
+      poke(i64, addr_ro(TLS_TABLE) + ((l.h[TH_ID] & 65535) * 8), 0);
+      rt_zero(w[0], TLS_SIZE);
+      rt_free(w[0]);
+      return;
+    }
+    rt_lock(w[0] + (TH_WRITE * 8));
+    if k == 1 { w[3] = tls_write(l, forge([u8]@static, w[1], w[2])); }
+    else if l.h[TH_BROKEN] == 0 { let _: i64 = tls_alert(l, 1, 0); l.h[TH_BROKEN] = -32; }
+    rt_unlock(w[0] + (TH_WRITE * 8));
+  }
+}
+
+// ---- reading what others wrote: every length is checked against what is there ----
+// The end of a part that starts with its length in 'size' bytes at 'at'; -1 if it is longer than the text.
+fn part_end[d](d: [u8]@d, at: i64, size: i64) -> i64 {
+  if (at < 0) || ((at + size) > len(d)) { return -1; }
+  var n: i64 = 0;
+  for i in 0..size { n = (n << 8) | d[at + i]; }
+  if ((at + size) + n) > len(d) { return -1; }
+  return (at + size) + n;
+}
+fn has16[d](d: [u8]@d, from: i64, to: i64, v: i64) -> bool {
+  for i in from..to step 2 { if (d[i] == (v >> 8)) && (d[i + 1] == (v & 255)) { return true; } }
+  return false;
+}
+struct Span { from: i64, to: i64 }
+// The contents of the DER value with this tag at 'at', which must end at 'limit' or before; from is -1 if there is none.
+fn der[d](d: [u8]@d, at: i64, limit: i64, tag: i64) -> Span {
+  if ((at < 0) || ((at + 2) > limit)) || (limit > len(d)) { return Span(-1, -1); }
+  if d[at] != tag { return Span(-1, -1); }
+  var n: i64 = d[at + 1]; var from: i64 = at + 2;
+  if n > 127 {
+    let k: i64 = n & 127;
+    if ((k < 1) || (k > 3)) || ((from + k) > limit) { return Span(-1, -1); }
+    n = 0;
+    for i in 0..k { n = (n << 8) | d[from + i]; }
+    if n < 128 { return Span(-1, -1); }
+    from = from + k;
+  }
+  if (from + n) > limit { return Span(-1, -1); }
+  return Span(from, from + n);
+}
+// What a P-256 key looks like in a certificate; 65 bytes of key follow
+global SPKI: [u8: 26] = [48, 89, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7, 3, 66, 0];
+// The part of a certificate that holds its P-256 key, 91 bytes, or nothing.
+fn spki_of[c](c: [u8]@c) -> [u8]@c {
+  let none: [u8]@c = sub(c, 0, 0);
+  let all: Span = der(c, 0, len(c), 48);
+  if (all.from < 0) || (all.to != len(c)) { return none; }
+  let tbs: Span = der(c, all.from, all.to, 48);
+  if tbs.from < 0 { return none; }
+  var at: i64 = tbs.from;
+  let version: Span = der(c, at, tbs.to, 160);
+  if version.from >= 0 { at = version.to; }
+  // number, algorithm, issuer, dates, subject
+  for i in 0..5 {
+    var tag: i64 = 48; if i == 0 { tag = 2; }
+    let s: Span = der(c, at, tbs.to, tag);
+    if s.from < 0 { return none; }
+    at = s.to;
+  }
+  let s: Span = der(c, at, tbs.to, 48);
+  if (s.from != (at + 2)) || ((s.to - at) != 91) { return none; }
+  if !equal(sub(c, at, 26), flat(SPKI)) { return none; }
+  return sub(c, at, 91);
+}
+
+// ---- keys of servers ----
+struct TlsKey@r { bad: [u8]@static, secret: [u8]@r, certs: [u8]@r, pin: [u8]@r }
+// Reads a PEM file: a P-256 key and the certificates, the server's own first. 'bad' says what is wrong, or is "".
+// A bad key has an empty secret, which secure() refuses. 'pin' is the base64 text of the hash of the public key, for secure_to and "curl --pinnedpubkey sha256//PIN".
+//   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=localhost -days 365 -keyout key.pem -out cert.pem
+fn tls_key[p](r: region, pem: [u8]@p) -> TlsKey@r {
+  let certs: list [u8]@r = new(r, list [u8]);
+  let secret: [u8]@r = new(r, [u8], 32);
+  let pin: list [u8]@r = new(r, list [u8]);
+  var bad: [u8]@static = ""; var keys: i64 = 0; var count: i64 = 0;
+  for i in 0..11 { push(certs, 0); }                         // 11, length, 0, length, first length
+  region q {
+    let own: [u8]@q = new(q, [u8], 65); let d: list [u8]@q = new(q, list [u8]);
+    var at: i64 = find(pem, "-----BEGIN ", 0);
+    while at >= 0 {
+      let name_end: i64 = find(pem, "-----", at + 11);
+      let end: i64 = find(pem, "-----END ", at + 11);
+      if (name_end < 0) || (end < name_end) { bad = "a part of the PEM file has no end"; break; }
+      let name: [u8]@p = part(pem, at + 11, name_end);
+      resize(d, 0);
+      let text_ok: bool = from_base64(d, part(pem, name_end + 5, end));
+      if equal(name, "CERTIFICATE") {
+        if !text_ok { bad = "a certificate is not base64"; break; }
+        if count == 0 {
+          let s: [u8]@q = spki_of(flat(d));
+          if len(s) == 0 { bad = "the first certificate has no P-256 key"; break; }
+          copy(own, sub(s, 26, 65));
+          let h: [u8]@q = new(q, [u8], 32);
+          sha256(s, h); add_base64(pin, h);
+        }
+        count = count + 1;
+        push(certs, len(d) >> 16); push(certs, len(d) >> 8); push(certs, len(d)); append(certs, d); push(certs, 0); push(certs, 0);
+      }
+      if equal(name, "EC PRIVATE KEY") || equal(name, "PRIVATE KEY") {
+        keys = keys + 1;
+        if !text_ok || !tls_secret(flat(d), secret) { bad = "the private key is not a P-256 key"; }
+        wipe(flat(d));
+      }
+      else if ends(name, "PRIVATE KEY") { bad = "only P-256 private keys without password can be used"; }
+      if len(bad) > 0 { break; }
+      at = find(pem, "-----BEGIN ", end);
+    }
+    if len(bad) == 0 {
+      if keys != 1 { bad = "the PEM file must have one private key"; }
+      else if count == 0 { bad = "the PEM file has no certificate"; }
+      else if len(certs) > 60000 { bad = "the certificates are too large"; }
+      else { let have: [u8]@q = new(q, [u8], 65); p256_public(secret, have); if !equal(have, own) { bad = "the private key does not belong to the first certificate"; } }
+    }
+  }
+  // the message with the certificates
+  let c: [u8]@r = sub(flat(certs), 3, len(certs) - 3);
+  c[0] = 11; put_be(c, 1, len(c) - 4, 3); c[4] = 0; put_be(c, 5, len(c) - 8, 3);
+  if len(bad) > 0 { wipe(secret); return TlsKey(bad, sub(secret, 0, 0), sub(c, 0, 0), ""); }
+  return TlsKey(bad, secret, c, flat(pin));
+}
+fn tls_secret[d, s](d: [u8]@d, secret: [u8]@s) -> bool {
+  // SEQUENCE { 1, key, ... }, or that inside SEQUENCE { 0, SEQUENCE { P-256 }, OCTET STRING }
+  let all: Span = der(d, 0, len(d), 48);
+  if all.from < 0 { return false; }
+  let version: Span = der(d, all.from, all.to, 2);
+  if (version.to - version.from) != 1 { return false; }
+  if d[version.from] == 0 {
+    let kind: Span = der(d, version.to, all.to, 48);
+    if (kind.from < 0) || !equal(sub(d, kind.from, kind.to - kind.from), sub(flat(SPKI), 4, 19)) { return false; }
+    let inner: Span = der(d, kind.to, all.to, 4);
+    if inner.from < 0 { return false; }
+    return tls_secret_1(sub(d, inner.from, inner.to - inner.from), secret);
+  }
+  return tls_secret_1(d, secret);
+}
+fn tls_secret_1[d, s](d: [u8]@d, secret: [u8]@s) -> bool {
+  let all: Span = der(d, 0, len(d), 48);
+  let version: Span = der(d, all.from, all.to, 2);
+  if (version.to - version.from) != 1 { return false; }
+  let k: Span = der(d, version.to, all.to, 4);
+  if (d[version.from] != 1) || ((k.to - k.from) != 32) { return false; }
+  copy(secret, sub(d, k.from, 32));
+  return p256_secret_ok(secret);
+}
+
+// ---- the handshake ----
+struct Talk@r { t: Sha@r, m: list [u8]@r, l: Link@static }        // t: everything said so far; m: the last message
+// Reads the next message of the handshake into m; gives its type or an error.
+fn tls_message[t](t: Talk@t, most: i64) -> i64 uses net, clock {
+  let h: [i64]@static = t.l.h; let m: list [u8]@t = t.m;
+  resize(m, 0);
+  var want: i64 = 4;
+  while len(m) < want {
+    if h[TH_AT] == h[TH_END] {
+      let k: i64 = tls_next(t.l);
+      if k < 0 { return k; }
+      if k == 21 { return -104; }
+      if k != 22 { return TLS_UNEXPECTED; }
+    }
+    let n: i64 = min(want - len(m), h[TH_END] - h[TH_AT]);
+    append(m, sub(t.l.in_, h[TH_AT], n));
+    h[TH_AT] = h[TH_AT] + n;
+    if (len(m) == 4) && (want == 4) { want = 4 + (((m[1] << 16) | (m[2] << 8)) | m[3]); if want > (most + 4) { return TLS_DECODE; } }
+  }
+  return m[0];
+}
+fn tls_say[t, d](t: Talk@t, data: [u8]@d) -> i64 uses net {
+  // sends messages, which count as said
+  sha_add(t.t, data);
+  var at: i64 = 0;
+  while at < len(data) {
+    let n: i64 = min(len(data) - at, TLS_PART);
+    let e: i64 = tls_put(t.l, 22, sub(data, at, n));
+    if e < 0 { return e; }
+    at = at + n;
+  }
+  return 0;
+}
+// The secret for one direction, from the present secret and what was said so far.
+fn tls_traffic[s, l, t, o](secret: [u8]@s, label: [u8]@l, t: Sha@t, out: [u8]@o) { region r { let h: [u8]@r = new(r, [u8], 32); sha_sum(t, h); tls_label(secret, label, h, out); } }
+// The next secret of the ladder early, handshake, master.
+fn tls_step[s, m](secret: [u8]@s, more: [u8]@m) {
+  region r { let h: [u8]@r = new(r, [u8], 32); let x: [u8]@r = new(r, [u8], 32); sha256("", h); tls_label(secret, "derived", h, x); hmac(x, more, secret); wipe(x); }
+}
+fn tls_finished[s, t, o](traffic: [u8]@s, t: Sha@t, out: [u8]@o) {
+  region r { let k: [u8]@r = new(r, [u8], 32); let h: [u8]@r = new(r, [u8], 32); tls_label(traffic, "finished", "", k); sha_sum(t, h); hmac(k, h, out); wipe(k); }
+}
+fn tls_signed[t, o](t: Sha@t, out: [u8]@o) {
+  // the hash that the owner of the certificate signs
+  region r {
+    let s: Sha@r = sha_new(r); let h: [u8]@r = new(r, [u8], 32);
+    for i in 0..4 { sha_add(s, "                "); }
+    sha_add(s, "TLS 1.3, server CertificateVerify\0");
+    sha_sum(t, h); sha_add(s, h); sha_sum(s, out);
+  }
+}
+fn add16[l](l: list [u8]@l, v: i64) { push(l, v >> 8); push(l, v); }
+struct Hello { bad: i64, share: i64, session: i64 }          // where the X25519 key is (-1: not sent yet), where the session number is
+fn tls_hello[m](m: [u8]@m, second: bool) -> Hello {
+  // m: a ClientHello with its head of 4 bytes
+  let no: i64 = -1; let n: i64 = len(m);
+  if n < 39 { return Hello(TLS_DECODE, no, no); }
+  let session_end: i64 = part_end(m, 38, 1);
+  let suites: i64 = part_end(m, session_end, 2);
+  let pressing: i64 = part_end(m, suites, 1);
+  if (pressing < 0) || (m[38] > 32) { return Hello(TLS_DECODE, no, no); }
+  if (((suites - session_end) & 1) != 0) || (((suites - session_end) < 4) || ((pressing - suites) < 2)) { return Hello(TLS_DECODE, no, no); }
+  if pressing == n { return Hello(TLS_VERSION, no, no); }
+  if part_end(m, pressing, 2) != n { return Hello(TLS_DECODE, no, no); }
+  var share: i64 = no; var late: i64 = 0;
+  var versions: i64 = 0; var groups: i64 = 0; var signs: i64 = 0; var shares: i64 = 0; var modes: i64 = 0; var early: i64 = 0;        // 1: there, 2: with what is needed
+  region r {
+    let seen: list [i64]@r = new(r, list [i64]);
+    var at: i64 = pressing + 2;
+    while at < n {
+      let end: i64 = part_end(m, at + 2, 2);
+      if end < 0 { return Hello(TLS_DECODE, no, no); }
+      let kind: i64 = (m[at] << 8) | m[at + 1]; let from: i64 = at + 4;
+      if len(seen) >= 200 { return Hello(TLS_DECODE, no, no); }
+      for i in 0..len(seen) { if seen[i] == kind { return Hello(TLS_ILLEGAL, no, no); } }
+      push(seen, kind);
+      if late != 0 { return Hello(TLS_ILLEGAL, no, no); }    // something after the one that must be last
+      if kind == 43 {
+        if ((part_end(m, from, 1) != end) || (((end - from) & 1) == 0)) || ((end - from) < 3) { return Hello(TLS_DECODE, no, no); }
+        versions = 1; if has16(m, from + 1, end, 0x304) { versions = 2; }
+      }
+      if (kind == 10) || (kind == 13) {
+        if ((part_end(m, from, 2) != end) || (((end - from) & 1) != 0)) || ((end - from) < 4) { return Hello(TLS_DECODE, no, no); }
+        if kind == 10 { groups = 1; if has16(m, from + 2, end, 29) { groups = 2; } }
+        else { signs = 1; if has16(m, from + 2, end, 0x403) { signs = 2; } }
+      }
+      if kind == 51 {
+        if part_end(m, from, 2) != end { return Hello(TLS_DECODE, no, no); }
+        shares = 1;
+        var k: i64 = from + 2;
+        while k < end {
+          let to: i64 = part_end(m, k + 2, 2);
+          if ((to < 0) || (to > end)) || (to == (k + 4)) { return Hello(TLS_DECODE, no, no); }
+          if (m[k] == 0) && (m[k + 1] == 29) {
+            if (shares == 2) || ((to - k) != 36) { return Hello(TLS_ILLEGAL, no, no); }
+            shares = 2; share = k + 4;
+          }
+          k = to;
+        }
+      }
+      if kind == 45 { modes = 1; }
+      if kind == 42 { if end != from { return Hello(TLS_DECODE, no, no); } early = 1; }
+      if kind == 41 { late = 1; }
+      at = end;
+    }
+  }
+  if versions != 2 { return Hello(TLS_VERSION, no, no); }
+  if ((pressing - suites) != 2) || (m[suites + 1] != 0) { return Hello(TLS_ILLEGAL, no, no); }
+  if !has16(m, session_end + 2, suites, 0x1303) { return Hello(TLS_NONE, no, no); }
+  if (signs == 0) || ((groups == 0) || (shares == 0)) { return Hello(TLS_MISSING, no, no); }
+  if (late == 1) && (modes == 0) { return Hello(TLS_MISSING, no, no); }
+  if (signs == 1) || (groups == 1) { return Hello(TLS_NONE, no, no); }
+  if second && ((share < 0) || (early == 1)) { return Hello(TLS_ILLEGAL, no, no); }
+  return Hello(early, share, 38);
+}
+// The answer to a ClientHello: with our key, or a request for the right kind of key.
+fn tls_server_hello[o, c, q, p](o: list [u8]@o, random: [u8]@c, hello: [u8]@q, public: [u8]@p) {
+  resize(o, 0);
+  append(o, "\0\0\0\0"); o[0] = 2;
+  add16(o, 0x303); append(o, random); append(o, sub(hello, 38, 1 + hello[38]));
+  add16(o, 0x1303); push(o, 0);
+  let again: bool = len(public) == 0;
+  let at: i64 = len(o);
+  add16(o, 0); add16(o, 43); add16(o, 2); add16(o, 0x304); add16(o, 51);
+  if again { add16(o, 2); add16(o, 29); } else { add16(o, 36); add16(o, 29); add16(o, 32); append(o, public); }
+  put_be(flat(o), at, (len(o) - at) - 2, 2);
+  put_be(flat(o), 1, len(o) - 4, 3);
+}
+fn tls_empty[t](t: Talk@t) -> bool { return t.l.h[TH_AT] == t.l.h[TH_END]; }
+fn tls_server[k, c](l: Link@static, own: [u8]@k, certs: [u8]@c) -> i64 uses net, clock {
+  region q {
+    var t: Talk@q = Talk(sha_new(q), new(q, list [u8]), l);
+    let o: list [u8]@q = new(q, list [u8]);
+    let random: [u8]@q = new(q, [u8], 32); let mine: [u8]@q = new(q, [u8], 32); let public: [u8]@q = new(q, [u8], 32);
+    let secret: [u8]@q = new(q, [u8], 32); let shared: [u8]@q = new(q, [u8], 32); let zero: [u8]@q = new(q, [u8], 32); let hash: [u8]@q = new(q, [u8], 32);
+    let hear: [u8]@q = new(q, [u8], 32); let speak: [u8]@q = new(q, [u8], 32); let more: [u8]@q = new(q, [u8], 32);
+    if !random_bytes(random) || (!random_bytes(mine) || !random_bytes(more)) { return -38; }
+    var e: i64 = tls_message(t, 16384);
+    if e < 0 { return e; }
+    if e != 1 { return TLS_UNEXPECTED; }
+    var c: Hello = tls_hello(flat(t.m), false);
+    if c.bad < 0 { return c.bad; }
+    if !tls_empty(t) { return TLS_UNEXPECTED; }
+    if c.bad == 1 { l.h[TH_SKIP] = 32768; }                  // early data, for a server that knew this caller
+    sha_add(t.t, t.m);
+    if c.share < 0 {
+      // the first message counts by its hash from now on
+      sha_sum(t.t, hash);
+      t = Talk(sha_new(q), t.m, l);
+      append(o, "\0\0\0\0"); o[0] = 254; o[3] = 32; append(o, hash);
+      sha_add(t.t, o);
+      sha256("HelloRetryRequest", hash);
+      tls_server_hello(o, hash, flat(t.m), "");
+      e = tls_say(t, o);
+      if (e == 0) && (t.m[38] > 0) { e = tls_dummy(l); }
+      if e < 0 { return e; }
+      e = tls_message(t, 16384);
+      if e < 0 { return e; }
+      if e != 1 { return TLS_UNEXPECTED; }
+      c = tls_hello(flat(t.m), true);
+      if c.bad < 0 { return c.bad; }
+      if !tls_empty(t) { return TLS_UNEXPECTED; }
+      sha_add(t.t, t.m);
+    }
+    let _: bool = x25519(public, mine, X25519_BASE);
+    if !x25519(shared, mine, sub(flat(t.m), c.share, 32)) { return TLS_ILLEGAL; }
+    let again: bool = len(o) > 0;
+    tls_server_hello(o, random, flat(t.m), public);
+    e = tls_say(t, o);
+    if ((e == 0) && !again) && (t.m[38] > 0) { e = tls_dummy(l); }
+    if e < 0 { return e; }
+    hmac(zero, zero, secret);
+    tls_step(secret, shared);
+    tls_traffic(secret, "c hs traffic", t.t, hear); tls_traffic(secret, "s hs traffic", t.t, speak);
+    tls_turn(l, true, hear); tls_turn(l, false, speak);
+    // our part: no extensions, the certificates, the proof that the key is ours, the end
+    resize(o, 0);
+    append(o, "\0\0\0\0\0\0"); o[0] = 8; o[3] = 2;
+    append(o, certs);
+    sha_add(t.t, o);
+    tls_signed(t.t, hash);
+    let sign: [u8]@q = new(q, [u8], 64);
+    p256_sign(own, hash, more, sign);
+    let v: list [u8]@q = new(q, list [u8]);
+    append(v, "\0\0\0\0"); v[0] = 15; add16(v, 0x403); add16(v, 0);
+    let at: i64 = len(v);
+    push(v, 48); push(v, 0); add_der_number(v, sub(sign, 0, 32)); add_der_number(v, sub(sign, 32, 32));
+    v[at + 1] = (len(v) - at) - 2; put_be(flat(v), 6, len(v) - at, 2); put_be(flat(v), 1, len(v) - 4, 3);
+    sha_add(t.t, v);
+    append(o, v);
+    resize(v, 0);
+    append(v, "\0\0\0\0"); v[0] = 20; v[3] = 32;
+    tls_finished(speak, t.t, hash);
+    append(v, hash);
+    sha_add(t.t, v);
+    append(o, v);
+    var sent: i64 = 0;
+    while sent < len(o) { let n: i64 = min(len(o) - sent, TLS_PART); e = tls_put(l, 22, sub(flat(o), sent, n)); if e < 0 { return e; } sent = sent + n; }
+    tls_step(secret, zero);
+    tls_finished(hear, t.t, hash);                           // what the other side must send
+    tls_traffic(secret, "c ap traffic", t.t, hear); tls_traffic(secret, "s ap traffic", t.t, speak);
+    tls_turn(l, false, speak);
+    e = tls_message(t, 32);
+    if e < 0 { return e; }
+    if e != 20 { return TLS_UNEXPECTED; }
+    if len(t.m) != 36 { return TLS_DECODE; }
+    if !same_secret(sub(flat(t.m), 4, 32), hash) { return -1051; }
+    if !tls_empty(t) { return TLS_UNEXPECTED; }
+    tls_turn(l, true, hear);
+    wipe(mine); wipe(shared); wipe(secret); wipe(hear); wipe(speak); wipe(more);
+    return 0;
+  }
+}
+fn tls_dummy(l: Link@static) -> i64 uses net { region r { let a: [u8]@r = new(r, [u8], 1); a[0] = 1; return tls_put(l, 20, a); } }
+fn add_der_number[o, n](o: list [u8]@o, n: [u8]@n) {
+  var i: i64 = 0;
+  while (i < (len(n) - 1)) && (n[i] == 0) { i = i + 1; }
+  push(o, 2); push(o, (len(n) - i) + (n[i] >> 7));
+  if n[i] > 127 { push(o, 0); }
+  append(o, sub(n, i, len(n) - i));
+}
+// A number of a signature as 32 bytes; its end, or -1 if it is not written in the one right way.
+fn der_number[d, o](d: [u8]@d, at: i64, out: [u8]@o) -> i64 {
+  let s: Span = der(d, at, len(d), 2);
+  var from: i64 = s.from;
+  if (from < 0) || (s.to == from) { return -1; }
+  if d[from] > 127 { return -1; }
+  if (d[from] == 0) && ((s.to - from) > 1) { from = from + 1; if d[from] < 128 { return -1; } }
+  if (s.to - from) > 32 { return -1; }
+  wipe(out);
+  copy(sub(out, 32 - (s.to - from), s.to - from), sub(d, from, s.to - from));
+  return s.to;
+}
+fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, clock {
+  region q {
+    let t: Talk@q = Talk(sha_new(q), new(q, list [u8]), l);
+    let o: list [u8]@q = new(q, list [u8]);
+    let random: [u8]@q = new(q, [u8], 64); let mine: [u8]@q = new(q, [u8], 32); let public: [u8]@q = new(q, [u8], 32);
+    let secret: [u8]@q = new(q, [u8], 32); let shared: [u8]@q = new(q, [u8], 32); let zero: [u8]@q = new(q, [u8], 32); let hash: [u8]@q = new(q, [u8], 32);
+    let hear: [u8]@q = new(q, [u8], 32); let speak: [u8]@q = new(q, [u8], 32);
+    if !random_bytes(random) || !random_bytes(mine) { return -38; }
+    let _: bool = x25519(public, mine, X25519_BASE);
+    append(o, "\0\0\0\0"); o[0] = 1; add16(o, 0x303); append(o, sub(random, 0, 32));
+    push(o, 32); append(o, sub(random, 32, 32));             // a session number, only for old network equipment
+    add16(o, 2); add16(o, 0x1303); push(o, 1); push(o, 0);
+    let at: i64 = len(o);
+    add16(o, 0);
+    if len(name) > 0 { add16(o, 0); add16(o, len(name) + 5); add16(o, len(name) + 3); push(o, 0); add16(o, len(name)); append(o, name); }
+    add16(o, 43); add16(o, 3); push(o, 2); add16(o, 0x304);
+    add16(o, 10); add16(o, 4); add16(o, 2); add16(o, 29);
+    add16(o, 13); add16(o, 4); add16(o, 2); add16(o, 0x403);
+    add16(o, 51); add16(o, 38); add16(o, 36); add16(o, 29); add16(o, 32); append(o, public);
+    put_be(flat(o), at, (len(o) - at) - 2, 2); put_be(flat(o), 1, len(o) - 4, 3);
+    var e: i64 = tls_say(t, o);
+    if e < 0 { return e; }
+    e = tls_message(t, 16384);
+    if e < 0 { return e; }
+    if e != 2 { return TLS_UNEXPECTED; }
+    // the answer can only be one: our session number, our cipher, version 1.3 and an X25519 key
+    let a: [u8]@q = flat(t.m);
+    if (len(a) < 76) || (part_end(a, 74, 2) != len(a)) { if (len(a) > 6) && (part_end(a, 38, 1) > 0) { return TLS_VERSION; } return TLS_DECODE; }
+    if !equal(sub(a, 38, 33), sub(flat(o), 38, 33)) || ((a[71] != 0x13) || ((a[72] != 3) || (a[73] != 0))) { return TLS_ILLEGAL; }
+    sha256("HelloRetryRequest", hash);
+    if equal(sub(a, 6, 32), hash) { return TLS_ILLEGAL; }
+    var share: i64 = -1; var version: bool = false; var k: i64 = 76;
+    while k < len(a) {
+      let end: i64 = part_end(a, k + 2, 2);
+      if end < 0 { return TLS_DECODE; }
+      let kind: i64 = (a[k] << 8) | a[k + 1];
+      if (kind == 43) && !version { if ((end - k) != 6) || (((a[k + 4] << 8) | a[k + 5]) != 0x304) { return TLS_ILLEGAL; } version = true; }
+      else if (kind == 51) && (share < 0) { if ((end - k) != 40) || (((a[k + 4] << 8) | a[k + 5]) != 29) { return TLS_ILLEGAL; } share = k + 8; }
+      else { return -1110; }
+      k = end;
+    }
+    if !version { return TLS_VERSION; }
+    if share < 0 { return TLS_MISSING; }
+    if !tls_empty(t) { return TLS_UNEXPECTED; }
+    if !x25519(shared, mine, sub(a, share, 32)) { return TLS_ILLEGAL; }
+    sha_add(t.t, a);
+    hmac(zero, zero, secret);
+    tls_step(secret, shared);
+    tls_traffic(secret, "s hs traffic", t.t, hear); tls_traffic(secret, "c hs traffic", t.t, speak);
+    tls_turn(l, true, hear);
+    e = tls_message(t, 16384);
+    if e < 0 { return e; }
+    if e != 8 { return TLS_UNEXPECTED; }
+    if (len(t.m) < 6) || (part_end(flat(t.m), 4, 2) != len(t.m)) { return TLS_DECODE; }
+    sha_add(t.t, t.m);
+    e = tls_message(t, 131072);
+    if e < 0 { return e; }
+    if e == 13 { return TLS_NONE; }                          // it wants a certificate from us
+    if e != 11 { return TLS_UNEXPECTED; }
+    let public_key: [u8]@q = new(q, [u8], 65);
+    let c: [u8]@q = flat(t.m);
+    if ((len(c) < 11) || (c[4] != 0)) || (part_end(c, 5, 3) != len(c)) { return TLS_DECODE; }
+    let first: i64 = part_end(c, 8, 3);
+    if (first < 0) || (part_end(c, first, 2) < 0) { return TLS_DECODE; }
+    let s: [u8]@q = spki_of(sub(c, 11, first - 11));
+    if len(s) == 0 { return -1043; }
+    sha256(s, hash);
+    let text: list [u8]@q = new(q, list [u8]);
+    add_base64(text, hash);
+    if !equal(text, pin) { return -1042; }                   // not the server that was meant
+    copy(public_key, sub(s, 26, 65));
+    sha_add(t.t, c);
+    tls_signed(t.t, hash);
+    e = tls_message(t, 16384);
+    if e < 0 { return e; }
+    if e != 15 { return TLS_UNEXPECTED; }
+    let v: [u8]@q = flat(t.m); let sign: [u8]@q = new(q, [u8], 64);
+    if (len(v) < 8) || (part_end(v, 6, 2) != len(v)) { return TLS_DECODE; }
+    if ((v[4] << 8) | v[5]) != 0x403 { return TLS_ILLEGAL; }
+    let both: Span = der(v, 8, len(v), 48);
+    if (both.from < 0) || (both.to != len(v)) { return -1051; }
+    let middle: i64 = der_number(v, both.from, sub(sign, 0, 32));
+    if (middle < 0) || (der_number(v, middle, sub(sign, 32, 32)) != len(v)) { return -1051; }
+    if !p256_verify(public_key, hash, sign) { return -1051; }
+    sha_add(t.t, v);
+    tls_finished(hear, t.t, hash);
+    e = tls_message(t, 32);
+    if e < 0 { return e; }
+    if e != 20 { return TLS_UNEXPECTED; }
+    if len(t.m) != 36 { return TLS_DECODE; }
+    if !same_secret(sub(flat(t.m), 4, 32), hash) { return -1051; }
+    if !tls_empty(t) { return TLS_UNEXPECTED; }
+    sha_add(t.t, t.m);
+    e = tls_dummy(l);
+    if e < 0 { return e; }
+    tls_turn(l, false, speak);
+    resize(o, 0);
+    append(o, "\0\0\0\0"); o[0] = 20; o[3] = 32;
+    tls_finished(speak, t.t, hash);
+    append(o, hash);
+    tls_step(secret, zero);
+    tls_traffic(secret, "s ap traffic", t.t, hear); tls_traffic(secret, "c ap traffic", t.t, speak);
+    e = tls_say(t, o);
+    if e < 0 { return e; }
+    tls_turn(l, true, hear); tls_turn(l, false, speak);
+    wipe(mine); wipe(shared); wipe(secret); wipe(hear); wipe(speak);
+    return 0;
+  }
+}
+
+// ---- for programs ----
+fn tls_ready(p: i64, e: i64) -> i64 uses net {
+  let l: Link@static = tls_link(p);
+  l.h[TH_LIMIT] = 0; l.h[TH_DUMMY] = 0;
+  if e < 0 { return tls_fail(l, e); }
+  return 0;
+}
+fn tls_open(id: i64, ms: i64, caller: i64) -> i64 uses sys, clock {
+  // makes the state of a connection; its address, or an error
+  if id < 0 { return id; }
+  if id < 4294967296 { return -88; }                         // not a connection
+  let at: i64 = id & 4294967295;
+  if at >= 65536 { return -24; }
+  raw {
+    if peek(i64, addr_ro(TLS_TABLE) + (at * 8)) != 0 { return -114; }
+    let p: i64 = rt_alloc(TLS_SIZE);
+    let h: [i64]@static = tls_link(p).h;
+    h[TH_ID] = id; h[TH_LIMIT] = clock() + (ms * 1000000); h[TH_DUMMY] = 1; h[TH_CALLER] = caller;
+    poke(i64, addr_ro(RT_SECURE) + 8, entry(tls_call)); poke(i64, addr_ro(RT_SECURE), addr_ro(TLS_TABLE));
+    poke(i64, addr_ro(TLS_TABLE) + (at * 8), p);
+    return p;
+  }
+}
+// w: 0 the stream, 1 the time limit, 2 and 3 a text, 4 and 5 another, 6 the result
+fn tls_start(c: i64, caller: i64) uses sys, net, clock {
+  raw {
+    let w: [i64]@static = forge([i64]@static, c, 7);
+    let p: i64 = tls_open(w[0], w[1], caller);
+    if p < 0 { w[6] = p; return; }
+    let a: [u8]@static = forge([u8]@static, w[2], w[3]); let b: [u8]@static = forge([u8]@static, w[4], w[5]);
+    if caller == 1 { w[6] = tls_ready(p, tls_client(tls_link(p), a, b)); } else { w[6] = tls_ready(p, tls_server(tls_link(p), a, b)); }
+  }
+}
+fn tls_begin[s, a, b](s: stream@s, ms: i64, a: [u8]@a, b: [u8]@b, caller: i64) -> i64 uses net, clock {
+  region r {
+    let w: [i64]@r = new(r, [i64], 7);
+    raw {
+      w[0] = stream_id(s); w[1] = ms; w[2] = addr_ro(a); w[3] = len(a); w[4] = addr_ro(b); w[5] = len(b);
+      invoke(entry(tls_start), addr(w), caller);
+    }
+    return w[6];
+  }
+}
+// Makes a connection that was accepted encrypted; ms is the time limit for the whole handshake. 0, or an error;
+// after an error the stream can only be dropped.
+fn secure[s, k](s: stream@s, key: TlsKey@k, ms: i64) -> i64 uses net, clock requires (len(key.secret) == 32) { return tls_begin(s, ms, key.secret, key.certs, 0); }
+// The same for a connection to a server: 'name' is told to it ("" for none), 'pin' is the hash of its public key.
+fn secure_to[s, n, p](s: stream@s, name: [u8]@n, pin: [u8]@p, ms: i64) -> i64 uses net, clock requires (len(name) < 256) { return tls_begin(s, ms, name, pin, 1); }

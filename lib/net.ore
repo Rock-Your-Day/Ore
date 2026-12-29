@@ -130,6 +130,7 @@ fn accept[l](l: stream@l, ms: i64) -> own stream {
 fn finish[s](s: stream@s, ms: i64) -> i64 uses clock requires (ms > 0) {
   raw {
     if stream_id(s) < 0 { return stream_id(s); }
+    if rt_secure(stream_id(s)) != 0 { let _: i64 = rt_secure_do(2, rt_secure(stream_id(s)), 0, 0); }
     let e: i64 = syscall(rt_nr(48, 210), stream_id(s) & 4294967295, 1);
     if e < 0 { return e; }
   }

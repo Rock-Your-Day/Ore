@@ -448,7 +448,26 @@ fn rt_resize(l: i64, n: i64, by: i64) uses sys {
 // ---- files and connections ----
 // A stream is a file descriptor; + 2^32 for a socket. A negative number is the error that stopped
 // it from opening: every operation on such a stream just returns that error.
+// Encrypted connections: lib/tls.ore puts the address of its table here, with one entry for each socket (0: not
+// encrypted), and its function.
+global RT_SECURE: [i64: 2];
+fn rt_secure(s: i64) -> i64 {
+  raw {
+    if (RT_SECURE[0] == 0) || ((s < 4294967296) || ((s & 4294967295) >= 65536)) { return 0; }
+    return peek(i64, RT_SECURE[0] + ((s & 65535) * 8));
+  }
+}
+fn rt_secure_do(k: i64, c: i64, p: i64, n: i64) -> i64 {
+  // 0 recv, 1 send, 2 finish, 3 close
+  region r {
+    let w: [i64]@r = new(r, [i64], 4);
+    w[0] = c; w[1] = p; w[2] = n;
+    raw { invoke(RT_SECURE[1], addr(w), k); }
+    return w[3];
+  }
+}
 fn rt_close(s: i64) uses sys {
+  raw { if rt_secure(s) != 0 { let _: i64 = rt_secure_do(3, rt_secure(s), 0, 0); } }
   raw { if s >= 0 { let _: i64 = syscall(rt_nr(3, 57), s & 4294967295); } }
 }
 
