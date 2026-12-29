@@ -4,6 +4,7 @@ use io, text;
 // which directories and TCP ports can still be used (Linux "Landlock"). Limits hold for good, for the
 // whole program, and a second call can only add limits. Call them before the first 'parallel' block.
 // They return 0, or an error and nothing was limited: -38 or -95 if this Linux is too old, -16 too late.
+// Bare machines can only give up all files or all ports: other lists return -38.
 
 // True if the kernel enforces the permissions of main. False on old systems, in emulators, without an
 // operating system, and if main uses 'sys'.
@@ -11,7 +12,6 @@ fn locked() -> bool { raw { return RT_LOCKED == 1; } }
 
 fn limit_open(files: i64, ports: i64) -> own stream {
   raw {
-    if OS == 1 { return to_stream(-38); }
     if RT_JOB[1] > 1 { return to_stream(-16); }
     region r {
       let v: i64 = syscall(444, 0, 0, 1);              // how much this Linux can limit
@@ -28,11 +28,14 @@ fn limit_open(files: i64, ports: i64) -> own stream {
     }
   }
 }
+// Without an operating system everything can be given up, but not parts of it.
+fn limit_bare(what: i64, some: i64) -> i64 { if some > 0 { return -38; } raw { BARE_SHUT = BARE_SHUT | what; } return 0; }
 fn limit_now[s](set: stream@s) -> i64 { raw { return syscall(446, stream_id(set), 0); } }
 
 // From now on files can be opened only inside the directories named; both are lists separated by ':'
 // and may be empty. Files that are already open stay usable.
 fn limit_files[a, b](readable: [u8]@a, writable: [u8]@b) -> i64 uses file {
+  if OS == 1 { return limit_bare(1, len(readable) + len(writable)); }
   let set: own stream = limit_open(1, 0);
   var e: i64 = 0;
   borrow s: stream@q = set {
@@ -71,6 +74,7 @@ fn limit_paths[s, a](set: stream@s, paths: [u8]@a, rights: i64) -> i64 uses file
 // From now on the program can listen only on the TCP ports in 'listening' and connect only to those in
 // 'calling', such as "80:443"; both may be empty. Name lookup over UDP is not limited by this.
 fn limit_ports[a, b](listening: [u8]@a, calling: [u8]@b) -> i64 uses net {
+  if OS == 1 { return limit_bare(2, len(listening) + len(calling)); }
   let set: own stream = limit_open(0, 1);
   var e: i64 = 0;
   borrow s: stream@q = set {

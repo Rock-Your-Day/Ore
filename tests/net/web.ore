@@ -1,6 +1,6 @@
-//@tests/bare/web.ore
+//@tests/net/web.ore
 use net, http;
-// Server for tests/bare/net.py: the same program runs on Linux and with no operating system.
+// Server for tests/net/lossy.py: the same program runs on Linux and with no operating system.
 fn answer[s, q](r: region, to: stream@s, q: Request@q, page: i64) -> bool uses clock {
   let o: list [u8]@r = new(r, list [u8]);
   if equal(q.path, "/echo") { add_reply(o, 200, "application/octet-stream", q.body, q.keep); return send_all(to, o) == 0; }
@@ -24,8 +24,8 @@ fn main() -> i64 uses read, write, net, clock {
       if stream_error(s) != 0 { print("cannot listen: error "); print_int(stream_error(s)); print("\n"); exit(1); }
       print("ready "); print_int(local_port(s)); print("\n");
       while true {
-        let k: own stream = accept(s, 3000);
-        borrow p: stream@q = k { serve_requests(p, 4000000, 3, 0, answer); let _: i64 = finish(p, 500); }
+        let k: own stream = accept(s, 10000);
+        borrow p: stream@q = k { serve_requests(p, 4000000, 30, 0, answer); let _: i64 = finish(p, 500); }
         drop(k);
       }
     }

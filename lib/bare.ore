@@ -447,7 +447,7 @@ fn bare_done(q: i64) -> i64 uses sys {
 global BARE_FILE: [i64: 24];             // open ones: disk + 1, place, bytes
 fn bare_open(path: i64, flags: i64) -> i64 uses sys {
   raw {
-    if BARE_SHUT != 0 { return -13; }
+    if (BARE_SHUT & 1) != 0 { return -13; }
     let d: i64 = peek(u8, path + (7 * i64(bare_is(path, 7, "/dev/vd")))) - 'a';
     if !bare_is(path, 7, "/dev/vd") || (((d < 0) || (d > 3)) || (peek(u8, path + 8) != 0)) { return -2; }
     if (flags & 3) != 0 { return -30; }
@@ -516,7 +516,7 @@ fn bare_read(h: i64, to: i64, want: i64) -> i64 uses sys {
 // Everything that arrives comes from outside: it is read through slices, so a mistake here stops the
 // machine instead of touching other memory. No fragments, no options but the segment size, one address.
 global BARE_NET: i64;                    // 0 not started, 1 works, or the error
-global BARE_SHUT: i64;                   // limit_files or limit_ports was called
+global BARE_SHUT: i64;                   // given up: 1 disks, 2 new ports and calls
 global BARE_MAC: i64; global BARE_IP: i64; global BARE_GATE: i64; global BARE_MASK: i64;
 global BARE_NEAR: i64; global BARE_NEARMAC: i64;          // last answer to our ARP questions
 global BARE_BUSY: [u8: 256];             // frames the device is still sending
@@ -524,8 +524,9 @@ global BARE_KEY: [i64: 2];               // secret for the first sequence number
 global BARE_CHECKED: i64;                // when timers were looked at
 global BARE_COUNT: i64;                  // connections so far
 global BARE_LOCK: [i64: 1];
-// Connections: 64 of 40 words
-const BT_SIZE: i64 = 40; const BT_ALL: i64 = 2560;
+global BARE_ASKED: [i64: 512];           // who asked for a connection lately: address and port, when
+// Connections: 64 of 48 words
+const BT_SIZE: i64 = 48; const BT_ALL: i64 = 3072;
 const BT_STATE: i64 = 0;     // 0 free, 1 socket, 2 listening, 3 connecting, 4 open
 const BT_OWNER: i64 = 1;     // 0 waits for accept, 1 the program, 2 nobody any more
 const BT_IP: i64 = 2; const BT_PORT: i64 = 3; const BT_MAC: i64 = 4; const BT_MINE: i64 = 5;      // the other side; our port
@@ -540,6 +541,8 @@ const BT_ACK: i64 = 26;      // 1: something to confirm
 const BT_IN: i64 = 27; const BT_OUT: i64 = 28;         // buffers of 64 KB
 const BT_RLIM: i64 = 29; const BT_SLIM: i64 = 30;      // time limits
 const BT_NR: i64 = 31; const BT_TIMED: i64 = 32; const BT_TIMEDAT: i64 = 33; const BT_RTT: i64 = 34; const BT_GONE: i64 = 35;
+const BT_EARLY: i64 = 36;    // up to four pieces that came before their turn: first number, number after the last
+const BT_FRESH: i64 = 44; const BT_TELL: i64 = 45;      // the piece that came last; 1 if the other side wants to know about pieces
 global BARE_T: [i64: BT_ALL];
 const BARE_BUF: i64 = 65536;
 
@@ -620,13 +623,13 @@ fn bare_arp(kind: i64, mac: i64, to: i64) uses sys {
   }
 }
 const BF_FIN: i64 = 1; const BF_SYN: i64 = 2; const BF_RST: i64 = 4; const BF_PSH: i64 = 8; const BF_ACK: i64 = 16;
-// One TCP segment without data; mss 0 leaves the option out. False if no frame was free.
-fn bare_reply(mac: i64, to: i64, mine: i64, port: i64, seq: i64, ack: i64, flags: i64, wnd: i64, mss: i64) -> bool uses sys {
+// One TCP segment without data; mss 0: without options. False if no frame was free.
+fn bare_reply(mac: i64, to: i64, mine: i64, port: i64, seq: i64, ack: i64, flags: i64, wnd: i64, mss: i64, tell: i64) -> bool uses sys {
   raw {
     let f: [u8]@static = bare_frame();
     if len(f) == 0 { return false; }
     var n: i64 = 20;
-    if mss > 0 { bare_put16(f, 66, 0x204); bare_put16(f, 68, mss); n = 24; }
+    if mss > 0 { bare_put16(f, 66, 0x204); bare_put16(f, 68, mss); n = 24; if tell == 1 { bare_put32(f, 70, 0x1010402); n = 28; } }
     bare_tcp_out(f, mac, to, mine, port, seq, ack, flags, wnd, n, 0);
     return true;
   }
@@ -671,12 +674,21 @@ fn bare_open_at(c: i64, next: i64, una: i64, wnd: i64, mss: i64) {
 // The connection is over. Whoever owns it finds out at the next call.
 fn bare_fail(c: i64, e: i64) { raw { BARE_T[c + BT_ERR] = e; BARE_T[c + BT_DUE] = 0; if BARE_T[c + BT_OWNER] != 1 { bare_free(c); } } }
 fn bare_answer(c: i64, flags: i64) uses sys {
-  // a segment without data at the current place
+  // a segment without data at the current place, with the pieces that came early if there are any
   raw {
     let w: i64 = bare_window(c);
-    if bare_reply(BARE_T[c + BT_MAC], BARE_T[c + BT_IP], BARE_T[c + BT_MINE], BARE_T[c + BT_PORT], BARE_T[c + BT_SENT], BARE_T[c + BT_NEXT], flags, w, 0) {
-      BARE_T[c + BT_ACK] = 0; BARE_T[c + BT_EDGE] = BARE_T[c + BT_NEXT] + w;
+    let f: [u8]@static = bare_frame();
+    if len(f) == 0 { return; }
+    var n: i64 = 0;
+    if BARE_T[c + BT_TELL] == 1 {
+      for k in 0..4 {
+        let e: i64 = (c + BT_EARLY) + (2 * ((BARE_T[c + BT_FRESH] + k) & 3));
+        if BARE_T[e] != BARE_T[e + 1] { bare_put32(f, 70 + (n * 8), BARE_T[e]); bare_put32(f, 74 + (n * 8), BARE_T[e + 1]); n = n + 1; }
+      }
+      if n > 0 { bare_put32(f, 66, 0x1010502 + (n * 8)); n = 4 + (n * 8); }
     }
+    bare_tcp_out(f, BARE_T[c + BT_MAC], BARE_T[c + BT_IP], BARE_T[c + BT_MINE], BARE_T[c + BT_PORT], BARE_T[c + BT_SENT], BARE_T[c + BT_NEXT], flags, w, 20 + n, 0);
+    BARE_T[c + BT_ACK] = 0; BARE_T[c + BT_EDGE] = BARE_T[c + BT_NEXT] + w;
   }
 }
 // Sends what may be sent now, or at least a confirmation if one is due.
@@ -739,22 +751,70 @@ fn bare_timers() uses sys {
 // The first sequence number of our side is a keyed hash of the connection. Nothing is remembered until
 // the other side shows, by repeating it, that it exists: half-open connections cost no memory.
 fn bare_cookie(ip4: i64, port: i64, mine: i64, seq: i64, minute: i64, kind: i64) -> i64 {
-  return bare_mix((ip4 << 32) | ((port << 16) | mine), (seq << 32) | ((minute << 2) | kind)) & 0xffffffff;
+  return bare_mix((ip4 << 32) | ((port << 16) | mine), (seq << 32) | ((minute << 3) | kind)) & 0xffffffff;
 }
 fn bare_size(kind: i64) -> i64 { if kind == 0 { return 536; } if kind == 1 { return 1220; } if kind == 2 { return 1400; } return 1460; }
-fn bare_option[p](p: [u8]@p) -> i64 {
-  // largest segment the other side takes, from the options of its first segment
+fn bare_option[p](p: [u8]@p, kind: i64, other: i64) -> i64 {
+  // the largest segment the other side takes (2), or 1 if option 'kind' is there; 'other' if not
   var i: i64 = 0;
   while i < len(p) {
-    if p[i] == 0 { return 536; }
+    if p[i] == 0 { return other; }
     if p[i] == 1 { i = i + 1; }
     else {
-      if (i + 1) >= len(p) { return 536; }
-      if ((p[i] == 2) && (p[i + 1] == 4)) && ((i + 4) <= len(p)) { return bare_get16(p, i + 2); }
+      if (i + 1) >= len(p) { return other; }
+      if p[i] == kind {
+        if kind != 2 { return 1; }
+        if (p[i + 1] == 4) && ((i + 4) <= len(p)) { return bare_get16(p, i + 2); }
+      }
       i = i + max(p[i + 1], 2);
     }
   }
-  return 536;
+  return other;
+}
+// Puts data that belongs 'ahead' bytes after the next one expected into the buffer; how much fitted.
+fn bare_store[p](c: i64, ahead: i64, data: [u8]@p) -> i64 {
+  raw {
+    let n: i64 = max(min(len(data), (BARE_BUF - BARE_T[c + BT_HAVE]) - ahead), 0);
+    let at: i64 = ((BARE_T[c + BT_FROM] + BARE_T[c + BT_HAVE]) + ahead) & (BARE_BUF - 1);
+    let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_IN], BARE_BUF);
+    let first: i64 = min(n, BARE_BUF - at);
+    copy(sub(b, at, first), sub(data, 0, first));
+    copy(sub(b, 0, n - first), sub(data, first, n - first));
+    return n;
+  }
+}
+fn bare_early[p](c: i64, seq: i64, data: [u8]@p) {
+  // a piece with a gap before it: kept if it joins one of the four or one of those is free
+  raw {
+    var place: i64 = -1;
+    let next: i64 = BARE_T[c + BT_NEXT];
+    for i in 0..4 {
+      let a: i64 = BARE_T[(c + BT_EARLY) + (2 * i)]; let z: i64 = BARE_T[(c + BT_EARLY) + ((2 * i) + 1)];
+      if a == z { if place < 0 { place = i; } }
+      else if (bare_gap(seq, a) >= 0) && (bare_gap(seq, z) <= 0) { place = i + 4; }
+    }
+    if place < 0 { return; }
+    let n: i64 = bare_store(c, bare_gap(seq, next), data);
+    if n == 0 { return; }
+    let e: i64 = (c + BT_EARLY) + (2 * (place & 3));
+    let end: i64 = (seq + n) & 0xffffffff;
+    BARE_T[c + BT_FRESH] = place & 3;
+    if place < 4 { BARE_T[e] = seq; BARE_T[e + 1] = end; } else if bare_gap(end, BARE_T[e + 1]) > 0 { BARE_T[e + 1] = end; }
+  }
+}
+fn bare_joined(c: i64) {
+  // the gap before a piece may be closed now
+  raw {
+    for again in 0..4 { for i in 0..4 {
+      let e: i64 = (c + BT_EARLY) + (2 * i);
+      if (BARE_T[e] != BARE_T[e + 1]) && (bare_gap(BARE_T[e], BARE_T[c + BT_NEXT]) <= 0) {
+        let n: i64 = max(bare_gap(BARE_T[e + 1], BARE_T[c + BT_NEXT]), 0);
+        BARE_T[c + BT_HAVE] = BARE_T[c + BT_HAVE] + n;
+        BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + n) & 0xffffffff;
+        BARE_T[e] = 0; BARE_T[e + 1] = 0;
+      }
+    } }
+  }
 }
 fn bare_tcp_in[p](p: [u8]@p, from: i64, mac: i64) uses sys {
   // one segment from address 'from'
@@ -775,26 +835,32 @@ fn bare_tcp_in[p](p: [u8]@p, from: i64, mac: i64) uses sys {
     if c < 0 {
       if (flags & BF_RST) != 0 { return; }
       let minute: i64 = bare_clock() / 60000000000;
+      let who: i64 = (bare_mix(from, port) & 255) * 2;
       if (door >= 0) && ((flags & (BF_SYN | (BF_ACK | BF_FIN))) == BF_SYN) {
-        let most: i64 = bare_option(sub(p, 20, head - 20));
+        let most: i64 = bare_option(sub(p, 20, head - 20), 2, 536);
+        let tell: i64 = bare_option(sub(p, 20, head - 20), 4, 0);
         var kind: i64 = 3;
         while (kind > 0) && (bare_size(kind) > most) { kind = kind - 1; }
-        let _: bool = bare_reply(mac, from, mine, port, bare_cookie(from, port, mine, seq, minute, kind), seq + 1, BF_SYN | BF_ACK, 65535, 1460);
+        let _: bool = bare_reply(mac, from, mine, port, bare_cookie(from, port, mine, seq, minute, kind + (4 * tell)), seq + 1, BF_SYN | BF_ACK, 65535, 1460, tell);
+        BARE_ASKED[who] = (from << 16) | port; BARE_ASKED[who + 1] = bare_clock();
         return;
       }
       if (door >= 0) && ((flags & (BF_SYN | BF_ACK)) == BF_ACK) {
-        for age in 0..2 { for kind in 0..4 {
+        for age in 0..2 { for kind in 0..8 {
           if (c < 0) && (bare_cookie(from, port, mine, (seq - 1) & 0xffffffff, minute - age, kind) == ((ack - 1) & 0xffffffff)) {
             c = bare_new(4, 0);
             if c < 0 { return; }                       // all taken: the other side will try again
-            bare_open_at(c, seq, ack, wnd, bare_size(kind));
+            bare_open_at(c, seq, ack, wnd, bare_size(kind & 3));
+            BARE_T[c + BT_TELL] = kind >> 2;
             BARE_T[c + BT_IP] = from; BARE_T[c + BT_PORT] = port; BARE_T[c + BT_MAC] = mac; BARE_T[c + BT_MINE] = mine;
           }
         } }
       }
       if c < 0 {
-        if (flags & BF_ACK) != 0 { let _: bool = bare_reply(mac, from, mine, port, ack, 0, BF_RST, 0, 0); }
-        else { let _: bool = bare_reply(mac, from, mine, port, 0, (seq + len(data)) + ((flags & 1) + ((flags >> 1) & 1)), BF_RST | BF_ACK, 0, 0); }
+        // its first segment may have been lost, and will come again: no reason to refuse the rest
+        if (door >= 0) && ((BARE_ASKED[who] == ((from << 16) | port)) && ((bare_clock() - BARE_ASKED[who + 1]) < 20000000000)) { return; }
+        if (flags & BF_ACK) != 0 { let _: bool = bare_reply(mac, from, mine, port, ack, 0, BF_RST, 0, 0, 0); }
+        else { let _: bool = bare_reply(mac, from, mine, port, 0, (seq + len(data)) + ((flags & 1) + ((flags >> 1) & 1)), BF_RST | BF_ACK, 0, 0, 0); }
         return;
       }
     }
@@ -803,7 +869,8 @@ fn bare_tcp_in[p](p: [u8]@p, from: i64, mac: i64) uses sys {
       if ((flags & BF_ACK) == 0) || (ack != ((BARE_T[c + BT_SENT] + 1) & 0xffffffff)) { return; }
       if (flags & BF_RST) != 0 { bare_fail(c, -111); return; }
       if (flags & BF_SYN) == 0 { return; }
-      bare_open_at(c, seq + 1, ack, wnd, max(min(bare_option(sub(p, 20, head - 20)), 1460), 64));
+      bare_open_at(c, seq + 1, ack, wnd, max(min(bare_option(sub(p, 20, head - 20), 2, 536), 1460), 64));
+      BARE_T[c + BT_TELL] = bare_option(sub(p, 20, head - 20), 4, 0);
       bare_answer(c, BF_ACK);
       return;
     }
@@ -849,17 +916,14 @@ fn bare_tcp_in[p](p: [u8]@p, from: i64, mac: i64) uses sys {
       BARE_T[c + BT_ACK] = 1;
       if (old >= 0) && (((old < (len(data) + ends))) && (BARE_T[c + BT_ENDED] == 0)) {
         let skip: i64 = min(old, len(data));
-        let n: i64 = min(len(data) - skip, BARE_BUF - BARE_T[c + BT_HAVE]);
-        if (n > 0) && (BARE_T[c + BT_OWNER] == 2) { bare_answer(c, BF_RST | BF_ACK); bare_free(c); return; }     // nobody will read it
-        let at: i64 = (BARE_T[c + BT_FROM] + BARE_T[c + BT_HAVE]) & (BARE_BUF - 1);
-        let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_IN], BARE_BUF);
-        let first: i64 = min(n, BARE_BUF - at);
-        copy(sub(b, at, first), sub(data, skip, first));
-        copy(sub(b, 0, n - first), sub(data, skip + first, n - first));
+        if (len(data) > skip) && (BARE_T[c + BT_OWNER] == 2) { bare_answer(c, BF_RST | BF_ACK); bare_free(c); return; }     // nobody will read it
+        let n: i64 = bare_store(c, 0, sub(data, skip, len(data) - skip));
         BARE_T[c + BT_HAVE] = BARE_T[c + BT_HAVE] + n;
         BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + n) & 0xffffffff;
         if (ends == 1) && ((skip + n) == len(data)) { BARE_T[c + BT_ENDED] = 1; BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + 1) & 0xffffffff; }
+        else { bare_joined(c); }
       }
+      else if (old < 0) && ((BARE_T[c + BT_ENDED] == 0) && (BARE_T[c + BT_OWNER] != 2)) { bare_early(c, seq, data); bare_answer(c, BF_ACK); }       // at once: three of these tell the other side what is missing
     }
     // both sides have ended and know it: gone, if the program has let go of it too
     if (BARE_T[c + BT_OWNER] == 2) && ((BARE_T[c + BT_END] == 2) && (BARE_T[c + BT_ENDED] == 1)) { if BARE_T[c + BT_ACK] == 1 { bare_answer(c, BF_ACK); } bare_free(c); }
@@ -1032,7 +1096,7 @@ fn bare_accept(l: i64) -> i64 uses sys {
 }
 fn bare_connect(c: i64, to: i64, port: i64) -> i64 uses sys {
   raw {
-    if BARE_SHUT != 0 { return -13; }
+    if (BARE_SHUT & 2) != 0 { return -13; }
     let until: i64 = bare_until(BARE_T[c + BT_SLIM]);
     // who gets the frames: the other side itself, or the gateway
     BARE_NEAR = to; BARE_NEARMAC = 0;
@@ -1056,7 +1120,7 @@ fn bare_connect(c: i64, to: i64, port: i64) -> i64 uses sys {
     var gap: i64 = 500000000;
     while BARE_T[c + BT_STATE] == 3 {
       if BARE_T[c + BT_ERR] != 0 { return BARE_T[c + BT_ERR]; }
-      if bare_clock() >= again { let _: bool = bare_reply(BARE_NEARMAC, to, mine, port, BARE_T[c + BT_SENT], 0, BF_SYN, 65535, 1460); again = bare_clock() + gap; gap = gap * 2; }
+      if bare_clock() >= again { let _: bool = bare_reply(BARE_NEARMAC, to, mine, port, BARE_T[c + BT_SENT], 0, BF_SYN, 65535, 1460, 1); again = bare_clock() + gap; gap = gap * 2; }
       if bare_wait(until) < 0 { return -110; }
     }
     return 0;
@@ -1138,7 +1202,7 @@ fn bare_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
         let port: i64 = bare_get16(p, 2); let ip4: i64 = bare_get32(p, 4);
         if BARE_T[s + BT_STATE] != 1 { return -22; }
         if n == rt_nr(42, 203) { return bare_connect(s, ip4, port); }
-        if BARE_SHUT != 0 { return -13; }
+        if (BARE_SHUT & 2) != 0 { return -13; }
         if (ip4 != 0) && (ip4 != BARE_IP) { return -99; }
         for i in 0..BT_ALL step BT_SIZE { if (BARE_T[i + BT_STATE] == 2) && (BARE_T[i + BT_MINE] == port) { return -98; } }
         BARE_T[s + BT_MINE] = port;

@@ -5,6 +5,8 @@ use net, http, lock;
 //   GET  /v1/models   GET /health   GET /
 // TOKENS (4096) is how long a conversation can be. Without ADDRESS only this machine can connect; 0.0.0.0 is
 // every network. There is no password: put a server that checks who is asking in front of it if others can reach it.
+// It also runs with no operating system, built for a "bare" target. The model is then a disk:
+//   kernel command line:  ip=ADDRESS::GATEWAY:MASK -- /dev/vda 80 4096 0.0.0.0
 // One answer is made at a time, on all cores; others wait in line.
 struct Server@r { c: Chat@r, count: [i64]@r, local: bool }
 fn fail_with[s, m](r: region, to: stream@s, status: i64, why: [u8]@m) -> bool {
@@ -186,7 +188,7 @@ fn main() -> i64 uses read, write, file, net, clock {
       bad = stream_error(s);
       if bad == 0 {
         // the model is in memory: from here on no file can be opened and no other connection made
-        if (limit_files("", "") != 0) || (limit_ports("", "") != 0) { log("note: this Linux cannot take away the access to files and the network\n"); }
+        if (limit_files("", "") != 0) || (limit_ports("", "") != 0) { log("note: this system cannot take away the access to files and the network\n"); }
         print(c.name); print(" at http://"); if me.local { print("127.0.0.1"); } else { print(arg(r, 4)); } print(":"); print_int(local_port(s)); print("/\n");
         while true {
           // a client has 5 seconds to ask, and 5 to take each piece of the answer

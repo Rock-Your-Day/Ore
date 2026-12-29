@@ -4,8 +4,8 @@ with the expected error or trap. Usage: tests/run.py [target ...]"""
 import concurrent.futures as cf, glob, os, re, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 avx512 = "avx512f" in open("/proc/cpuinfo").read()
-X86BARE = "qemu-system-x86_64 -M microvm,isa-serial=on -cpu max -m 256 -nodefaults -no-user-config -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0x501,iosize=1 -kernel".split()
-ARMBARE = "qemu-system-aarch64 -M virt -cpu max -m 256 -nodefaults -display none -serial stdio -no-reboot -kernel".split()
+X86BARE = "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -m 256 -smp 4 -nodefaults -no-user-config -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0x501,iosize=1 -kernel".split()
+ARMBARE = "qemu-system-aarch64 -M virt -cpu max -m 256 -smp 4 -nodefaults -display none -serial stdio -no-reboot -kernel".split()
 T = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"],
      "x86_avx2 bare": X86BARE, "arm64 bare": ARMBARE}
 if not avx512: del T["x86_avx512 linux"]
