@@ -57,6 +57,7 @@ const O_CALLI: i64 = 55;   // call the function at address a
 const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
 const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
 const O_PAUSE: i64 = 58;   // waiting for another core
+const O_SP: i64 = 59;      // d = stack pointer
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;

@@ -83,36 +83,49 @@ fn pack_b[b, p](b: [f32]@b, off: i64, ld: i64, k: i64, n: i64, p: [f32]@p) {
     }
   }
 }
-// C (m x n) += A (m x k) * B (k x n); row-major, contiguous.
+// C (m x n) += A (m x k) * B (k x n); row-major, contiguous. Uses every core for large products;
+// the result has the same bits however the rows are shared out.
 fn gemm[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64)
   requires ((((m > 0) && (k > 0)) && (n > 0)) && ((len(c) >= (m * n)) && ((len(a) >= (m * k)) && (len(b) >= (k * n)))))
 {
   region w {
-    let pa: [f32]@w = new(w, [f32], (min(m, MC) + MR) * KC);
-    let pb: [f32]@w = new(w, [f32], (min(n, NC) + NR) * KC);
-    let edge: [f32]@w = new(w, [f32], MR * NR);
+    // columns of B packed per item: up to four panels
+    let cols: i64 = min(4, ((n + NR) - 1) / NR) * NR;
+    let pb: [f32]@w = new(w, [f32], ((((min(n, NC) + cols) - 1) / cols) * cols) * KC);
+    var rows: i64 = MC;                            // rows of C per item, a multiple of MR
+    if ((m * n) * min(k, KC)) > 1000000 { rows = 48; }
     for jc in 0..n step NC {
       let nc: i64 = min(n - jc, NC);
+      let nb: i64 = ((nc + cols) - 1) / cols;
       for pc in 0..k step KC {
         let kc: i64 = min(k - pc, KC);
-        pack_b(b, (pc * n) + jc, n, kc, nc, pb);
-        for ic in 0..m step MC {
-          let mc: i64 = min(m - ic, MC);
-          pack_a(a, (ic * k) + pc, k, mc, kc, pa);
-          for jr in 0..nc step NR {
-            let qb: [f32: KC, NR]@w = fix(sub(pb, jr * KC, KC * NR), [f32: KC, NR]);
-            for ir in 0..mc step MR {
-              let qa: [f32: KC, MR]@w = fix(sub(pa, ir * KC, KC * MR), [f32: KC, MR]);
-              let at: i64 = (((ic + ir) * n) + jc) + jr;
-              if ((ir + MR) <= mc) && ((jr + NR) <= nc) { kernel_f32(kc, qa, qb, c, at, n); }
-              else {
-                for i in 0..(MR * NR) { edge[i] = 0.0; }
-                kernel_f32(kc, qa, qb, edge, 0, NR);
-                for i in 0..min(MR, mc - ir) {
-                  for j in 0..min(NR, nc - jr) { c[(at + (i * n)) + j] = c[(at + (i * n)) + j] + edge[(i * NR) + j]; }
-                }
-              }
-            }
+        parallel j in 0..nb split q: [f32]@p = sub(pb, 0, (nb * cols) * KC) step cols * KC {
+          pack_b(b, ((pc * n) + jc) + (j * cols), n, kc, min(cols, nc - (j * cols)), q);
+        }
+        parallel i in 0..(((m + rows) - 1) / rows) split part: [f32]@p = sub(c, 0, m * n) step rows * n {
+          gemm_rows(part, a, ((i * rows) * k) + pc, k, pb, min(rows, m - (i * rows)), kc, jc, nc, n);
+        }
+      }
+    }
+  }
+}
+// One block of rows: c (mc x n) gets columns jc .. jc+nc of A's rows times the packed panel of B.
+fn gemm_rows[c, a, b](c: [f32]@c, a: [f32]@a, off: i64, k: i64, pb: [f32]@b, mc: i64, kc: i64, jc: i64, nc: i64, n: i64) {
+  region w {
+    let pa: [f32]@w = new(w, [f32], (mc + MR) * KC);
+    let edge: [f32]@w = new(w, [f32], MR * NR);
+    pack_a(a, off, k, mc, kc, pa);
+    for jr in 0..nc step NR {
+      let qb: [f32: KC, NR]@b = fix(sub(pb, jr * KC, KC * NR), [f32: KC, NR]);
+      for ir in 0..mc step MR {
+        let qa: [f32: KC, MR]@w = fix(sub(pa, ir * KC, KC * MR), [f32: KC, MR]);
+        let at: i64 = ((ir * n) + jc) + jr;
+        if ((ir + MR) <= mc) && ((jr + NR) <= nc) { kernel_f32(kc, qa, qb, c, at, n); }
+        else {
+          for i in 0..(MR * NR) { edge[i] = 0.0; }
+          kernel_f32(kc, qa, qb, edge, 0, NR);
+          for i in 0..min(MR, mc - ir) {
+            for j in 0..min(NR, nc - jr) { c[(at + (i * n)) + j] = c[(at + (i * n)) + j] + edge[(i * NR) + j]; }
           }
         }
       }
@@ -120,12 +133,17 @@ fn gemm[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64)
   }
 }
 fn transpose[d, s](dst: [f32]@d, src: [f32]@s, m: i64, n: i64)
-  requires ((len(src) >= (m * n)) && (len(dst) >= (m * n)))
+  requires (((m > 0) && (n > 0)) && ((len(src) >= (m * n)) && (len(dst) >= (m * n))))
 {
-  // 16 x 16 blocks keep both sides in cache
-  for ib in 0..m step 16 {
-    for jb in 0..n step 16 {
-      for i in ib..min(ib + 16, m) { for j in jb..min(jb + 16, n) { dst[(j * m) + i] = src[(i * n) + j]; } }
+  // 16 x 16 blocks keep both sides in cache; an item writes 'cols' rows of the result
+  let cols: i64 = 16 * max(1, 2048 / m);
+  parallel q in 0..(((n + cols) - 1) / cols) split part: [f32]@p = sub(dst, 0, m * n) step cols * m {
+    let j0: i64 = q * cols;
+    let j1: i64 = min(j0 + cols, n);
+    for ib in 0..m step 16 {
+      for jb in j0..j1 step 16 {
+        for i in ib..min(ib + 16, m) { for j in jb..min(jb + 16, j1) { part[((j - j0) * m) + i] = src[(i * n) + j]; } }
+      }
     }
   }
 }

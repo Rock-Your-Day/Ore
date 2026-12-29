@@ -367,6 +367,7 @@ fn b_raw(k: i64) {
     setv(Y_I64, r);
     return;
   }
+  if k == K_STACK_TOP { eat(')'); let r: i64 = nv(0); emit(O_SP, Y_I64, r, 0 - 1, 0 - 1, 0 - 1, 0); setv(Y_I64, r); return; }
   if k == K_PAUSE { eat(')'); emit(O_PAUSE, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0); setv(Y_VOID, 0 - 1); return; }
   if k == K_TO_STREAM { let v: i64 = iexpr(); eat(')'); setv(Y_HANDLE, v); return; }
   if k == K_STREAM_ID { expr(); if YK[ET] != Y_STREAM { need(0 - 1); } eat(')'); ET = Y_I64; return; }

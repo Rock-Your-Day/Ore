@@ -22,13 +22,16 @@ fn adam(it: i64, b1t: f32, b2t: f32) -> f32 {
   let vlr: vf32 = splat(lr / (1.0 - b1t));
   let c2: vf32 = splat(1.0 / (1.0 - b2t));
   let decay: vf32 = splat(1.0 - (lr * 0.1));
-  for i in 0..NPAR step VL {
-    let g: vf32 = vload(G, i) * clip;
-    let m: vf32 = (vload(M1, i) * splat(0.9)) + (g * splat(0.1));
-    let v: vf32 = (vload(M2, i) * splat(0.99)) + ((g * g) * splat(0.01));
-    vstore(m, M1, i);
-    vstore(v, M2, i);
-    vstore((vload(W, i) * decay) - ((m * vlr) / (sqrt(v * c2) + splat(0.00000001))), W, i);
+  parallel q in 0..((NPAR + 65535) / 65536) split w: [f32]@ws = flat(W) step 65536
+    split m1: [f32]@as = flat(M1) step 65536 split m2: [f32]@bs = flat(M2) step 65536 {
+    for i in 0..len(w) step VL {
+      let g: vf32 = vload(G, (q * 65536) + i) * clip;
+      let m: vf32 = (vload(m1, i) * splat(0.9)) + (g * splat(0.1));
+      let v: vf32 = (vload(m2, i) * splat(0.99)) + ((g * g) * splat(0.01));
+      vstore(m, m1, i);
+      vstore(v, m2, i);
+      vstore((vload(w, i) * decay) - ((m * vlr) / (sqrt(v * c2) + splat(0.00000001))), w, i);
+    }
   }
   return sqrt(g2);
 }

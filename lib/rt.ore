@@ -1,9 +1,10 @@
 //@lib/rt.ore
 // Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
 // Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
+const RT_CORES: i64 = 128;      // threads at most, the main one included
 global RT_HEAP: [i64: (HEAP_BYTES / 8)];
 global RT_TOP: i64;             // bytes of the heap handed out so far
-global RT_LIST: [i64: 48];      // free blocks by size class; class c holds 64 << c bytes
+global RT_LIST: [i64: (RT_CORES * 64)];   // free blocks by thread and size class; class c holds 64 << c bytes
 global RT_SP: i64;              // initial stack pointer (argc on Linux)
 
 fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
@@ -135,11 +136,13 @@ fn rt_take(n: i64) -> i64 uses sys {
   var c: i64 = 0;
   while (64 << c) < n { c = c + 1; }
   raw {
-    let busy: bool = RT_JOB[0] != 0;
-    if busy { rt_lock(addr(RT_JOB) + 640); }
-    var p: i64 = RT_LIST[c];
-    if p != 0 { RT_LIST[c] = peek(i64, p + 16); }
+    // freed blocks stay with the thread that freed them, so only new memory needs the lock
+    let l: i64 = (rt_me() * 64) + c;
+    var p: i64 = RT_LIST[l];
+    if p != 0 { RT_LIST[l] = peek(i64, p + 16); }
     else {
+      let busy: bool = RT_JOB[0] != 0;
+      if busy { rt_lock(addr(RT_JOB) + 640); }
       let size: i64 = (64 << c) + 64;
       if (RT_TOP + size) > HEAP_BYTES {
         if busy { rt_unlock(addr(RT_JOB) + 640); }
@@ -147,8 +150,8 @@ fn rt_take(n: i64) -> i64 uses sys {
       }
       p = (addr(RT_HEAP) + RT_TOP);
       RT_TOP = RT_TOP + size;
+      if busy { rt_unlock(addr(RT_JOB) + 640); }
     }
-    if busy { rt_unlock(addr(RT_JOB) + 640); }
     poke(i64, p, c);
     poke(i64, p + 8, 1);
     return p + 64;
@@ -191,12 +194,9 @@ fn rt_alloc(n: i64) -> i64 uses sys {
 fn rt_free(p: i64) uses sys {
   raw {
     let h: i64 = p - 64;
-    let c: i64 = peek(i64, h);
-    let busy: bool = RT_JOB[0] != 0;
-    if busy { rt_lock(addr(RT_JOB) + 640); }
-    poke(i64, h + 16, RT_LIST[c]);
-    RT_LIST[c] = h;
-    if busy { rt_unlock(addr(RT_JOB) + 640); }
+    let l: i64 = (rt_me() * 64) + peek(i64, h);
+    poke(i64, h + 16, RT_LIST[l]);
+    RT_LIST[l] = h;
   }
 }
 fn rt_clone(p: i64) -> i64 {
@@ -270,11 +270,22 @@ fn rt_close(s: i64) uses sys {
 //  16 next item     32 block number (helpers sleep on it)     40 sleeping helpers
 //  48 helpers inside the block, + 2^32 while it is open (the main thread sleeps on it)   56 main sleeps
 //  64 lowest item that failed, 65-67 its trap     72 lock for these     80 lock of the heap
+//  88 lowest address of the helpers' stacks, 89 their end
 global RT_JOB: [i64: 96];
-global RT_ITEM: [i64: 2048];    // per thread, 64 bytes apart: item being worked on, thread id
+global RT_ITEM: [i64: (RT_CORES * 8)];    // item each thread is working on, 64 bytes apart
 const RT_OPEN: i64 = 4294967296;
 const RT_NONE: i64 = 9223372036854775807;
 const RT_SPINS: i64 = 400;      // about 20 to 50 microseconds before a thread goes to sleep
+const RT_STACK: i64 = 8388608;  // per helper, with an unmapped area below larger than any stack frame
+
+fn rt_me() -> i64 {
+  // number of this thread, from the stack it runs on: 0 for the main thread
+  raw {
+    let s: i64 = stack_top();
+    if (s >= RT_JOB[88]) && (s < RT_JOB[89]) { return 1 + ((s - RT_JOB[88]) / RT_STACK); }
+  }
+  return 0;
+}
 
 fn rt_split(n: i64, w: i64, l: i64) -> i64 {
   // 1 if n pieces of w elements cover l elements exactly, the last piece being 1 .. w long
@@ -368,9 +379,7 @@ fn rt_leave() uses sys {
 // exactly as if the items had run one after another.
 fn rt_fail(code: i64, name: i64, n: i64) uses sys {
   raw {
-    let t: i64 = syscall(rt_nr(186, 178));
-    var me: i64 = RT_JOB[1] - 1;
-    while (me > 0) && (RT_ITEM[(me * 8) + 1] != t) { me = me - 1; }
+    let me: i64 = rt_me();
     let i: i64 = RT_ITEM[me * 8];
     rt_lock(addr(RT_JOB) + 576);
     if i < RT_JOB[64] { RT_JOB[64] = i; RT_JOB[65] = code; RT_JOB[66] = name; RT_JOB[67] = n; }
@@ -383,7 +392,6 @@ fn rt_fail(code: i64, name: i64, n: i64) uses sys {
 fn rt_helper(me: i64) uses sys {
   raw {
     let j: i64 = addr(RT_JOB);
-    RT_ITEM[(me * 8) + 1] = syscall(rt_nr(186, 178));
     var seen: i64 = 0;
     while true {
       var k: i64 = 0;
@@ -411,19 +419,22 @@ fn rt_helpers() -> i64 uses sys {
       var cores: i64 = 0;
       if got > 0 { for i in 0..(min(got, 1024) / 8) { var b: i64 = set[i]; while b != 0 { b = b & (b - 1); cores = cores + 1; } } }
       RT_JOB[1] = 1;
-      let size: i64 = 8388608;
-      while RT_JOB[1] < min(cores, 256) {
-        // 8 MB stack with an unmapped guard area below, larger than any single stack frame
-        let s: i64 = syscall(rt_nr(9, 222), 0, size, 3, 16418, -1, 0);
-        if (s < 0) && (s > -4096) { break; }
+      let all: i64 = RT_STACK * (min(cores, RT_CORES) - 1);
+      if all <= 0 { return 0; }
+      var s: i64 = syscall(rt_nr(9, 222), 0, all, 3, 16418, -1, 0);        // mmap: private, no memory reserved
+      if (s < 0) && (s > -4096) { return 0; }
+      RT_JOB[88] = s;
+      RT_JOB[89] = s + all;
+      while s < RT_JOB[89] {
         if syscall(rt_nr(10, 226), s, 131072, 0) != 0 { break; }
         // the new thread leaves the system-call stub into rt_helper(me): see 08_entry and 09_arm
-        let top: i64 = (s + size) - 4096;
+        let top: i64 = (s + RT_STACK) - 4096;
         poke(i64, top + 48, entry(rt_helper));
         poke(i64, top + 56, entry(rt_helper));
         poke(i64, top + 64, RT_JOB[1]);
         if syscall(rt_nr(56, 220), 331520, top, 0, 0, 0) < 0 { break; }        // clone, sharing everything
         RT_JOB[1] = RT_JOB[1] + 1;
+        s = s + RT_STACK;
       }
     }
     return RT_JOB[1] - 1;

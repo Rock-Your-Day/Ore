@@ -569,6 +569,7 @@ fn x_ins(i: i64, f: i64) {
     let q: i64 = rd(d, 0); movr(q, 0); done(d, q);
   }
   else if o == O_PAUSE { e2(243, 144); }
+  else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
   else if o == O_GETR {
     if VLOC[d] >= 0 {
       if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }

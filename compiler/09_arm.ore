@@ -373,6 +373,7 @@ fn a_ins(i: i64) {
     e4(889192448 + ((((head - CN0) >> 2) & 524287) * 32) + 29);        // cbnz w29, head
     if VLOC[d] >= 0 { if VLOC[d] < 100 { a_mov(VLOC[d], S2); } a_done(d, S2); }
   }
+  else if o == O_SP { var q: i64 = VLOC[d]; if (q >= 100) || (q < 0) { q = S2; } e4(2432696320 + (q + (SP * 32))); a_done(d, q); }
   else if o == O_PAUSE { e4(3573751871); }                            // yield
   else if o == O_GETR {
     if VLOC[d] >= 0 {
