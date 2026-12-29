@@ -116,10 +116,11 @@ fn narrow(y: i64, v: i64) -> i64 {
   if VK[r] == 0 { VHI[r] = (1 << (63 - s)) - 1; VLO[r] = 0 - (1 << (63 - s)); }
   return r;
 }
+fn unnamed(v: i64) -> bool { return (VPIN[v] == 0) && (VM[v] == 0); }      // nothing else can use v
 fn stable(v: i64, y: i64) -> i64 {
   // a vreg that keeps the present value of v and stays in place
   var r: i64 = v;
-  if (VM[v] == 1) || ((VK[v] == 1) && (cls(y) > 0)) { r = nv(cls(y)); mov(r, v, y); VLO[r] = VLO[v]; VHI[r] = VHI[v]; }
+  if ((VM[v] == 1) || (VLT[v] != 0)) || ((VK[v] == 1) && (cls(y) > 0)) { r = nv(cls(y)); mov(r, v, y); VLO[r] = VLO[v]; VHI[r] = VHI[v]; }
   VPIN[r] = 1;
   return r;
 }
@@ -555,21 +556,19 @@ fn b_minmax(o: i64) {
   eat(')');
   if t == Y_I64 { setv(t, ibin(o, a, ER)); return; }
   if no(isflt(t)) && (t != Y_VF) { need(0 - 1); }
+  let lit: bool = (VLT[a] != 0) && (VLT[ER] != 0);
   setv(t, pure(o, t, cls(t), a, ER, 0 - 1, 0));
+  if lit { VLT[ER] = LITOP; }
 }
 fn b_abs() {
   expr();
   eat(')');
   let t: i64 = ET;
   if t == Y_I64 { setv(t, ibin(O_MAX, ER, ibin(O_SUB, kc(0), ER))); return; }
-  if t == Y_F32 {
-    let b: i64 = pure(O_BITS, t, 0, ER, 0 - 1, 0 - 1, 0);
-    setv(t, pure(O_FBITS, t, 1, ibin(O_AND, b, kc(2147483647)), 0 - 1, 0 - 1, 0));
-    return;
-  }
-  if t == Y_F64 {
-    let b: i64 = pure(O_BITS, t, 0, ER, 0 - 1, 0 - 1, 0);
-    setv(t, pure(O_FBITS, t, 3, ibin(O_AND, b, kc(9223372036854775807)), 0 - 1, 0 - 1, 0));
+  if isflt(t) {
+    let lit: bool = VLT[ER] != 0;
+    setv(t, absf(ER, t));
+    if lit { VLT[ER] = LITOP; }
     return;
   }
   need(Y_VF);
@@ -591,7 +590,9 @@ fn b_fma() {
   if (t == Y_F32) && (ET == Y_F64) { if (VLT[a] != 0) && (VLT[b] != 0) { a = lit64(a); b = lit64(b); t = Y_F64; } }
   need(t);
   eat(')');
+  let lit: bool = (VLT[a] != 0) && ((VLT[b] != 0) && (VLT[ER] != 0));
   setv(t, pure(O_FMA, t, cls(t), a, b, ER, 0));
+  if lit { VLT[ER] = LITOP; }
 }
 fn b_vload() {
   expr();
@@ -775,7 +776,7 @@ fn fusesplat() -> bool {
   // splat(memory value) becomes a single broadcasting load
   let i: i64 = NI - 1;
   if (NOEMIT > 0) || (i < 0) { return 1 == 0; }
-  if (IO[i] == O_LD) && ((ID[i] == ER) && (VPIN[ER] == 0)) {
+  if (IO[i] == O_LD) && ((ID[i] == ER) && unnamed(ER)) {
     IT[i] = Y_SPL;
     VC[ER] = 2;
     ET = Y_VF;
@@ -939,7 +940,7 @@ fn builtin(k: i64) {
     if no(isflt(ET)) && (ET != Y_VF) { need(0 - 1); }
     let a: i64 = ER;
     setv(ET, pure(O_SQRT, ET, cls(ET), ER, 0 - 1, 0 - 1, 0));
-    if (VLT[a] != 0) && (NOEMIT == 0) { VLT[ER] = LITOP; }
+    if VLT[a] != 0 { VLT[ER] = LITOP; }
     return;
   }
   if k == K_MIN { b_minmax(O_MIN); return; }
@@ -1228,7 +1229,7 @@ fn infer(t: i64) {
   // the type written at P is used with a value of type t, or -1 if unknown. A mismatch is left for later.
   let i: i64 = isparam();
   if i >= 0 {
-    if (t >= 0) && (TGT[i] < 0) { TGT[i] = t; }
+    if (t >= 0) && ((TGT[i] < 0) || ((TGT[i] == Y_F32) && (t == Y_F64))) { TGT[i] = t; }
     P = P + 1;
     return;
   }
@@ -1463,7 +1464,7 @@ fn flip() {
   let i: i64 = NI - 1;
   if VK[ER] == 1 { setv(Y_BOOL, kc(1 - VLO[ER])); return; }
   if (NOEMIT == 0) && (i >= 0) {
-    if (IO[i] == O_SET) && ((ID[i] == ER) && ((VPIN[ER] == 0) && no(isflt(IT[i])))) { IK[i] = IK[i] ^ 1; return; }
+    if (IO[i] == O_SET) && ((ID[i] == ER) && (unnamed(ER) && no(isflt(IT[i])))) { IK[i] = IK[i] ^ 1; return; }
   }
   setv(Y_BOOL, ibin(O_XOR, ER, kc(1)));
 }
@@ -1491,7 +1492,9 @@ fn prim() {
         if t == Y_F64 { z = dkc(1 << 63); }
         else if t == Y_VF { z = pure(O_SPLAT, t, 2, z, 0 - 1, 0 - 1, 0); }
         else { need(Y_F32); }
+        let lit: bool = VLT[ER] != 0;
         setv(t, pure(O_SUB, t, cls(t), z, ER, 0 - 1, 0));
+        if lit { VLT[ER] = LITOP; }
       }
       return;
     }
@@ -1575,6 +1578,8 @@ fn compare(k: i64, t0: i64, a0: i64) {
   var t: i64 = t0;
   var a: i64 = a0;
   if (t == Y_F32) && (ET == Y_F64) { if VLT[a] != 0 { a = lit64(a); t = Y_F64; } }
+  // written numbers are compared as precisely as possible
+  if (t == Y_F32) && (ET == Y_F32) { if (VLT[a] != 0) && (VLT[ER] != 0) { a = lit64(a); t = Y_F64; } }
   need(t);
   let c: i64 = cmpcc(k);
   if isenum(t) && (c <= C_NE) { if leaves(t) == 1 { a = AG[a]; ER = AG[ER]; t = Y_BOOL; } }
@@ -1652,7 +1657,7 @@ fn exprtail() {
       if t == Y_I64 { setv(t, ibin(o, a, ER)); }
       else {
         if (no(isflt(t)) && (t != Y_VF)) || (o > O_DIV) { P = P - 1; fail(4); }
-        let lit: bool = (NOEMIT == 0) && ((VLT[a] != 0) && (VLT[ER] != 0));
+        let lit: bool = (VLT[a] != 0) && (VLT[ER] != 0);
         setv(t, pure(o, t, cls(t), a, ER, 0 - 1, 0));
         if lit { VLT[ER] = LITOP; }
       }
@@ -1673,7 +1678,7 @@ fn brf(lf: i64) {
   if CK == 1 { CK = 0 - 1; }
   if NOEMIT > 0 { return; }
   let i: i64 = NI - 1;
-  if (IO[i] == O_SET) && ((ID[i] == ER) && (VPIN[ER] == 0)) {
+  if (IO[i] == O_SET) && ((ID[i] == ER) && unnamed(ER)) {
     let t: i64 = IT[i];
     var c: i64 = IK[i];
     NI = NI - 1;
@@ -1710,7 +1715,7 @@ fn trapunless(kind: i64) {
   }
   if NOEMIT > 0 { return; }
   let i: i64 = NI - 1;
-  if (IO[i] == O_SET) && (((ID[i] == ER) && (VPIN[ER] == 0)) && (IT[i] == Y_I64)) {
+  if (IO[i] == O_SET) && (((ID[i] == ER) && unnamed(ER)) && (IT[i] == Y_I64)) {
     NI = NI - 1;
     emit(O_TRC, Y_I64, IK[i] ^ 1, IA[i], IB[i], 0 - 1, kind);
   }

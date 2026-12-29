@@ -152,18 +152,32 @@ fn fkc(b: i64) -> i64 {
   return r;
 }
 fn dkc(b: i64) -> i64 { let r: i64 = fkc(b); VC[r] = 3; return r; }
+fn absf(a: i64, t: i64) -> i64 {
+  var m: i64 = 2147483647;
+  if t == Y_F64 { m = 9223372036854775807; }
+  let b: i64 = pure(O_BITS, t, 0, a, 0 - 1, 0 - 1, 0);
+  return pure(O_FBITS, t, cls(t), ibin(O_AND, b, kc(m)), 0 - 1, 0 - 1, 0);
+}
 fn lit64(r: i64) -> i64 {
   // the same number or calculation as f64; the f32 version is then unused and disappears
   let k: i64 = VLT[r];
+  if NOEMIT != 0 { return dkc(0); }        // never runs
+  if k == 0 { return dkc(1 << 63); }       // the minus zero in '-(...)'
   if k == LITOP {
     let i: i64 = VDEF[r];
     let o: i64 = IO[i];
-    let b: i64 = IB[i];
+    if o == O_FBITS {
+      // abs: x -> bits -> and -> x
+      let w: i64 = lit64(IA[VDEF[IA[VDEF[IA[i]]]]]);
+      return absf(w, Y_F64);
+    }
     let x: i64 = lit64(IA[i]);
     var y: i64 = 0 - 1;
-    if b >= 0 { y = lit64(b); }
-    let q: i64 = pure(o, Y_F64, 3, x, y, 0 - 1, 0);
-    return q;
+    var z: i64 = 0 - 1;
+    let c: i64 = IC[i];
+    if IB[i] >= 0 { y = lit64(IB[i]); }
+    if c >= 0 { z = lit64(c); }
+    return pure(o, Y_F64, 3, x, y, z, 0);
   }
   if k > 0 { return dkc(dec2f(TV[k - 1], TX[k - 1], 53)); }
   return dkc(dec2f(TV[(0 - k) - 1], TX[(0 - k) - 1], 53) ^ (1 << 63));

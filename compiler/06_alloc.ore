@@ -48,11 +48,22 @@ fn canhold(v: i64, r: i64) -> bool {
   }
   return (r >= 32) && (((MASKF >> (r - 32)) & 1) == 1);
 }
-fn spill(v: i64) {
+global SEND: [i64: 8192];  // per spill slot: last instruction that uses it
+fn spill(v: i64) { VLOC[v] = 100; }          // gets its slot when all others are known
+fn slotfor(v: i64) {
+  // the first slots that are free from the start to the end of v
   var n: i64 = 1;
   if VC[v] == 2 { n = VLV / 2; }
-  VLOC[v] = 100 + NSPILL;
-  NSPILL = NSPILL + n;
+  var s: i64 = 0;
+  var k: i64 = 0;
+  while k < n {
+    if (s + n) > 8190 { fail(22); }
+    if (s + k) >= NSPILL { SEND[NSPILL] = 0 - 1; NSPILL = NSPILL + 1; }
+    if SEND[s + k] < VS0[v] { k = k + 1; } else { s = (s + k) + 1; k = 0; }
+  }
+  k = 0;
+  while k < n { SEND[s + k] = VE0[v]; k = k + 1; }
+  VLOC[v] = 100 + s;
 }
 fn place(v: i64, hint: i64) {
   // give v a register, or evict the cheapest interval
@@ -195,6 +206,11 @@ fn allocate() {
         }
       }
     }
+    i = i + 1;
+  }
+  i = 0;
+  while i < NI {
+    if hasd(IO[i]) { if (VS0[ID[i]] == i) && (VLOC[ID[i]] >= 100) { slotfor(ID[i]); } }
     i = i + 1;
   }
 }
