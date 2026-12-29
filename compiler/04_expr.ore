@@ -650,7 +650,8 @@ fn syscallok() {
   P = P - 1;
   fail(12);
 }
-fn b_syscall() {
+fn b_syscall(k: i64) {
+  // rt_machine reaches the few instructions in 08_bare; on bare machines rt_syscall answers system calls
   needraw();
   syscallok();
   let base: i64 = CSP;
@@ -664,6 +665,17 @@ fn b_syscall() {
   }
   P = P + 1;
   var i: i64 = 0;
+  if (OSV == 0) && (k == K_RT_MACHINE) { CSP = base; setv(Y_I64, kc(0 - 38)); return; }      // not for programs under Linux
+  if (OSV == 1) && (k == K_SYSCALL) {
+    while i < 7 {
+      if i < n { rtarg(i, CSR[base + i]); } else { rtarg(i, kc(0)); }
+      i = i + 1;
+    }
+    CSP = base;
+    rtcall(K_RT_SYSCALL);
+    setv(Y_I64, getr(Y_I64, 0));
+    return;
+  }
   while i < 7 {
     if i < n { emit(O_SARG, Y_I64, 0 - 1, CSR[base + i], 0 - 1, 0 - 1, i); }
     else { emit(O_SARG, Y_I64, 0 - 1, kc(0), 0 - 1, 0 - 1, i); }
@@ -1128,7 +1140,7 @@ fn builtin(k: i64) {
     setv(Y_VOID, 0 - 1);
     return;
   }
-  if k == K_SYSCALL { b_syscall(); return; }
+  if (k == K_SYSCALL) || (k == K_RT_MACHINE) { b_syscall(k); return; }
   if (k >= K_PEEK) && (k <= K_STREAM_ID) { b_raw(k); return; }
   if (k >= K_TCFG) && (k <= K_TREL) { b_tile(k); return; }
   P = P - 1;

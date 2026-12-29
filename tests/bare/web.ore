@@ -1,0 +1,33 @@
+//@tests/bare/web.ore
+use net, http;
+// Server for tests/bare/net.py: the same program runs on Linux and with no operating system.
+fn answer[s, q](r: region, to: stream@s, q: Request@q, page: i64) -> bool uses clock {
+  let o: list [u8]@r = new(r, list [u8]);
+  if equal(q.path, "/echo") { add_reply(o, 200, "application/octet-stream", q.body, q.keep); return send_all(to, o) == 0; }
+  if equal(q.path, "/big") {
+    let n: i64 = int_or(q.query, 1000);
+    add_head(o, 200, "application/octet-stream", n, q.keep);
+    for i in 0..n { push(o, (i * 7) + (i >> 8)); }
+    return send_all(to, o) == 0;
+  }
+  if equal(q.path, "/slow") {
+    // the other side waits while this program computes and does not look at the network
+    let t: i64 = clock(); while (clock() - t) < 700000000 { }
+  }
+  add_reply(o, 200, "text/plain", "hello from ore\n", q.keep);
+  return send_all(to, o) == 0;
+}
+fn main() -> i64 uses read, write, net, clock {
+  region r {
+    let l: own stream = listen(ip(0, 0, 0, 0), int_or(arg(r, 1), 80));
+    borrow s: stream@b = l {
+      if stream_error(s) != 0 { print("cannot listen: error "); print_int(stream_error(s)); print("\n"); exit(1); }
+      print("ready "); print_int(local_port(s)); print("\n");
+      while true {
+        let k: own stream = accept(s, 3000);
+        borrow p: stream@q = k { serve_requests(p, 4000000, 3, 0, answer); let _: i64 = finish(p, 500); }
+        drop(k);
+      }
+    }
+  }
+}

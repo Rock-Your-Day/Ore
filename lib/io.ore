@@ -11,7 +11,6 @@ fn recv[s, b](s: stream@s, buf: [u8]@b) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
-    if OS == 1 { return -38; }
     var n: i64 = -4;
     while n == -4 { n = syscall(rt_nr(0, 63), f & 4294967295, addr(buf), len(buf)); }
     return n;
@@ -22,7 +21,6 @@ fn send[s, b](s: stream@s, data: [u8]@b) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
-    if OS == 1 { return -38; }
     var n: i64 = -4;
     while n == -4 {
       if f >= 4294967296 { n = syscall(rt_nr(44, 206), f & 4294967295, addr_ro(data), len(data), 16384, 0, 0); }
@@ -57,7 +55,6 @@ fn send_all[s, b](s: stream@s, data: [u8]@b) -> i64 {
 // ---- files ----
 // Calls the system with a path (which must not contain a zero byte) and up to two more arguments.
 fn path_call[p](nr: i64, path: [u8]@p, a: i64, b: i64) -> i64 uses file {
-  if OS == 1 { return -38; }
   region r {
     let z: [u8]@r = new(r, [u8], len(path) + 1);
     for i in 0..len(path) { if path[i] == 0 { return -22; } }
@@ -82,8 +79,7 @@ fn file_size[s](s: stream@s) -> i64 {
     raw {
       let f: i64 = stream_id(s);
       if f < 0 { return f; }
-      if OS == 1 { return -38; }
-      let e: i64 = syscall(rt_nr(5, 80), f & 4294967295, addr(st));
+        let e: i64 = syscall(rt_nr(5, 80), f & 4294967295, addr(st));
       if e < 0 { return e; }
     }
     return st[6];
@@ -93,7 +89,6 @@ fn seek[s](s: stream@s, at: i64) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
-    if OS == 1 { return -38; }
     return syscall(rt_nr(8, 62), f & 4294967295, at, 0);
   }
 }
@@ -102,7 +97,6 @@ fn sync[s](s: stream@s) -> i64 {
   raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
-    if OS == 1 { return -38; }
     return syscall(rt_nr(74, 82), f & 4294967295);
   }
 }

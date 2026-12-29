@@ -45,7 +45,7 @@ esac; done
 [ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first"
 [ $# -gt 0 ] || die "no source file"
 [ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
-tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt fmt "
+tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare fmt "
 file() { echo "//@+$1"; cat "$1"; echo; }
 uses() { sed -n 's/^use \([a-z0-9_, ]*\);.*$/\1/p' "$1" | tr ',' ' '; }
 load() {
@@ -67,7 +67,7 @@ load() {
   n=$1; shift 3; packages="$packages package $n $(($(wc -c < "$tmp.one"))) $*;"
 }
 # files up to '--' are the program, the rest are its arguments
-: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
+: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/bare.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
 while [ $# -gt 0 ]; do
   f=$1; shift; [ "$f" != -- ] || break
   [ -f "$f" ] || die "no such file: $f"

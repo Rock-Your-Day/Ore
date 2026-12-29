@@ -498,11 +498,15 @@ fn a_fn(f: i64) {
       let common: i64 = label();
       i = n;
       while i < NTR {
-        if TRF[i] == g { LAB[TRK[i]] = CN0; a_movi(0, TRC[i]); a_jump(common); TRF[i] = 0 - 1; }
+        if TRF[i] == g {
+          LAB[TRK[i]] = CN0;
+          // no room left on the main stack: the message starts again from the top
+          if (TRC[i] >> 24) == R_STACK { a_movi(S0, BEND - 65600); a_addi(SP, S0, 0, S1); }
+          a_movi(0, TRC[i]); a_jump(common); TRF[i] = 0 - 1;
+        }
         i = i + 1;
       }
       LAB[common] = CN0;
-      if OSV == 1 { a_movi(S0, BEND - 64); a_addi(SP, S0, 0, S1); }
       a_addi(SP, SP, 0 - 32, S0);
       a_movi(1, DBASE + FNS[g]);
       a_movi(S2, NLEN[FNM[g]]);
@@ -528,44 +532,26 @@ fn a_fn(f: i64) {
 fn a_entry() {
   ENTRY = CN0;
   if OSV == 1 {
-    // QEMU virt starts at EL1 with caches and address translation off. Table at the bottom of the
-    // stack area: 1 GB device memory, then 3 GB of normal cached memory, mapped to itself.
-    let t: i64 = BEND - STACK;
-    a_movi(S0, BEND);
-    a_addi(SP, S0, 0, S1);
-    a_movi(0, 3145728);
-    e4(3575124032);                       // msr cpacr_el1, x0: allow float registers
-    a_movi(1, t);
-    AMR = 1;
-    a_movi(0, 1025 + 27021597764222976);  // block, accessed, never executable, device
-    AMO = 0;
-    a_ls(4177526784, 0, 8);
-    var i: i64 = 1;
-    while i < 4 {
-      a_movi(0, (1073741824 * i) + 1797); // block, accessed, shareable, normal
-      AMO = i * 8;
-      a_ls(4177526784, 0, 8);
+    let base: i64 = CN0;
+    a_bare();
+    var vec: i64 = CN0 + 136;
+    while (vec & 2047) != 0 { vec = vec + 8; }
+    b_info(0, CBASE + vec);
+    patch4(BINFO + 56, CBASE + (base + AB_SECOND));
+    SYSAD = base + AB_MACHINE;
+    while CN0 < vec { e4(0); }
+    // 16 entries of 128 bytes: x0 = number, then to the common part
+    var i: i64 = 0;
+    while i < 16 {
+      e4(3531603968 + (i * 32));        // movz x0, #i
+      e4(335544320 + ((((base + AB_FAULT) - CN0) >> 2) & 67108863));    // b fault
+      var k: i64 = 0;
+      while k < 30 { e4(0); k = k + 1; }
       i = i + 1;
     }
-    a_movi(0, 65280);
-    e4(3575161344);                       // msr mair_el1: type 0 device, type 1 write-back
-    a_movi(0, 8598336793);
-    e4(3575128128);                       // msr tcr_el1: 39-bit addresses, 4 KB pages
-    e4(3575128064 + 1);                   // msr ttbr0_el1, x1
-    e4(3573759903);                       // dsb sy
-    e4(3574105887);                       // tlbi vmalle1
-    e4(3573759903);                       // dsb sy
-    e4(3573759967);                       // isb
-    e4(3577221120);                       // mrs x0, sctlr_el1
-    a_movi(1, 4101);
-    a3(2852126720, 0, 0, 1);              // translation, data and instruction caches on
-    a_movi(1, 2);
-    a3(2317352960, 0, 0, 1);              // bic x0, x0, x1: no alignment faults
-    e4(3575123968);                       // msr sctlr_el1, x0
-    e4(3573759967);                       // isb
-    a_movi(0, 0);
+    return;
   }
-  else { a_addi(0, SP, 0, S0); }
+  a_addi(0, SP, 0, S0);
   a_addi(SP, SP, 0 - 64, S0);
   a_call(GX[K_RT_START]);
   e4(3558866944);
@@ -579,18 +565,11 @@ fn a_entry() {
   a_ls(4177526784, 8, 8);
   AMO = 56;
   a_ls(4177526784, 30, 8);              // a new thread starts at the address stored here
-  if OSV == 1 {
-    i = 0;
-    while i < 4 { AMO = 64 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
-    e4(3556769794);                       // hvc #0: x0 = function, x1.. = arguments
-  }
-  else {
-    AMO = 64;
-    a_ls(4181721088, 8, 8);
-    i = 0;
-    while i < 6 { AMO = 72 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
-    e4(3556769793);                       // svc #0: x8 = number, x0.. = arguments
-  }
+  AMO = 64;
+  a_ls(4181721088, 8, 8);
+  i = 0;
+  while i < 6 { AMO = 72 + (i * 8); a_ls(4181721088, i, 8); i = i + 1; }
+  e4(3556769793);                       // svc #0: x8 = number, x0.. = arguments
   a_mov(S2, 0);
   i = 0;
   while i < 6 { AMO = i * 8; a_ls(4181721088, i, 8); i = i + 1; }

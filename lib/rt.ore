@@ -2,7 +2,7 @@
 // Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
 // Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
 const RT_CORES: i64 = 128;      // threads at most, the main one included
-global RT_HEAP: [i64: (HEAP_BYTES / 8)];
+global RT_HEAP: [i64: (((HEAP_BYTES / 8) * (1 - OS)) + 1)];      // on Linux; bare machines use all the memory there is
 global RT_TOP: i64;             // bytes of the heap handed out so far
 global RT_LIST: [i64: (RT_CORES * 64)];   // free blocks by thread and size class; class c holds 64 << c bytes
 global RT_SP: i64;              // initial stack pointer (argc on Linux)
@@ -20,6 +20,7 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
       if AMX == 1 { RT_AMX = i64(syscall(158, 4131, 18) == 0); }       // may use the tile registers
       if (PERMS & 8) == 0 { rt_lock_down(); }
     }
+    else { bare_start(sp); }
   }
   exit(main());
 }
@@ -146,10 +147,10 @@ fn rt_sys3(n: i64, a: i64, b: i64, c: i64) -> i64 uses sys {
 fn rt_poweroff() uses sys {
   raw {
     if (OS == 1) && (ARCH == 0) {
-      outb(1281, 0);              // QEMU isa-debug-exit
+      outb(0x501, 0);              // QEMU isa-debug-exit
       outb(100, 254);             // i8042 reset: Firecracker and QEMU -no-reboot stop here
     }
-    if (OS == 1) && (ARCH == 1) { let _: i64 = syscall(2214592520); }   // PSCI SYSTEM_OFF
+    if (OS == 1) && (ARCH == 1) { let _: i64 = rt_machine(2214592520); }   // PSCI SYSTEM_OFF
   }
 }
 fn rt_putc(c: i64) {
@@ -207,7 +208,8 @@ fn rt_read(fd: i64, p: i64, n: i64) -> i64 uses sys {
   }
 }
 fn rt_clock() -> i64 uses sys {
-  // monotonic nanoseconds on Linux; 0 on bare targets
+  // monotonic nanoseconds
+  if OS == 1 { return bare_clock(); }
   region r {
     let ts: [i64]@r = new(r, [i64], 2);
     if OS == 0 { raw { let _: i64 = syscall(rt_nr(228, 113), 1, addr(ts)); } }
@@ -222,6 +224,7 @@ fn rt_lognum(v: i64) {
   log(sub("0123456789", v % 10, 1));
 }
 fn rt_trap(code: i64, name: i64, n: i64) uses sys {
+  if (OS == 1) && ((code >> 24) == 10) { bare_fault(code & 255, name); }
   raw { if RT_JOB[0] != 0 { rt_fail(code, name, n); } }
   let k: i64 = code >> 24;
   log("trap: ");
@@ -257,11 +260,13 @@ fn rt_take(n: i64) -> i64 uses sys {
       let busy: bool = RT_JOB[0] != 0;
       if busy { rt_lock(addr(RT_JOB) + 640); }
       let size: i64 = (64 << c) + 64;
-      if (RT_TOP + size) > HEAP_BYTES {
+      var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
+      if OS == 1 { start = RT_FROM; room = RT_ROOM; }
+      if (RT_TOP + size) > room {
         if busy { rt_unlock(addr(RT_JOB) + 640); }
         rt_trap(150994944, 0, 0);
       }
-      p = (addr(RT_HEAP) + RT_TOP);
+      p = start + RT_TOP;
       RT_TOP = RT_TOP + size;
       if busy { rt_unlock(addr(RT_JOB) + 640); }
       if (OS == 0) && (size >= 4194304) {
@@ -444,7 +449,7 @@ fn rt_resize(l: i64, n: i64, by: i64) uses sys {
 // A stream is a file descriptor; + 2^32 for a socket. A negative number is the error that stopped
 // it from opening: every operation on such a stream just returns that error.
 fn rt_close(s: i64) uses sys {
-  raw { if (OS == 0) && (s >= 0) { let _: i64 = syscall(rt_nr(3, 57), s & 4294967295); } }
+  raw { if s >= 0 { let _: i64 = syscall(rt_nr(3, 57), s & 4294967295); } }
 }
 
 // ---- cores ----
@@ -461,7 +466,7 @@ global RT_ITEM: [i64: (RT_CORES * 8)];    // item each thread is working on, 64 
 const RT_OPEN: i64 = 4294967296;
 const RT_NONE: i64 = 9223372036854775807;
 const RT_SPINS: i64 = 400;      // about 20 to 50 microseconds before a thread goes to sleep
-const RT_STACK: i64 = 8388608;  // per helper, with an unmapped area below larger than any stack frame
+const RT_STACK: i64 = 8388608 - (OS * 7340032);  // per helper; 1 MB on bare machines, with an unmapped area below larger than any stack frame
 
 fn rt_me() -> i64 {
   // number of this thread, from the stack it runs on: 0 for the main thread
@@ -488,19 +493,19 @@ fn rt_lock(w: i64) uses sys {
     while atomic_swap(w, 1) != 0 {
       var k: i64 = 0;
       while (peek(i64, w) != 0) && (k < 200) { pause(); k = k + 1; }
-      if k == 200 { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
+      if (k == 200) && (OS == 0) { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
     }
   }
 }
 fn rt_unlock(w: i64) { raw { let _: i64 = atomic_swap(w, 0); } }
-fn rt_sleep(w: i64, v: i64) uses sys { raw { let _: i64 = syscall(rt_nr(202, 98), w, 128, v, 0); } }     // while the low half of [w] is v
-fn rt_wake(w: i64) uses sys { raw { let _: i64 = syscall(rt_nr(202, 98), w, 129, 2147483647); } }
+fn rt_sleep(w: i64, v: i64) uses sys { raw { if OS == 1 { bare_sleep(w, v); return; } let _: i64 = syscall(rt_nr(202, 98), w, 128, v, 0); } }     // while the low half of [w] is v
+fn rt_wake(w: i64) uses sys { raw { if OS == 1 { bare_wake(); return; } let _: i64 = syscall(rt_nr(202, 98), w, 129, 2147483647); } }
 
 fn rt_parallel(f: i64, ctx: i64, n: i64) uses sys {
   raw {
     var helpers: i64 = 0;
     // a block inside another block runs on the core it is on
-    if (OS == 0) && ((n > 1) && (RT_JOB[0] == 0)) { helpers = rt_helpers(); }
+    if (n > 1) && (RT_JOB[0] == 0) { helpers = rt_helpers(); }
     if helpers == 0 { for i in 0..n { invoke(f, ctx, i); } return; }
     let j: i64 = addr(RT_JOB);
     RT_JOB[2] = f;
@@ -571,6 +576,7 @@ fn rt_fail(code: i64, name: i64, n: i64) uses sys {
     rt_unlock(addr(RT_JOB) + 576);
     if me == 0 { rt_finish(); }
     rt_leave();
+    if OS == 1 { while true { let _: i64 = rt_machine(2); } }
     let _: i64 = syscall(rt_nr(60, 93), 0);       // ends this thread only
   }
 }
@@ -579,6 +585,7 @@ fn rt_helper() uses sys {
     let me: i64 = rt_me();
     let j: i64 = addr(RT_JOB);
     var seen: i64 = 0;
+    if OS == 1 { bare_core(); let _: i64 = atomic_add(j + 8, 1); }
     while true {
       var k: i64 = 0;
       while atomic_add(j + 256, 0) == seen {
@@ -598,6 +605,7 @@ fn rt_helper() uses sys {
 fn rt_helpers() -> i64 uses sys {
   raw {
     if RT_JOB[1] > 0 { return RT_JOB[1] - 1; }
+    if OS == 1 { RT_JOB[1] = 1; return bare_cores(); }
     // cores this process may use
     region r {
       let set: [i64]@r = new(r, [i64], 128);

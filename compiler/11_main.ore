@@ -23,7 +23,7 @@ fn staticlen() -> i64 { return (PBASE + PAYN) - DBASE; }     // all static memor
 fn layout() {
   BBASE = align(DBASE + DN, 4096);
   STACK = 0;
-  if OSV == 1 { STACK = 1048576; }
+  if OSV == 1 { STACK = 1114112; }          // 1 MB, and 64 KB for the stack of faults at its top
   BEND = align(BBASE + BSSN, 4096) + STACK;
   if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
   PBASE = align(BEND, 4096);
@@ -159,6 +159,7 @@ fn main() -> i64 uses read, write {
     i = i + 1;
   }
   let clen: i64 = align(CN0, 4096);
+  if OSV == 1 { finish_info(clen); }
   let dlen: i64 = align(DN, 4096);
   header(clen, dlen);
   put_all(0, 4096);

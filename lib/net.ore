@@ -48,7 +48,6 @@ fn set_timeout[s](s: stream@s, ms: i64) -> i64 requires (ms >= 0) {
   }
 }
 fn net_socket(kind: i64) -> own stream uses net {
-  if OS == 1 { raw { return to_stream(-38); } }
   raw {
     let f: i64 = syscall(rt_nr(41, 198), 2, kind | 524288, 0);
     if f < 0 { return to_stream(f); }

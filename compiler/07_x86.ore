@@ -685,7 +685,8 @@ fn x_ins(i: i64, f: i64) {
   else if (o >= O_TCFG) && (o <= O_TREL) { x_tile(o, i); }
 }
 fn stacklow() -> i64 {
-  // page tables fill the first 24 KB of the stack area; keep a frame's worth of room above them
+  // the main stack ends here: the start of its area has other uses, see b_info. Other cores have
+  // stacks at higher addresses, with a page below that cannot be used.
   return (BEND - STACK) + 98304;
 }
 fn x_fn(f: i64) {
@@ -723,6 +724,8 @@ fn x_fn(f: i64) {
       while i < NTR {
         if TRF[i] == g {
           LAB[TRK[i]] = CN0;
+          // no room left on the main stack: the message starts again from the top
+          if (TRC[i] >> 24) == R_STACK { e1(188); e4(BEND - 65600); }
           movi(1, TRC[i]);
           e1(233); fixup(common);
           TRF[i] = 0 - 1;
@@ -730,9 +733,7 @@ fn x_fn(f: i64) {
         i = i + 1;
       }
       LAB[common] = CN0;
-      // rt_trap(code, function name, name length) never returns, so on bare targets, where the
-      // stack may be used up, it starts again from the top
-      if OSV == 1 { e1(188); e4(BEND - 64); }
+      // rt_trap(code, function name, name length) never returns
       opr(1, 0, 131, 5, 4); e1(40);
       movi(2, DBASE + FNS[g]);
       movi(0, NLEN[FNM[g]]);
