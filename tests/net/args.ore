@@ -1,0 +1,11 @@
+//@tests/net/args.ore
+use io;
+// Prints its arguments; tests/bare/boot64.py boots it.
+fn main() -> i64 uses read, write {
+  region r {
+    print_int(arg_count());
+    for i in 1..arg_count() { print(" "); print(arg(r, i)); }
+    print("\n");
+  }
+  return 0;
+}

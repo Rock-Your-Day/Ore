@@ -1,0 +1,20 @@
+//= 0
+// Large blocks that one core gave back can be used by the others: the first part leaves three free blocks of 64 MB
+// with the main thread, and there is no room for a fourth.
+fn fill[a](a: [i64]@a) -> i64 {
+  var bad: i64 = 0;
+  for i in 0..len(a) step 511 { if a[i] != 0 { bad = bad + 1; } a[i] = i; }
+  for i in 0..len(a) step 511 { if a[i] != i { bad = bad + 1; } }
+  return bad;
+}
+fn main() -> i64 uses write {
+  region r {
+    let bad: [i64]@r = new(r, [i64], 2);
+    region q { for i in 0..3 { bad[0] = bad[0] + fill(new(q, [i64], 6000000)); } }
+    parallel w in 0..2 split e: [i64]@p = bad step 1 {
+      for i in 0..8 { region q { e[0] = e[0] + fill(new(q, [i64], 6000000)); } }
+    }
+    print_int(bad[0] + bad[1]); print("\n");
+  }
+  return 0;
+}

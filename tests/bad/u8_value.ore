@@ -1,0 +1,2 @@
+//! E37
+fn main() -> i64 uses write { let a: u8 = 3; return 0; }

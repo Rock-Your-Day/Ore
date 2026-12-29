@@ -1,0 +1,509 @@
+//@compiler/10_spirv.ore
+// SPIR-V compute modules for Vulkan 1.1+ GPUs with 64-bit integers and buffer device addresses.
+// Every 'kernel fn' becomes an entry point; its first parameter is the work-item number.
+// Push constants, 8 bytes each: address of a 32-bit trap word, first item, end item, then the
+// remaining parameters (slices as address and length, f32 as raw bits). Work groups hold 64 items.
+// Pointers are plain 64-bit addresses, as on the CPU targets, and bounds checks stay in place.
+const X_VOID: i64 = 1;
+const X_FNT: i64 = 2;
+const X_BOOL: i64 = 3;
+const X_U64: i64 = 4;
+const X_U32: i64 = 5;
+const X_F32: i64 = 6;
+const X_V4: i64 = 7;
+const X_U8: i64 = 8;
+const X_UV3: i64 = 9;
+const X_BV4: i64 = 10;
+const X_FP: i64 = 11;      // 11..13 function pointers to u64, f32, vec4
+const X_PP: i64 = 14;      // 14..16 private pointers
+const X_BP: i64 = 17;      // 17..21 buffer pointers to u8, u32, u64, f32, vec4
+const X_GID: i64 = 22;     // global invocation number
+const X_PGID: i64 = 23;
+const X_ARR: i64 = 24;
+const X_PCT: i64 = 25;
+const X_PCP: i64 = 26;
+const X_PC: i64 = 27;      // push constants
+const X_PCE: i64 = 28;
+const X_GLSL: i64 = 29;
+const X_TR: i64 = 30;      // private: 1 after a trap
+const X_ARG: i64 = 32;     // private argument slots: 32 + 3 * slot + class
+const X_RET: i64 = 224;    // private result parts: 224 + 3 * part + class
+const X_FIRST: i64 = 320;
+global SPH: [u8: 3000000]; // sections before the functions, 1 MB each: entry points, decorations, types
+global SPN: [i64: 4];
+global NID: i64;
+global SKT: [i64: 8192];   // constants: type, bits, id
+global SKV: [i64: 8192];
+global SKI: [i64: 8192];
+global NSK: i64;
+global SFI: [i64: 4096];   // function -> id
+global SV: [i64: 40000];   // vreg -> value id, or id of its variable
+global SND: [i64: 40000];  // number of definitions
+global SLB: [i64: 40000];  // label -> id
+global SIF: [i64: 256];    // open selections: merge label
+global NIF: i64;
+global OPEN: i64;          // 1 while the current block has no terminator
+global SCF: i64;           // function being generated
+global SDP: [i64: 4096];
+
+fn sw(s: i64, v: i64) {
+  let at: i64 = (s * 1000000) + SPN[s];
+  if SPN[s] > 999990 { fail(22); }
+  SPH[at] = v; SPH[at + 1] = v >> 8; SPH[at + 2] = v >> 16; SPH[at + 3] = v >> 24;
+  SPN[s] = SPN[s] + 4;
+}
+fn sop(s: i64, o: i64, n: i64) { sw(s, (n * 65536) + o); }
+fn nid() -> i64 { NID = NID + 1; return NID - 1; }
+fn i1(o: i64) { e4(65536 + o); }
+fn i2(o: i64, a: i64) { e4(131072 + o); e4(a); }
+fn i3(o: i64, a: i64, b: i64) { e4(196608 + o); e4(a); e4(b); }
+fn i4(o: i64, a: i64, b: i64, c: i64) { e4(262144 + o); e4(a); e4(b); e4(c); }
+fn i5(o: i64, a: i64, b: i64, c: i64, d: i64) { e4(327680 + o); e4(a); e4(b); e4(c); e4(d); }
+// typed results: id = op type a [b [c]]
+fn v1(o: i64, t: i64, a: i64) -> i64 { let r: i64 = nid(); i4(o, t, r, a); return r; }
+fn v2(o: i64, t: i64, a: i64, b: i64) -> i64 { let r: i64 = nid(); i5(o, t, r, a, b); return r; }
+fn v3(o: i64, t: i64, a: i64, b: i64, c: i64) -> i64 {
+  let r: i64 = nid();
+  e4(393216 + o); e4(t); e4(r); e4(a); e4(b); e4(c);
+  return r;
+}
+fn sconst(t: i64, v: i64) -> i64 {
+  var i: i64 = 0;
+  while i < NSK { if (SKV[i] == v) && (SKT[i] == t) { return SKI[i]; } i = i + 1; }
+  if NSK > 8190 { fail(22); }
+  let r: i64 = nid();
+  SKT[NSK] = t; SKV[NSK] = v; SKI[NSK] = r;
+  NSK = NSK + 1;
+  if t == X_U64 { sop(2, 43, 5); } else { sop(2, 43, 4); }
+  sw(2, t); sw(2, r); sw(2, v);
+  if t == X_U64 { sw(2, v >> 32); }
+  return r;
+}
+fn sexact(r: i64) -> i64 {
+  // NoContraction: the driver may not merge or reorder this operation
+  sop(1, 71, 3); sw(1, r); sw(1, 42);
+  return r;
+}
+fn sty(c: i64) -> i64 { if c == 0 { return X_U64; } if c == 1 { return X_F32; } return X_V4; }
+fn suse(v: i64) -> i64 {
+  if VK[v] == 1 { return sconst(sty(VC[v]), VLO[v]); }
+  if SND[v] > 1 { return v1(61, sty(VC[v]), SV[v]); }
+  if SV[v] == 0 { SV[v] = nid(); }
+  return SV[v];
+}
+fn sdef(v: i64, r: i64) {
+  // r was just computed; bind it to v
+  if SND[v] > 1 { i3(62, SV[v], r); } else { SV[v] = r; }
+}
+fn slab(l: i64) -> i64 { if SLB[l] == 0 { SLB[l] = nid(); } return SLB[l]; }
+fn sblock(id: i64) {
+  if OPEN == 1 { i2(249, id); }
+  i2(248, id);
+  OPEN = 1;
+}
+fn sshut() { OPEN = 0; }
+fn scmp(t: i64, c0: i64, a: i64, b: i64) -> i64 {
+  let c: i64 = c0 & 7;
+  var o: i64 = 170;
+  if t == Y_F32 {
+    if c == C_EQ { o = 180; } if c == C_NE { o = 183; } if c == C_LT { o = 184; }
+    if c == C_GE { o = 190; } if c == C_LE { o = 188; } if c == C_GT { o = 186; }
+  }
+  else {
+    if c == C_NE { o = 171; } if c == C_LT { o = 177; } if c == C_GE { o = 175; }
+    if c == C_LE { o = 179; } if c == C_GT { o = 173; } if c == C_ULT { o = 176; } if c == C_UGE { o = 174; }
+  }
+  let x: i64 = suse(a);
+  let r: i64 = v2(o, X_BOOL, x, suse(b));
+  if c0 >= 8 { return v1(168, X_BOOL, r); }
+  return r;
+}
+fn spush(k: i64) -> i64 {
+  let z: i64 = sconst(X_U32, 0);
+  let p: i64 = v3(65, X_PCE, X_PC, z, sconst(X_U32, k));
+  return v1(61, X_U64, p);
+}
+fn strap(code: i64) {
+  // record the first trap, then leave every function on the way out
+  let p: i64 = v1(120, X_BP + 1, spush(0));
+  let z: i64 = sconst(X_U32, 0);
+  let r: i64 = nid();
+  let one: i64 = sconst(X_U32, 1);
+  let cd: i64 = sconst(X_U32, code);
+  e4(589824 + 230); e4(X_U32); e4(r); e4(p); e4(one); e4(z); e4(z); e4(cd); e4(z);
+  i3(62, X_TR, sconst(X_U64, 1));
+  i1(253);
+}
+fn strapif(c: i64, code: i64) {
+  let bad: i64 = nid();
+  let ok: i64 = nid();
+  i3(247, ok, 0);
+  i4(250, c, bad, ok);
+  i2(248, bad);
+  if code > 0 { strap(code); } else { i1(253); }
+  i2(248, ok);
+}
+fn saddr(i: i64) -> i64 {
+  let b: i64 = IB[i];
+  let k: i64 = IK[i];
+  var r: i64 = suse(IA[i]);
+  if b >= 0 {
+    var x: i64 = suse(b);
+    let s: i64 = log2(k & 15);
+    if s > 0 { x = v2(196, X_U64, x, sconst(X_U64, s)); }
+    r = v2(128, X_U64, r, x);
+  }
+  if (k >> 4) != 0 { r = v2(128, X_U64, r, sconst(X_U64, k >> 4)); }
+  return r;
+}
+fn sptr(i: i64, k: i64) -> i64 { return v1(120, X_BP + k, saddr(i)); }
+fn sload(t: i64, p: i64, al: i64) -> i64 {
+  let r: i64 = nid();
+  e4(393216 + 61); e4(t); e4(r); e4(p); e4(2); e4(al);
+  return r;
+}
+fn sstore(p: i64, v: i64, al: i64) { e4(327680 + 62); e4(p); e4(v); e4(2); e4(al); }
+fn sld(i: i64) -> i64 {
+  let t: i64 = IT[i];
+  if (t == Y_U8) || (t == Y_BOOL) { return v1(113, X_U64, sload(X_U8, sptr(i, 0), 1)); }
+  if t == Y_I8 { return v1(114, X_U64, sload(X_U8, sptr(i, 0), 1)); }
+  if t == Y_I32 { return v1(114, X_U64, sload(X_U32, sptr(i, 1), 4)); }
+  if t == Y_F32 { return sload(X_F32, sptr(i, 3), 4); }
+  if t == Y_VF { return sload(X_V4, sptr(i, 4), 4); }
+  if t == Y_SPL { return ssplat(sload(X_F32, sptr(i, 3), 4)); }
+  return sload(X_U64, sptr(i, 2), 8);
+}
+fn sst(i: i64) {
+  let t: i64 = IT[i];
+  let v: i64 = suse(IC[i]);
+  if esize(t) == 1 { let q: i64 = v1(113, X_U8, v); sstore(sptr(i, 0), q, 1); }
+  else if t == Y_I32 { let q: i64 = v1(113, X_U32, v); sstore(sptr(i, 1), q, 4); }
+  else if t == Y_F32 { sstore(sptr(i, 3), v, 4); }
+  else if t == Y_VF { sstore(sptr(i, 4), v, 4); }
+  else { sstore(sptr(i, 2), v, 8); }
+}
+fn ssplat(a: i64) -> i64 {
+  let r: i64 = nid();
+  e4(458752 + 80); e4(X_V4); e4(r); e4(a); e4(a); e4(a); e4(a);
+  return r;
+}
+fn sglsl(t: i64, n: i64, a: i64, b: i64, c: i64) -> i64 {
+  let r: i64 = nid();
+  if b < 0 { e4(393216 + 12); } else { e4(524288 + 12); }
+  e4(t); e4(r); e4(X_GLSL); e4(n); e4(a);
+  if b >= 0 { e4(b); e4(c); }
+  return r;
+}
+fn sint(o: i64, a: i64, b: i64) -> i64 {
+  if o == O_ADD { return v2(128, X_U64, a, b); }
+  if o == O_SUB { return v2(130, X_U64, a, b); }
+  if o == O_MUL { return v2(132, X_U64, a, b); }
+  if o == O_AND { return v2(199, X_U64, a, b); }
+  if o == O_OR { return v2(197, X_U64, a, b); }
+  if o == O_XOR { return v2(198, X_U64, a, b); }
+  if (o == O_DIV) || (o == O_REM) {
+    // dividing by -1 can overflow, which SPIR-V leaves undefined: use 0 - a, and remainder 0
+    let m: i64 = v2(170, X_BOOL, b, sconst(X_U64, 0 - 1));
+    let d: i64 = v3(169, X_U64, m, sconst(X_U64, 1), b);
+    if o == O_REM { return v2(138, X_U64, a, d); }
+    let q: i64 = v2(135, X_U64, a, d);
+    let n: i64 = v2(130, X_U64, sconst(X_U64, 0), a);
+    return v3(169, X_U64, m, n, q);
+  }
+  if o == O_MIN { let c: i64 = v2(177, X_BOOL, a, b); return v3(169, X_U64, c, a, b); }
+  if o == O_MAX { let c: i64 = v2(173, X_BOOL, a, b); return v3(169, X_U64, c, a, b); }
+  let s: i64 = v2(199, X_U64, b, sconst(X_U64, 63));
+  if o == O_SHL { return v2(196, X_U64, a, s); }
+  if o == O_SHR { return v2(195, X_U64, a, s); }
+  return v2(194, X_U64, a, s);
+}
+fn sflt(o: i64, t: i64, a: i64, b: i64) -> i64 {
+  if o == O_ADD { return sexact(v2(129, t, a, b)); }
+  if o == O_SUB { return sexact(v2(131, t, a, b)); }
+  if o == O_MUL { return sexact(v2(133, t, a, b)); }
+  if o == O_DIV { return sexact(v2(136, t, a, b)); }
+  var bt: i64 = X_BOOL;
+  if t == X_V4 { bt = X_BV4; }
+  var q: i64 = 184;
+  if o == O_MAX { q = 186; }
+  let c: i64 = v2(q, bt, a, b);
+  return v3(169, t, c, a, b);
+}
+fn sno(i: i64) {
+  let n: i64 = FNM[SCF];
+  failat(29, ((TL[FTK[IF[i]]] / 1048576) * 1048576) + IL[i], NOFF[n], NLEN[n]);
+}
+fn s_ins(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let k: i64 = IK[i];
+  if o == O_LABEL {
+    sblock(slab(k));
+    return;
+  }
+  if OPEN == 0 { if (o != O_LOOP) && (o != O_ENDL) { return; } }
+  if o == O_NOP { }
+  else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
+  else if o == O_LD { sdef(d, sld(i)); }
+  else if o == O_ST { sst(i); }
+  else if o == O_MOV {
+    let x: i64 = suse(a);
+    if SND[d] > 1 { sdef(d, x); }
+    else { SV[d] = x; }
+  }
+  else if o == O_LEA { sdef(d, saddr(i)); }
+  else if o == O_SET { let c: i64 = scmp(IT[i], k, a, b); sdef(d, v3(169, X_U64, c, sconst(X_U64, 1), sconst(X_U64, 0))); }
+  else if o == O_SQRT { sdef(d, sglsl(sty(VC[d]), 31, suse(a), 0 - 1, 0)); }
+  else if o == O_FMA { let x: i64 = suse(a); let y: i64 = suse(b); sdef(d, sglsl(sty(VC[d]), 50, x, y, suse(IC[i]))); }
+  else if o == O_SPLAT { sdef(d, ssplat(suse(a))); }
+  else if o == O_VSUM {
+    let x: i64 = suse(a);
+    let p: i64 = v2(81, X_F32, x, 0);
+    let q: i64 = v2(81, X_F32, x, 1);
+    let r: i64 = v2(81, X_F32, x, 2);
+    let s: i64 = v2(81, X_F32, x, 3);
+    let l: i64 = sexact(v2(129, X_F32, p, q));
+    let h: i64 = sexact(v2(129, X_F32, r, s));
+    sdef(d, sexact(v2(129, X_F32, l, h)));
+  }
+  else if o == O_I2F { sdef(d, v1(111, X_F32, suse(a))); }
+  else if o == O_F2I { sdef(d, v1(110, X_U64, suse(a))); }
+  else if o == O_BITS { sdef(d, v1(113, X_U64, v1(124, X_U32, suse(a)))); }
+  else if o == O_FBITS { sdef(d, v1(124, X_F32, v1(113, X_U32, suse(a)))); }
+  else if o <= O_MAX {
+    let x: i64 = suse(a);
+    let y: i64 = suse(b);
+    if VC[d] == 0 { sdef(d, sint(o, x, y)); } else { sdef(d, sflt(o, sty(VC[d]), x, y)); }
+  }
+  else if o == O_IF { if NIF > 250 { fail(22); } SIF[NIF] = k; NIF = NIF + 1; }
+  else if o == O_BR { i2(249, slab(k)); sshut(); }
+  else if o == O_BRC {
+    let c: i64 = scmp(IT[i], d, a, b);
+    let next: i64 = nid();
+    // the test of an 'if' opens a selection; without a pending 'if' this is a loop test
+    if NIF > 0 { NIF = NIF - 1; i3(247, slab(SIF[NIF]), 0); }
+    i4(250, c, slab(k), next);
+    i2(248, next);
+  }
+  else if o == O_LOOP {
+    let h: i64 = slab(k);
+    sblock(h);
+    let body: i64 = nid();
+    i4(246, slab(d), slab(b), 0);
+    i2(249, body);
+    i2(248, body);
+    OPEN = 1;
+  }
+  else if o == O_ENDL { }
+  else if o == O_TRC { let c: i64 = scmp(IT[i], d, a, b); strapif(c, (k * 16777216) + (IL[i] % 1048576)); }
+  else if o == O_TRAP { strap((k * 16777216) + (IL[i] % 1048576)); sshut(); }
+  else if o == O_PARAM { sdef(d, v1(61, sty(VC[d]), sarg(k, VC[d]))); }
+  else if o == O_ARG { i3(62, sarg(k, VC[a]), suse(a)); }
+  else if o == O_GETR { sdef(d, v1(61, sty(VC[d]), sret(k) + VC[d])); }
+  else if o == O_RETV { i3(62, sret(k) + VC[a], suse(a)); }
+  else if o == O_RET { i1(253); sshut(); }
+  else if o == O_CALL {
+    let n: i64 = FNM[k];
+    if ((n >= K_RT_START) && (n <= K_RT_REGION_FREE)) && (n != K_RT_COPY) { sno(i); }
+    if NCX > 59990 { fail(22); }
+    CXS[NCX] = SCF; CXF[NCX] = k; NCX = NCX + 1;
+    let _: i64 = v1(57, X_VOID, sfid(k));
+    let t: i64 = v1(61, X_U64, X_TR);
+    strapif(v2(171, X_BOOL, t, sconst(X_U64, 0)), 0);
+  }
+  else { sno(i); }
+}
+fn sret(k: i64) -> i64 { if k > 31 { fail(22); } return X_RET + (3 * k); }
+fn sarg(k: i64, c: i64) -> i64 { if k > 63 { fail(22); } return (X_ARG + (3 * k)) + c; }
+fn sfid(f: i64) -> i64 { if SFI[f] == 0 { SFI[f] = nid(); } return SFI[f]; }
+fn s_fn(f: i64) {
+  SCF = f;
+  if UNSUP > 0 { let n: i64 = FNM[f]; failat(29, UNSUP, NOFF[n], NLEN[n]); }
+  var i: i64 = 0;
+  while i < NVR { SND[i] = 0; SV[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NLAB { SLB[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { if hasd(IO[i]) { SND[ID[i]] = SND[ID[i]] + 1; } i = i + 1; }
+  i5(54, X_VOID, sfid(f), 0, X_FNT);
+  i2(248, nid());
+  i = 0;
+  while i < NVR {
+    if SND[i] > 1 { SV[i] = nid(); i4(59, X_FP + VC[i], SV[i], 7); }
+    i = i + 1;
+  }
+  OPEN = 1;
+  NIF = 0;
+  i = 0;
+  while i < NI {
+    s_ins(i);
+    i = i + 1;
+  }
+  if OPEN == 1 { i1(255); }
+  i1(56);
+}
+fn s_entry(f: i64) {
+  let id: i64 = nid();
+  let n: i64 = FNM[f];
+  let words: i64 = (NLEN[n] / 4) + 1;
+  sop(0, 15, 4 + words); sw(0, 5); sw(0, id);
+  var i: i64 = 0;
+  while i < words {
+    var w: i64 = 0;
+    var j: i64 = 0;
+    while j < 4 { if ((i * 4) + j) < NLEN[n] { w = w + (SRC[(NOFF[n] + (i * 4)) + j] << (8 * j)); } j = j + 1; }
+    sw(0, w);
+    i = i + 1;
+  }
+  sw(0, X_GID);
+  i5(54, X_VOID, id, 0, X_FNT);
+  i2(248, nid());
+  let g: i64 = v2(81, X_U32, v1(61, X_UV3, X_GID), 0);
+  let at: i64 = v2(128, X_U64, v1(113, X_U64, g), spush(1));
+  strapif(v2(175, X_BOOL, at, spush(2)), 0);
+  i3(62, X_TR, sconst(X_U64, 0));
+  i3(62, sarg(0, 0), at);
+  var slot: i64 = 1;
+  i = 1;
+  while i < FPN[f] {
+    let t: i64 = FPT[(f * MAXP) + i];
+    var parts: i64 = 1;
+    if two(t) { parts = 2; }
+    if ((t == Y_VF) || (t == Y_REGION)) || ((slot + parts) > 14) { P = FTK[f]; fail(29); }
+    if t == Y_F32 { i3(62, sarg(slot, 1), v1(124, X_F32, v1(113, X_U32, spush(slot + 2)))); }
+    else {
+      i3(62, sarg(slot, 0), spush(slot + 2));
+      if parts == 2 { i3(62, sarg(slot + 1, 0), spush(slot + 3)); }
+    }
+    slot = slot + parts;
+    i = i + 1;
+  }
+  let _: i64 = v1(57, X_VOID, sfid(f));
+  i1(253);
+  i1(56);
+  SEN[NSE] = id;
+  NSE = NSE + 1;
+}
+global SEN: [i64: 4096];
+global NSE: i64;
+fn t3(o: i64, r: i64, a: i64) { sop(2, o, 3); sw(2, r); sw(2, a); }
+fn t4(o: i64, r: i64, a: i64, b: i64) { sop(2, o, 4); sw(2, r); sw(2, a); sw(2, b); }
+fn s_types() {
+  sop(2, 19, 2); sw(2, X_VOID);
+  t3(33, X_FNT, X_VOID);
+  sop(2, 20, 2); sw(2, X_BOOL);
+  t4(21, X_U64, 64, 0);
+  t4(21, X_U32, 32, 0);
+  t3(22, X_F32, 32);
+  t4(23, X_V4, X_F32, 4);
+  t4(21, X_U8, 8, 0);
+  t4(23, X_UV3, X_U32, 3);
+  t4(23, X_BV4, X_BOOL, 4);
+  var i: i64 = 0;
+  while i < 3 { t4(32, X_FP + i, 7, sty(i)); t4(32, X_PP + i, 6, sty(i)); i = i + 1; }
+  t4(32, X_BP, 5349, X_U8);
+  t4(32, X_BP + 1, 5349, X_U32);
+  t4(32, X_BP + 2, 5349, X_U64);
+  t4(32, X_BP + 3, 5349, X_F32);
+  t4(32, X_BP + 4, 5349, X_V4);
+  t4(32, X_PGID, 1, X_UV3);
+  t4(59, X_PGID, X_GID, 1);
+  let n: i64 = sconst(X_U32, 16);
+  t4(28, X_ARR, X_U64, n);
+  t3(30, X_PCT, X_ARR);
+  t4(32, X_PCP, 9, X_PCT);
+  t4(59, X_PCP, X_PC, 9);
+  t4(32, X_PCE, 9, X_U64);
+  t4(59, X_PP, X_TR, 6);
+  i = 0;
+  while i < 64 {
+    var c: i64 = 0;
+    while c < 3 {
+      t4(59, X_PP + c, sarg(i, c), 6);
+      if i < 32 { t4(59, X_PP + c, (X_RET + (3 * i)) + c, 6); }
+      c = c + 1;
+    }
+    i = i + 1;
+  }
+  sop(1, 71, 4); sw(1, X_GID); sw(1, 11); sw(1, 28);
+  sop(1, 71, 4); sw(1, X_ARR); sw(1, 6); sw(1, 8);
+  sop(1, 72, 5); sw(1, X_PCT); sw(1, 0); sw(1, 35); sw(1, 0);
+  sop(1, 71, 3); sw(1, X_PCT); sw(1, 2);
+}
+fn sout(h: i64, a: i64, n: i64) uses write {
+  var i: i64 = 0;
+  while i < n {
+    var w: i64 = 0;
+    if h == 1 { w = write(1, sub(SPH, a + i, n - i)); } else { w = write(1, sub(CODE, a + i, n - i)); }
+    if w <= 0 { exit(2); }
+    i = i + w;
+  }
+}
+fn s_module() uses write {
+  NID = X_FIRST;
+  s_types();
+  MASKI = 65512;
+  MASKS = 61480;
+  MASKF = 65528;
+  // bodies first, so that ids and constants are known; the sections are put in order at the end
+  CN0 = 512;
+  var i: i64 = 0;
+  while i < NF {
+    if FKR[i] == 1 { s_entry(i); want(i); }
+    i = i + 1;
+  }
+  if NW == 0 { P = NT - 1; fail(28); }
+  i = 0;
+  while i < NW {
+    let c0: i64 = NCX;
+    compilefn(WORK[i]);
+    allocate();
+    s_fn(WORK[i]);
+    var j: i64 = c0;
+    while j < NCX { want(CXF[j]); j = j + 1; }
+    i = i + 1;
+  }
+  // GPUs have no call stack: refuse recursion
+  var again: i64 = 1;
+  while again > 0 {
+    var j: i64 = 0;
+    let was: i64 = again;
+    again = 0;
+    while j < NCX {
+      if SDP[CXF[j]] <= SDP[CXS[j]] { SDP[CXF[j]] = SDP[CXS[j]] + 1; again = was + 1; }
+      j = j + 1;
+    }
+    if again > (NW + 2) { P = FTK[CXF[0]]; fail(29); }
+  }
+  i = 0;
+  while i < NF { if (WSEEN[i] == 0) && (FGC[i] == 0) { compilefn(i); } i = i + 1; }
+  i = 0;
+  while i < NSE {
+    sop(0, 16, 6); sw(0, SEN[i]); sw(0, 17); sw(0, 64); sw(0, 1); sw(0, 1);
+    // keep the sign of zero, infinities and NaN, as on the CPU targets
+    sop(0, 16, 4); sw(0, SEN[i]); sw(0, 4461); sw(0, 32);
+    i = i + 1;
+  }
+  let end: i64 = CN0;
+  CN0 = 0;
+  e4(119734787); e4(66304); e4(0); e4(NID); e4(0);
+  i2(17, 1); i2(17, 11); i2(17, 39); i2(17, 4448); i2(17, 5347); i2(17, 4466);
+  // extensions SPV_KHR_8bit_storage, _physical_storage_buffer and _float_controls, import GLSL.std.450
+  e4((7 * 65536) + 10);
+  e4(1599492179); e4(1599227979); e4(1953063480); e4(1869902687); e4(1701273970); e4(0);
+  e4((9 * 65536) + 10);
+  e4(1599492179); e4(1599227979); e4(1937336432); e4(1818321769);
+  e4(1869902687); e4(1701273970); e4(1718968927); e4(7497062);
+  e4((7 * 65536) + 10);
+  e4(1599492179); e4(1599227979); e4(1634692198); e4(1868783476); e4(1869771886); e4(29548);
+  e4((6 * 65536) + 11); e4(X_GLSL); e4(1280527431); e4(1685353262); e4(808793134); e4(0);
+  i3(14, 5348, 1);
+  let n: i64 = CN0;
+  sout(0, 0, n);
+  sout(1, 0, SPN[0]);
+  sout(1, 1000000, SPN[1]);
+  sout(1, 2000000, SPN[2]);
+  sout(0, 512, end - 512);
+}

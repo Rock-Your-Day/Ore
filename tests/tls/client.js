@@ -1,0 +1,4 @@
+// client.js URL CERT.pem: node fetches and posts
+const https = require('https'), fs = require('fs'); const [, , url, cert] = process.argv; const ca = fs.readFileSync(cert); const agent = new https.Agent({ ca, keepAlive: true, maxSockets: 2 });
+const go = (path, body) => new Promise((ok, no) => { const q = https.request(url + path, { agent, method: body ? 'POST' : 'GET' }, r => { const p = []; r.on('data', d => p.push(d)); r.on('end', () => ok(Buffer.concat(p))); r.on('error', no); }); q.on('error', no); q.end(body); });
+(async () => { for (let i = 0; i < 10; i++) if ((await go('/50000')).length != 50000) throw 'length'; const up = Buffer.alloc(500000, 'xyz'); if (!(await go('/x', up)).equals(up)) throw 'body'; console.log('ok'); process.exit(0); })().catch(e => { console.log(String(e)); process.exit(1); });

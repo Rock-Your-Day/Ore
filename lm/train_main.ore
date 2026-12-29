@@ -1,0 +1,73 @@
+//@lm/train_main.ore
+const TEXT_LEN: i64 = 1115394;
+const TRAIN_LEN: i64 = 1003854;      // the last 10% is held out
+const STEPS: i64 = 4000;
+global TEXT: [u8: TEXT_LEN] = payload;
+fn batch(lo: i64, n: i64, seed: i64) -> i64 {
+  var s: i64 = seed;
+  for b in 0..BATCH {
+    s = rng_next(s);
+    let at: i64 = lo + (lshr(s, 8) % ((n - CTX) - 1));
+    for t in 0..CTX { TOK[(b * CTX) + t] = TEXT[at + t] & 127; TGT[(b * CTX) + t] = TEXT[(at + t) + 1] & 127; }
+  }
+  return s;
+}
+fn adam(it: i64, b1t: f32, b2t: f32) -> f32 {
+  var g2: f32 = 0.0;
+  for i in 0..NPAR { g2 = g2 + (G[i] * G[i]); }
+  let clip: vf32 = splat(min(1.0, 1.0 / (sqrt(g2) + 0.000001)));
+  var lr: f32 = 0.001;
+  if it < 100 { lr = (lr * f32(it + 1)) * 0.01; }
+  else { lr = 0.00005 + (0.00095 * (f32(STEPS - it) / f32(STEPS - 100))); }
+  let vlr: vf32 = splat(lr / (1.0 - b1t));
+  let c2: vf32 = splat(1.0 / (1.0 - b2t));
+  let decay: vf32 = splat(1.0 - (lr * 0.1));
+  parallel q in 0..((NPAR + 65535) / 65536) split w: [f32]@ws = flat(W) step 65536
+    split m1: [f32]@as = flat(M1) step 65536 split m2: [f32]@bs = flat(M2) step 65536 {
+    for i in 0..len(w) step VL {
+      let g: vf32 = vload(G, (q * 65536) + i) * clip;
+      let m: vf32 = (vload(m1, i) * splat(0.9)) + (g * splat(0.1));
+      let v: vf32 = (vload(m2, i) * splat(0.99)) + ((g * g) * splat(0.01));
+      vstore(m, m1, i);
+      vstore(v, m2, i);
+      vstore((vload(w, i) * decay) - ((m * vlr) / (sqrt(v * c2) + splat(0.00000001))), w, i);
+    }
+  }
+  return sqrt(g2);
+}
+fn log_f32(x: f32) {
+  let v: i64 = i64((x * 1000.0) + 0.5);
+  log_int(v / 1000); log(".");
+  log_int((v / 100) % 10); log_int((v / 10) % 10); log_int(v % 10);
+}
+fn main() -> i64 uses write, clock {
+  init(88172645463325252);
+  var s: i64 = 1234567;
+  var b1t: f32 = 1.0;
+  var b2t: f32 = 1.0;
+  var avg: f32 = 0.0;
+  var t0: i64 = clock();
+  for it in 0..STEPS {
+    s = batch(0, TRAIN_LEN, s);
+    let loss: f32 = forward();
+    backward();
+    b1t = b1t * 0.9;
+    b2t = b2t * 0.99;
+    let g: f32 = adam(it, b1t, b2t);
+    avg = avg + loss;
+    if ((it + 1) % 100) == 0 {
+      var held: f32 = 0.0;
+      if ((it + 1) % 500) == 0 {
+        var q: i64 = 99;
+        for i in 0..20 { q = batch(TRAIN_LEN, TEXT_LEN - TRAIN_LEN, q); held = held + forward(); }
+      }
+      log("step "); log_int(it + 1); log(" loss "); log_f32(avg / 100.0);
+      if held > 0.0 { log(" held-out "); log_f32(held / 20.0); }
+      log(" ms/step "); log_int((clock() - t0) / 100000000); log("\n");
+      avg = 0.0;
+      t0 = clock();
+    }
+  }
+  print(bytes(W));
+  return 0;
+}

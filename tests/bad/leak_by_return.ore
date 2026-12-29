@@ -1,0 +1,9 @@
+//@tests/bad/leak_by_return.ore
+fn f(c: bool) -> i64 {
+  let a: own [i64] = new(own, [i64], 4);
+  if c { return 1; }
+  drop(a);
+  return 0;
+}
+fn main() -> i64 { return f(true); }
+//! E10

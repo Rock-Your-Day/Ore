@@ -1,0 +1,3 @@
+//! E7
+fn put_it[T: type, r](a: [T]@r, x: T) { a[0] = x; }
+fn main() -> i64 uses write { region a { let t: [[u8]@a]@a = new(a, [[u8]@a], 1); region b { let m: [u8]@b = new(b, [u8], 9); put_it(t, m); } print(t[0]); } return 0; }

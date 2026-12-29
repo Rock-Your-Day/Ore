@@ -1,0 +1,2 @@
+//! E4
+fn main() -> i64 uses write { region a { let l: list [[u8]@a]@a = new(a, list [[u8]@a]); region b { let m: [u8]@b = new(b, [u8], 9); push(l, m); } print(l[0]); } return 0; }

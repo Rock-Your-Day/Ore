@@ -1,0 +1,69 @@
+; hex0 - the seed. 226 bytes of x86-64 Linux machine code.
+; Reads hex digits on stdin and writes the bytes on stdout. ';' and '#' start comments.
+; This file is its own source: hex0 < boot/hex0.hex reproduces hex0.
+; Left: the bytes. Right: what they mean. Small enough to check by hand against the Intel manual.
+
+; --- ELF header ---
+7F 45 4C 46 02 01 01 00 00 00 00 00 00 00 00 00 ; 00  ELF magic, 64-bit, little endian
+02 00 3E 00                                     ; 10  executable, x86-64
+01 00 00 00                                     ; 14  version 1
+78 00 40 00 00 00 00 00                         ; 18  entry point 0x400078
+40 00 00 00 00 00 00 00                         ; 20  program headers at 64
+00 00 00 00 00 00 00 00                         ; 28  no section headers
+00 00 00 00                                     ; 30  flags
+40 00 38 00 01 00 00 00 00 00 00 00             ; 34  header sizes: 64, 56, 1 program header
+01 00 00 00 07 00 00 00                         ; 40  load; read write execute
+00 00 00 00 00 00 00 00                         ; 48  file offset 0
+00 00 40 00 00 00 00 00 00 00 40 00 00 00 00 00 ; 50  address 0x400000
+E2 00 00 00 00 00 00 00 EA 00 00 00 00 00 00 00 ; 60  size in file; size in memory (8 bytes more for buf)
+00 10 00 00 00 00 00 00                         ; 70  alignment 4096
+; --- code, loaded at 0x400000 ---
+; start:
+31 DB                   ; 78  xor ebx, ebx            ; bl collects two hex digits
+31 ED                   ; 7A  xor ebp, ebp            ; ebp = 1 after the first digit
+; next:
+E8 3C 00 00 00          ; 7C  call getc
+3C 3B                   ; 81  cmp al, ';'
+74 2D                   ; 83  je comment
+3C 23                   ; 85  cmp al, '#'
+74 29                   ; 87  je comment
+3C 30                   ; 89  cmp al, '0'
+72 EF                   ; 8B  jb next                 ; skip blanks and newlines
+2C 30                   ; 8D  sub al, '0'
+3C 0A                   ; 8F  cmp al, 10
+72 02                   ; 91  jb digit
+2C 07                   ; 93  sub al, 7               ; 'A' - '0' - 10
+; digit:
+C1 E3 04                ; 95  shl ebx, 4
+08 C3                   ; 98  or bl, al
+83 F5 01                ; 9A  xor ebp, 1
+75 DD                   ; 9D  jnz next                ; first digit: wait for the second
+88 1C 25 E2 00 40 00    ; 9F  mov [buf], bl
+6A 01                   ; A6  push 1
+58                      ; A8  pop rax                 ; write
+89 C7                   ; A9  mov edi, eax            ; stdout
+E8 22 00 00 00          ; AB  call io
+EB CA                   ; B0  jmp next
+; comment:
+E8 06 00 00 00          ; B2  call getc
+3C 0A                   ; B7  cmp al, 10
+75 F7                   ; B9  jne comment
+EB BF                   ; BB  jmp next
+; getc:
+31 C0                   ; BD  xor eax, eax            ; read
+31 FF                   ; BF  xor edi, edi            ; stdin
+E8 0C 00 00 00          ; C1  call io
+85 C0                   ; C6  test eax, eax
+74 13                   ; C8  jz done                 ; end of input
+8A 04 25 E2 00 40 00    ; CA  mov al, [buf]
+C3                      ; D1  ret
+; io:
+BE E2 00 40 00          ; D2  mov esi, buf            ; one byte at 0x4000E2
+6A 01                   ; D7  push 1
+5A                      ; D9  pop rdx
+0F 05                   ; DA  syscall
+C3                      ; DC  ret
+; done:
+6A 3C                   ; DD  push 60
+58                      ; DF  pop rax                 ; exit, status edi = 0
+0F 05                   ; E0  syscall

@@ -1,0 +1,4 @@
+//! E34
+fn put[r](a: [i64]@r, i: i64) { a[i] = 1; }
+fn via[q](a: [i64]@q, i: i64) { put(sub(a, 0, len(a)), i); }
+fn main() -> i64 { region r { let a: [i64]@r = new(r, [i64], 8); parallel i in 0..4 { via(a, i); } } return 0; }

@@ -1,0 +1,7 @@
+//@tests/bad/branch_disagree.ore
+fn main() -> i64 uses write {
+  let a: own [i64] = new(own, [i64], 4);
+  if len(a) > 2 { drop(a); }
+  return 0;
+}
+//! E11

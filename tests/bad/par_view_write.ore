@@ -1,0 +1,2 @@
+//! E34
+fn main() -> i64 { region r { let a: [i64]@r = new(r, [i64], 8); parallel i in 0..4 { a[i] = 1; } } return 0; }

@@ -1,0 +1,3 @@
+//! E42
+fn f(o: Option[i64]) -> i64 { return 0; }
+fn main() -> i64 { return f(Option.None); }

@@ -1,0 +1,21 @@
+//= 3.0 -7.0 16777216.0 0
+global A: [i32: 40];
+fn main() -> i64 uses write {
+  region r {
+    for i in 0..40 { A[i] = (i * 1000) - 7; }
+    A[5] = 3; A[6] = 16777217;
+    let o: [f32]@r = new(r, [f32], 40);
+    var bad: i64 = 0;
+    for at in 0..20 {
+      let v: vf32 = vload(A, at);
+      vstore(v * splat(2.0), o, at);
+      for k in 0..VL { if o[at + k] != (f32(A[at + k]) * 2.0) { bad = bad + 1; } }
+    }
+    let w: vf32 = fma(vload(A, 5), splat(1.0), splat(0.0));
+    vstore(w, o, 0); print_f32(o[0], 1); print(" ");
+    vstore(vload(A, 0), o, 0); print_f32(o[0], 1); print(" ");
+    vstore(vload(A, 6), o, 0); print_f32(o[0], 1); print(" ");
+    print_int(bad); print("\n");
+  }
+  return 0;
+}

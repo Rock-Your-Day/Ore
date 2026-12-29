@@ -1,0 +1,1099 @@
+//@compiler/05_stmt.ore
+// Statements, functions and top-level declarations.
+global LPC: [i64: 256];    // enclosing loops: continue label, break label, open regions, first local, snapshot
+global LPB: [i64: 256];
+global LPR: [i64: 256];
+global LPL: [i64: 256];
+global LPS: [i64: 256];
+global LPK: [i64: 256];    // 1 once a break was seen
+global NLP: i64;
+global RGH: [i64: 256];    // handles of open region blocks
+global NRG: i64;
+global SNP: [i64: 65536];  // ownership snapshots
+global SNN: i64;
+global LENS: i64;          // label of the ensures check, or -1
+global RVA: i64;           // where return values are collected for it
+global RVB: i64;
+global DBASE: i64;         // address of the data segment
+
+fn save() -> i64 {
+  let s: i64 = SNN;
+  if (SNN + NL) > 65000 { fail(22); }
+  var i: i64 = 0;
+  while i < NL { SNP[SNN + i] = LV[i]; i = i + 1; }
+  SNN = SNN + NL;
+  return s;
+}
+fn restore(s: i64, n: i64) {
+  var i: i64 = 0;
+  while i < n { LV[i] = SNP[s + i]; i = i + 1; }
+}
+fn agree(s: i64, n: i64) {
+  var i: i64 = 0;
+  while i < n { if LV[i] != SNP[s + i] { fail(11); } i = i + 1; }
+}
+// Every owned value declared at or after local n must have been consumed.
+fn consumed(n: i64) {
+  var i: i64 = n;
+  while i < NL {
+    if isown(LT[i]) && (LV[i] == 0) { FE = LN[i]; fail(10); }
+    i = i + 1;
+  }
+}
+fn freeregions(n: i64) {
+  var i: i64 = NRG - 1;
+  while i >= n {
+    if RGH[i] >= 0 { rtarg(0, RGH[i]); rtcall(K_RT_REGION_FREE); }
+    i = i - 1;
+  }
+}
+
+fn s_let(isvar: i64) {
+  P = P + 1;
+  var n: i64 = K_UNDER;
+  if isk(K_UNDER) { P = P + 1; if isvar == 1 { fail(1); } } else { n = name(); }
+  let np: i64 = P;
+  eat(':');
+  let t: i64 = ptype(0);
+  eat('=');
+  wanted(t);
+  expr();
+  need(t);
+  if (isvar == 1) && isown(t) { fail(32); }
+  if (n == K_UNDER) && isown(t) { fail(10); }
+  if (t == Y_REGION) || (t == Y_FNREF) { fail(4); }
+  let e: i64 = P;
+  P = np;
+  if isvar == 1 {
+    let a: i64 = ER;
+    let b: i64 = ES;
+    blank(t, 1);
+    let d: i64 = ER;
+    let f: i64 = ES;
+    setv(t, a);
+    ES = b;
+    if two(t) { assign(d, a, t); mov(f, b, Y_I64); } else { setvar(t, d, f); }
+    ER = d;
+    ES = f;
+  }
+  else { keep(); }
+  bind(n, t, ER, ES, isvar);
+  P = e;
+  eat(';');
+}
+// d = a, writing the last instruction's result straight into d when possible.
+fn assign(d: i64, a: i64, t: i64) {
+  if NOEMIT > 0 { return; }
+  let i: i64 = NI - 1;
+  if (VK[a] == 0) && ((VM[a] == 0) && (VPIN[a] == 0)) {
+    if ((IO[i] <= O_LASTPURE) && (IO[i] > 0)) && (ID[i] == a) { ID[i] = d; return; }
+  }
+  mov(d, a, t);
+}
+fn s_name() {
+  // assignment to a variable, a memory place, or a call
+  let n0: i64 = TV[P];
+  let l: i64 = local(n0);
+  P = P + 1;
+  var n: i64 = n0;
+  if l < 0 { n = gl(n0); } else if is('(') && (LT[l] != Y_FNREF) { n = gl(n0); }
+  P = P - 1;
+  if (l >= 0) && (TK[P + 1] != '(') {
+    let t: i64 = LT[l];
+    if TK[P + 1] == '=' {
+      if LM[l] == 0 { fail(6); }
+      P = P + 2;
+      wanted(t);
+      expr();
+      need(t);
+      setvar(t, LR[l], LS[l]);
+      eat(';');
+      return;
+    }
+    P = P + 1;
+    var m: i64 = 0;
+    if isst(t) { m = 2; AL = l; AJ = 0; AT = t; }
+    else {
+      if no(ismem(t) || (YK[t] == Y_LIST)) { if is('[') { P = P - 1; fail(14); } fail(1); }
+      varref(l);
+    }
+    m = postfix(m);
+    if m == 1 { s_store(); return; }
+    if no(is('=')) || (m == 0) { fail(1); }
+    if LM[l] == 0 { P = P - 1; fail(6); }
+    P = P + 1;
+    let at: i64 = AT;
+    let d: i64 = LR[l] + AJ;
+    expr();
+    need(valty(at));
+    if isst(at) { setvar(at, d, 0 - 1); }
+    else if two(at) { setvar(at, AG[d], AG[d + 1]); }
+    else { assign(AG[d], narrow(at, ER), valty(at)); }
+    eat(';');
+    return;
+  }
+  if (l < 0) && (GK[n] == G_GLOBAL) {
+    let g: i64 = GX[n];
+    if VS[g] == 2 { fail(27); }
+    nogpu();
+    P = P + 1;
+    internal(n, 'R', 'T');
+    reached(g);
+    var m: i64 = 0;
+    if YK[VT[g]] == Y_TENSOR {
+      if is('=') { P = P - 1; fail(6); }
+      setv(VT[g], kc(VA[g]));
+      m = postfix(0);
+    }
+    else { globalplace(g); m = postfix(1); }
+    if m == 0 { fail(1); }
+    s_store();
+    return;
+  }
+  if (l < 0) && (GK[n] == G_CONST) { fail(6); }
+  if ((l < 0) && no(isbuiltin(n))) && (GK[n] != G_FN) { fail(2); }
+  if isbuiltin(n) {
+    if no(iscallname(n)) { fail(1); }
+  }
+  prim();
+  if ET != Y_VOID { fail(25); }
+  eat(';');
+}
+fn iscallname(n: i64) -> bool { return (n >= K_LEN) && (n <= K_TREL); }
+fn s_store() {
+  eat('=');
+  let b: i64 = AB;
+  let x: i64 = AX;
+  let s: i64 = AS;
+  let d: i64 = AD;
+  let t: i64 = AT;
+  let r: i64 = AR;
+  let li: i64 = ALI;
+  expr();
+  need(valty(t));
+  AB = b; AX = x; AS = s; AD = d; AT = t; AR = r; ALI = li;
+  store();
+  eat(';');
+}
+// Reachability (REACH) ignores compile-time conditions, so a program that type checks for one
+// target type checks for all. BDEAD = 1 means the code after the last block can be reached
+// according to the types but never runs on this target, so nothing is emitted for it.
+global BDEAD: i64;
+fn block() {
+  eat('{');
+  let n: i64 = NL;
+  let ne: i64 = NOEMIT;
+  while no(is('}')) {
+    if is(T_EOF) { fail(1); }
+    if REACH == 0 { fail(17); }
+    stmt();
+  }
+  if REACH == 1 { consumed(n); }
+  NL = n;
+  BDEAD = 0;
+  if NOEMIT > ne { BDEAD = 1; }
+  NOEMIT = ne;
+  P = P + 1;
+}
+fn s_if() {
+  P = P + 1;
+  let lf: i64 = label();
+  let le: i64 = label();
+  let mark: i64 = NI;
+  if ARCHV == 2 { emit(O_IF, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, le); }
+  cond(lf);
+  let ck: i64 = CK;
+  if (ARCHV == 2) && ((ck >= 0) && (NOEMIT == 0)) { IO[mark] = O_NOP; }
+  let s0: i64 = save();
+  let n: i64 = NL;
+  if ck == 0 { NOEMIT = NOEMIT + 1; }
+  block();
+  if ck == 0 { NOEMIT = NOEMIT - 1; }
+  let r1: i64 = REACH;
+  let l1: i64 = REACH - BDEAD;
+  let s1: i64 = save();
+  REACH = 1;
+  var r2: i64 = 1;
+  var l2: i64 = 1;
+  if isk(K_ELSE) {
+    P = P + 1;
+    if (r1 == 1) && (ck != 0) { jump(le); }
+    if ck != 1 { setlab(lf); }
+    restore(s0, n);
+    if ck == 1 { NOEMIT = NOEMIT + 1; }
+    if isk(K_IF) { s_if(); } else { block(); }
+    if ck == 1 { NOEMIT = NOEMIT - 1; }
+    r2 = REACH;
+    l2 = REACH - BDEAD;
+  }
+  else {
+    if (ARCHV == 2) && (ck != 1) { jump(lf); }
+    if ck != 1 { setlab(lf); }
+    restore(s0, n);
+  }
+  if ARCHV == 2 { REACH = r2; jump(le); }
+  setlab(le);
+  REACH = r2;
+  if r1 == 1 {
+    REACH = 1;
+    if r2 == 1 { agree(s1, n); } else { restore(s1, n); }
+  }
+  var live: i64 = l1 | l2;
+  if ck == 0 { live = l2; }
+  if ck == 1 { live = l1; }
+  BDEAD = 0;
+  if (REACH == 1) && (live <= 0) { BDEAD = 1; }
+  SNN = s0;
+}
+// match v { Circle(r) { ... } Rect(w, h) { ... } else { ... } }     match n { 1, 2 { ... } else { ... } }
+global ARM: [i64: 4096];   // cases seen so far in the open match statements
+global NARM: i64;
+fn s_match() {
+  P = P + 1;
+  expr();
+  let t: i64 = ET;
+  if no(isenum(t)) && (t != Y_I64) { P = P - 1; fail(4); }
+  keep();
+  var r: i64 = ER;
+  var tag: i64 = r;
+  if t != Y_I64 { tag = AG[r]; }
+  if VK[tag] == 1 { tag = nv(0); mov(tag, ER, Y_I64); if t != Y_I64 { IA[NI - 1] = AG[r]; } }
+  eat('{');
+  let base: i64 = NARM;
+  arms(t, r, tag, base);
+  NARM = base;
+  eat('}');
+}
+fn seen(v: i64, base: i64) {
+  var i: i64 = base;
+  while i < NARM { if ARM[i] == v { P = P - 1; fail(3); } i = i + 1; }
+  if NARM > 4090 { fail(22); }
+  ARM[NARM] = v;
+  NARM = NARM + 1;
+}
+fn missing(t: i64, base: i64) {
+  // the cases of enum t that have no arm
+  if isenum(t) { FE = YE[t] + 1; FB = base; }
+  fail(35);
+}
+fn arms(t: i64, r: i64, tag: i64, base: i64) {
+  // the rest of a match, from the next case on
+  if isk(K_ELSE) { P = P + 1; block(); if no(is('}')) { fail(1); } return; }
+  if is('}') { missing(t, base); }
+  var v: i64 = 0 - 1;
+  var last: bool = 1 == 0;
+  if t == Y_I64 {
+    // any of these numbers
+    while no(is('{')) {
+      let x: i64 = cexpr();
+      seen(x, base);
+      ET = Y_I64;
+      compare(15677, t, tag);
+      if v < 0 { v = ER; } else { v = ibin(O_OR, v, ER); }
+      comma('{');
+    }
+    if v < 0 { fail(5); }
+  }
+  else {
+    let s: i64 = YE[t];
+    if (TK[P] == T_NAME) && (TK[P + 1] == '.') { let e: i64 = TV[P]; P = P + 1; if gl(e) != SNM[s] { fail(2); } P = P + 1; }
+    v = caseof(s);
+    seen(v, base);
+    if (NARM - base) == SVN[s] {
+      // nothing else is possible, so no test, unless there is an 'else' anyway
+      let p: i64 = P;
+      if is('(') { skip('(', ')'); }
+      skip('{', '}');
+      last = no(isk(K_ELSE));
+      P = p;
+    }
+  }
+  let lf: i64 = label();
+  let le: i64 = label();
+  if no(last) {
+    if ARCHV == 2 { emit(O_IF, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, le); }
+    if t == Y_I64 { setv(Y_BOOL, v); brf(lf); }
+    else { emit(O_BRC, Y_I64, C_NE, tag, kc(v - SVF[YE[t]]), 0 - 1, lf); }
+  }
+  let s0: i64 = save();
+  let n: i64 = NL;
+  if (t != Y_I64) && is('(') {
+    P = P + 1;
+    var i: i64 = 0;
+    while no(is(')')) {
+      if i >= VFN[v] { fail(16); }
+      let q: i64 = VFB[v] + i;
+      let b: i64 = agnew(leaves(VPT[q]) + 1);
+      var j: i64 = 0;
+      while j < leaves(VPT[q]) { AG[b + j] = AG[r + VPX[VPB[q] + j]]; j = j + 1; }
+      take(resub(VPT[q], SRG[YE[t]], YR[t]), b);
+      var w: i64 = K_UNDER;
+      if isk(K_UNDER) { P = P + 1; } else { w = name(); }
+      bind(w, ET, ER, ES, 0);
+      i = i + 1;
+      comma(')');
+    }
+    if i < VFN[v] { fail(16); }
+    P = P + 1;
+  }
+  block();
+  NL = n;
+  if last { if no(is('}')) { fail(1); } SNN = s0; return; }
+  let r1: i64 = REACH;
+  let l1: i64 = REACH - BDEAD;
+  let s1: i64 = save();
+  REACH = 1;
+  if r1 == 1 { jump(le); }
+  setlab(lf);
+  restore(s0, n);
+  arms(t, r, tag, base);
+  let r2: i64 = REACH;
+  let l2: i64 = REACH - BDEAD;
+  if ARCHV == 2 { jump(le); }
+  setlab(le);
+  if r1 == 1 {
+    REACH = 1;
+    if r2 == 1 { agree(s1, n); } else { restore(s1, n); }
+  }
+  BDEAD = 0;
+  if (REACH == 1) && ((l1 | l2) <= 0) { BDEAD = 1; }
+  SNN = s0;
+}
+fn pushloop(lc: i64, lb: i64) {
+  if NLP > 250 { fail(22); }
+  LPC[NLP] = lc;
+  LPB[NLP] = lb;
+  LPR[NLP] = NRG;
+  LPL[NLP] = NL;
+  LPS[NLP] = save();
+  LPK[NLP] = 0;
+  NLP = NLP + 1;
+}
+fn poploop() {
+  NLP = NLP - 1;
+  if REACH == 1 { agree(LPS[NLP], LPL[NLP]); }
+  restore(LPS[NLP], LPL[NLP]);
+  SNN = LPS[NLP];
+}
+fn s_while() {
+  P = P + 1;
+  let lh: i64 = label();
+  let lc: i64 = label();
+  let lb: i64 = label();
+  let lx: i64 = label();
+  emit(O_LOOP, 0, lb, 0 - 1, lc, 0 - 1, lh);
+  if ARCHV == 2 { jump(lx); setlab(lx); }
+  // the condition runs many times, so it must not move owned values either
+  let own0: i64 = save();
+  cond(lb);
+  agree(own0, NL);
+  SNN = own0;
+  let ck: i64 = CK;
+  pushloop(lc, lb);
+  if ck == 0 { NOEMIT = NOEMIT + 1; }
+  block();
+  if ck == 0 { NOEMIT = NOEMIT - 1; }
+  poploop();
+  if ARCHV == 2 { jump(lc); }
+  REACH = 1;
+  setlab(lc);
+  jump(lh);
+  emit(O_ENDL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, lh);
+  setlab(lb);
+  if ck == 1 { REACH = LPK[NLP]; }
+}
+fn s_for() {
+  P = P + 1;
+  let np: i64 = P + 1;
+  let n: i64 = name();
+  eatk(K_IN);
+  let lo: i64 = iexpr();
+  eat(11822);
+  var hi: i64 = iexpr();
+  var st: i64 = 1;
+  if isk(K_STEP) {
+    P = P + 1;
+    st = cexpr();
+    if (st < 1) || (st > 65536) { P = P - 1; fail(30); }
+  }
+  if VM[hi] == 1 { let h: i64 = nv(0); mov(h, hi, Y_I64); hi = h; }
+  VPIN[hi] = 1;
+  let i: i64 = nv(0);
+  VM[i] = 2;
+  mov(i, lo, Y_I64);
+  // the lower bound only holds if the counter cannot wrap before reaching hi
+  if (VLO[lo] > (0 - MAXLEN)) && (VHI[lo] <= MAXLEN) { VLO[i] = VLO[lo]; }
+  if VHI[hi] < INF {
+    VHI[i] = VHI[hi] - 1;
+    if (VK[lo] == 1) && ((VK[hi] == 1) && (VLO[hi] > VLO[lo])) {
+      VHI[i] = VLO[lo] + ((((VLO[hi] - 1) - VLO[lo]) / st) * st);
+    }
+  }
+  VHS[i] = hi;
+  let lh: i64 = label();
+  let lc: i64 = label();
+  let lb: i64 = label();
+  let lx: i64 = label();
+  let known: bool = (VK[lo] == 1) && ((VK[hi] == 1) && (VLO[lo] < VLO[hi]));
+  if ARCHV == 2 {
+    emit(O_LOOP, 0, lb, 0 - 1, lc, 0 - 1, lh);
+    emit(O_BRC, Y_I64, C_GE, i, hi, 0 - 1, lb);
+  }
+  else {
+    // loop test at the bottom, one guard before the first iteration
+    if no(known) { emit(O_BRC, Y_I64, C_GE, i, hi, 0 - 1, lb); }
+    emit(O_LOOP, 0, lb, 0 - 1, lc, 0 - 1, lh);
+  }
+  let nl: i64 = NL;
+  let e: i64 = P;
+  P = np;
+  bind(n, Y_I64, i, 0 - 1, 0);
+  P = e;
+  pushloop(lc, lb);
+  block();
+  poploop();
+  NL = nl;
+  if ARCHV == 2 { jump(lc); }
+  REACH = 1;
+  setlab(lc);
+  emit(O_ADD, Y_I64, i, i, kc(st), 0 - 1, 0);
+  if ARCHV == 2 { jump(lh); }
+  else { emit(O_BRC, Y_I64, C_LT, i, hi, 0 - 1, lh); }
+  emit(O_ENDL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, lh);
+  setlab(lb);
+}
+fn s_region() {
+  P = P + 1;
+  let np: i64 = P + 1;
+  let n: i64 = name();
+  rtcall(K_RT_REGION);
+  let h: i64 = getr(Y_I64, 0);
+  VPIN[h] = 1;
+  let e: i64 = P;
+  let nl: i64 = NL;
+  P = np;
+  bind(n, Y_REGION, h, NREG, 0);
+  P = e;
+  NREG = NREG + 1;
+  if NRG > 250 { fail(22); }
+  RGH[NRG] = h;
+  NRG = NRG + 1;
+  block();
+  NRG = NRG - 1;
+  if REACH == 1 { rtarg(0, h); rtcall(K_RT_REGION_FREE); }
+  NL = nl;
+}
+fn s_borrow() {
+  // borrow view: [T]@r = owner { ... }   introduces region r for the block
+  // borrow view: stream@r = owner { ... }
+  P = P + 1;
+  let np: i64 = P + 1;
+  let n: i64 = name();
+  eat(':');
+  var e: i64 = 0 - 1;
+  if isk(K_STREAM) { P = P + 1; }
+  else { eat('['); e = elemty(); eat(']'); }
+  eat('@');
+  let rp: i64 = P + 1;
+  let rn: i64 = name();
+  eat('=');
+  let l: i64 = ownedname();
+  if l < 0 { fail(4); }
+  if LT[l] == Y_HANDLE { if e >= 0 { P = P - 1; fail(4); } }
+  else if (e < 0) || (YE[LT[l]] != e) { P = P - 1; fail(4); }
+  let q: i64 = P;
+  let nl: i64 = NL;
+  P = rp;
+  bind(rn, Y_REGION, 0 - 1, NREG, 0);
+  P = np;
+  if e < 0 { bind(n, mkty(Y_STREAM, 0, NREG, 0), LR[l], 0 - 1, 0); }
+  else { bind(n, mkty(Y_SLICE, e, NREG, 0), LR[l], LS[l], 0); }
+  P = q;
+  NREG = NREG + 1;
+  LB[l] = LB[l] + 1;
+  block();
+  LB[l] = LB[l] - 1;
+  NL = nl;
+}
+fn s_return() {
+  if FPAR[CF] > 0 { fail(34); }
+  if NOEMIT == 0 { INN = INN + 1; }
+  P = P + 1;
+  let t: i64 = FRT[CF];
+  if t != Y_VOID {
+    wanted(t);
+    expr();
+    need(t);
+  }
+  else { setv(Y_VOID, 0 - 1); }
+  consumed(NLB);
+  if NRG > NRB {
+    if t != Y_VOID { keep(); }
+    freeregions(NRB);
+  }
+  if ((INL > 0) && (INN == 1)) && ((NOEMIT == 0) && ((P + 1) == INE)) {
+    // the only return, at the very end of an inlined function: the value itself is the result
+    RVA = ER;
+    RVB = ES;
+    INN = 0 - 1;
+  }
+  else if LENS >= 0 {
+    if t != Y_VOID { setvar(t, RVA, RVB); }
+    jump(LENS);
+  }
+  else { retval(t, ER, ES); }
+  REACH = 0;
+  eat(';');
+}
+fn retval(t: i64, a: i64, b: i64) {
+  // structs are returned in memory, in the caller's argument slots; everything else in registers
+  var k: i64 = 0;
+  if isst(t) { k = 2; }
+  var j: i64 = 0;
+  while j < leaves(t) { emit(O_RETV, valty(leafty(t, j)), 0 - 1, part(t, a, b, j), 0 - 1, 0 - 1, k + j); j = j + 1; }
+  emit(O_RET, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0);
+}
+fn s_jump(isbreak: i64) {
+  P = P + 1;
+  if NLP == NLPB { fail(26); }
+  let k: i64 = NLP - 1;
+  consumed(LPL[k]);
+  agree(LPS[k], LPL[k]);
+  freeregions(LPR[k]);
+  if isbreak == 1 { LPK[k] = 1; jump(LPB[k]); } else { jump(LPC[k]); }
+  REACH = 0;
+  eat(';');
+}
+fn stmt() {
+  if TK[P] != T_NAME { fail(1); }
+  let k: i64 = TV[P];
+  if k == K_LET { s_let(0); }
+  else if k == K_VAR { s_let(1); }
+  else if k == K_IF { s_if(); NOEMIT = NOEMIT + BDEAD; }
+  else if k == K_MATCH { s_match(); NOEMIT = NOEMIT + BDEAD; }
+  else if k == K_WHILE { s_while(); }
+  else if k == K_FOR { s_for(); }
+  else if k == K_RETURN { s_return(); }
+  else if k == K_BREAK { s_jump(1); }
+  else if k == K_CONTINUE { s_jump(0); }
+  else if k == K_REGION { s_region(); }
+  else if k == K_BORROW { s_borrow(); }
+  else if k == K_PARALLEL { s_parallel(); }
+  else if k == K_RAW { P = P + 1; mayuse(E_RAW); RAWD = RAWD + 1; block(); RAWD = RAWD - 1; NOEMIT = NOEMIT + BDEAD; }
+  else { s_name(); }
+}
+
+// ---- functions ----
+fn contracts(kind: i64) {
+  // walks the requires/ensures clauses, emitting checks for 'kind' and only type checking the other
+  let p: i64 = P;
+  P = FRQ[CF];
+  while no(is('{')) {
+    let k: i64 = TV[P];
+    P = P + 1;
+    if k != kind { NOEMIT = NOEMIT + 1; }
+    if (k == K_ENSURES) && (FRT[CF] != Y_VOID) {
+      RESR = RVA;
+      RESS = RVB;
+      if RVA < 0 { blank(FRT[CF], 0); RESR = ER; RESS = ES; }
+    }
+    eat('(');
+    expr();
+    need(Y_BOOL);
+    if k == K_REQUIRES { trapunless(R_REQ); } else { trapunless(R_ENS); }
+    eat(')');
+    RESR = 0 - 1;
+    if k != kind { NOEMIT = NOEMIT - 1; }
+  }
+  P = p;
+}
+// ---- inlining ----
+// A call of a small function is replaced by its body, parsed again with the arguments in place of
+// the parameters. The function is still compiled on its own, which is where mistakes are reported.
+global INE: i64;           // token of the closing brace of the inlined body
+global INN: i64;           // returns seen, or -1 when the value of the last one is the result
+global NRB: i64;           // regions and loops that belong to callers
+global NLPB: i64;
+global INS: [i64: 16];     // functions being inlined, the compiled one first
+const INMAX: i64 = 80;     // tokens
+
+fn measure(f: i64) {
+  var i: i64 = FTK[f];
+  FSZ[f] = 0;
+  FLP[f] = 0;
+  while i < P {
+    if TK[i] == T_NAME {
+      if TV[i] == K_PARALLEL { FSZ[f] = 100000; }
+      if (TV[i] == K_FOR) || (TV[i] == K_WHILE) { FLP[f] = 1; }
+    }
+    i = i + 1;
+  }
+  FSZ[f] = FSZ[f] + (P - FTK[f]);
+}
+fn inlinable(f: i64) -> bool {
+  if ((ARCHV == 2) || (NOEMIT > 0)) || ((PASS == 1) || (INL > 4)) { return 1 == 0; }
+  if ((FSZ[f] > INMAX) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
+  // small recursive functions are unrolled a little
+  var i: i64 = 0;
+  var n: i64 = 0;
+  while i <= INL { if INS[i] == f { n = n + 1; } i = i + 1; }
+  return (n == 0) || ((n < 3) && (FSZ[f] < 40));
+}
+// Arguments are in CSR and CSS from 'base'; leaves the result in ER and ES.
+fn inlined(f: i64, base: i64) {
+  let cf: i64 = CF; let p: i64 = P; let nl: i64 = NL; let nlb: i64 = NLB; let nrb: i64 = NRB; let nlpb: i64 = NLPB;
+  let lens: i64 = LENS; let rva: i64 = RVA; let rvb: i64 = RVB; let resr: i64 = RESR; let ress: i64 = RESS;
+  let tb: i64 = TB; let tc: i64 = TC;
+  let rawd: i64 = RAWD; let ine: i64 = INE; let inn: i64 = INN; let ck: i64 = CK; let bd: i64 = BDEAD; let snn: i64 = SNN;
+  CF = f;
+  TB = FTB[f];
+  TC = FTC[f];
+  INL = INL + 1;
+  INS[INL] = f;
+  NLB = NL; NRB = NRG; NLPB = NLP; RAWD = 0; INN = 0; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
+  let t: i64 = FRT[f];
+  var i: i64 = 0;
+  while i < FPN[f] {
+    let pt: i64 = FPT[(f * MAXP) + i];
+    setv(pt, CSR[base + i]);
+    ES = CSS[base + i];
+    if pt == Y_FNREF { ER = FPF[(f * MAXP) + i]; }
+    else if FLP[f] == 1 { keep(); }
+    else { pin(); }
+    if pt == Y_REGION { ES = FPR[(f * MAXP) + i]; }
+    bind(FPM[(f * MAXP) + i], pt, ER, ES, 0);
+    i = i + 1;
+  }
+  let np: i64 = NL;
+  LENS = label();
+  if FRQ[f] > 0 { contracts(K_REQUIRES); INN = 1; }
+  blank(t, 1);
+  RVA = ER;
+  RVB = ES;
+  P = FTK[f];
+  INE = (P + FSZ[f]) - 1;
+  body();
+  if REACH == 1 { consumed(NLB); }
+  NOEMIT = 0;
+  if INN >= 0 {
+    REACH = 1;
+    if INN == 0 {
+      // never returns; the code after it still needs values
+      i = 0;
+      while i < leaves(t) {
+        let v: i64 = part(t, RVA, RVB, i);
+        let z: i64 = kc(0);
+        VC[z] = VC[v];
+        mov(v, z, valty(leafty(t, i)));
+        i = i + 1;
+      }
+    }
+    else { setlab(LENS); }
+    if FRQ[f] > 0 { NL = np; contracts(K_ENSURES); }
+  }
+  setv(t, RVA);
+  ES = RVB;
+  REACH = 1;
+  INL = INL - 1;
+  TB = tb; TC = tc;
+  CF = cf; P = p; NL = nl; NLB = nlb; NRB = nrb; NLPB = nlpb; LENS = lens; RVA = rva; RVB = rvb; RESR = resr; RESS = ress;
+  RAWD = rawd; INE = ine; INN = inn; CK = ck; BDEAD = bd; SNN = snn;
+}
+fn pin() {
+  // the parts of the last value now have a name
+  var j: i64 = 0;
+  while j < leaves(ET) { VPIN[part(ET, ER, ES, j)] = 1; j = j + 1; }
+}
+fn body() {
+  eat('{');
+  while no(is('}')) {
+    if is(T_EOF) { fail(1); }
+    if REACH == 0 { fail(17); }
+    stmt();
+  }
+}
+fn compilefn(f: i64) {
+  CF = f;
+  INL = 0; INS[0] = f; NLB = 0; NRB = 0; NLPB = 0;
+  NI = 0; NVR = 0; NLAB = 0; NL = 0; NLP = 0; NRG = 0; SNN = 0; CSP = 0;
+  NAG = 0; NARM = 0; SRI = 0; TB = FTB[f]; TC = FTC[f];
+  RAWD = 0; UNSUP = 0; NOEMIT = 0; REACH = 1; LENS = 0 - 1; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
+  P = FTK[f];
+  if FPAR[f] > 0 { enterbody(f); }
+  let t: i64 = FRT[f];
+  var i: i64 = 0;
+  var slot: i64 = 0;
+  while i < FPN[f] {
+    let pt: i64 = FPT[(f * MAXP) + i];
+    blank(pt, 0);
+    if pt == Y_FNREF { ER = FPF[(f * MAXP) + i]; }
+    pin();
+    var j: i64 = 0;
+    while j < leaves(pt) {
+      let y: i64 = valty(leafty(pt, j));
+      emit(O_PARAM, y, part(pt, ER, ES, j), 0 - 1, 0 - 1, 0 - 1, slot);
+      slot = slot + slots(y);
+      j = j + 1;
+    }
+    if pt == Y_REGION { ES = FPR[(f * MAXP) + i]; }
+    bind(FPM[(f * MAXP) + i], pt, ER, ES, 0);
+    i = i + 1;
+  }
+  if FRQ[f] > 0 {
+    contracts(K_REQUIRES);
+    LENS = label();
+    blank(t, 1);
+    RVA = ER;
+    RVB = ES;
+  }
+  let np: i64 = NL;
+  body();
+  if REACH == 1 {
+    if t != Y_VOID { fail(18); }
+    consumed(0);
+    if LENS < 0 { retval(t, 0 - 1, 0 - 1); }
+  }
+  NOEMIT = 0;
+  if LENS >= 0 {
+    REACH = 1;
+    setlab(LENS);
+    NL = np;
+    contracts(K_ENSURES);
+    retval(t, RVA, RVB);
+  }
+}
+
+// ---- declarations ----
+fn align(v: i64, a: i64) -> i64 { return ((v + a) - 1) & (0 - a); }
+fn put(v: i64, n: i64) {
+  var x: i64 = v;
+  var i: i64 = 0;
+  while i < n { DATA[DN] = x & 255; x = x >> 8; DN = DN + 1; i = i + 1; }
+}
+fn declare(n: i64, kind: i64, x: i64) {
+  if (GK[n] != 0) || isbuiltin(n) { P = P - 1; fail(3); }
+  GK[n] = kind;
+  GX[n] = x;
+  if (here() < 0) && (GDM[n] == 0) { GDM[n] = 1; }
+}
+fn d_const() {
+  let n: i64 = gl(name());
+  eat(':');
+  let t: i64 = ptype(0);
+  eat('=');
+  expr();
+  need(t);
+  if VK[ER] == 0 { P = P - 1; fail(5); }
+  if YK[t] == Y_SLICE {
+    // text; it may be used where a view in any region is expected
+    declare(n, G_CONST, VLO[ER]);
+    GL[n] = VLO[ES];
+    GT[n] = mkty(Y_SLICE, YE[t], RANY, 0);
+    eat(';');
+    return;
+  }
+  if (t != Y_I64) && (no(isflt(t)) && (t != Y_BOOL)) { fail(4); }
+  declare(n, G_CONST, VLO[ER]);
+  GT[n] = t;
+  eat(';');
+}
+fn putval(t: i64, at: i64) {
+  // the constant just read, as a t at offset 'at' of the data segment
+  need(valty(t));
+  var j: i64 = 0;
+  while j < leaves(t) {
+    let v: i64 = part(t, ER, ES, j);
+    if VK[v] == 0 { P = P - 1; fail(5); }
+    DN = at + leafat(t, j);
+    put(VLO[v], esize(leafty(t, j)));
+    j = j + 1;
+  }
+}
+fn d_global() {
+  let n: i64 = gl(name());
+  declare(n, G_GLOBAL, NV);
+  eat(':');
+  // the region of an array is always static, so it is not written: [f32: 4, 8]
+  let p: i64 = P;
+  var t: i64 = 0;
+  if is('[') { t = ptype(1); if YK[t] != Y_TENSOR { if no(is('@')) { fail(5); } P = p; } }
+  if YK[t] != Y_TENSOR {
+    t = memty();
+    if ((t == Y_U8) || (t == Y_I8)) || (t == Y_I32) { P = P - 1; fail(37); }
+    if YK[t] == Y_LIST { P = p; fail(36); }
+    if isst(t) { if SVO[YE[t]] == 1 { P = p; fail(36); } }
+  }
+  if NV > 4090 { fail(22); }
+  var e: i64 = t;
+  var sz: i64 = esize(t);
+  if YK[t] == Y_TENSOR { e = YE[t]; sz = count(t) * esize(e); }
+  VT[NV] = t;
+  VS[NV] = 0;
+  if is('=') {
+    P = P + 1;
+    if isk(K_PAYLOAD) {
+      if YK[t] != Y_TENSOR { fail(4); }
+      if no(plain(e)) { fail(40); }
+      P = P + 1;
+      VS[NV] = 2;
+      PAYN = align(PAYN, 64);
+      VA[NV] = PAYN;
+      PAYN = PAYN + sz;
+    }
+    else {
+      DN = align(DN, 64);
+      VS[NV] = 1;
+      VA[NV] = DN;
+      if (DN + sz) > 7900000 { fail(22); }
+      if YK[t] != Y_TENSOR { expr(); putval(t, VA[NV]); }
+      else if is(T_STR) && (e == Y_U8) {
+        // copy the literal, padded with zeros
+        if TX[P] > sz { fail(4); }
+        var i: i64 = 0;
+        while i < TX[P] { DATA[DN + i] = DATA[TV[P] + i]; i = i + 1; }
+        P = P + 1;
+      }
+      else {
+        eat('[');
+        var i: i64 = 0;
+        while no(is(']')) {
+          expr();
+          if i >= count(t) { fail(16); }
+          putval(e, VA[NV] + (i * esize(e)));
+          i = i + 1;
+          comma(']');
+        }
+        P = P + 1;
+      }
+      DN = VA[NV] + sz;
+    }
+  }
+  else {
+    BSSN = align(BSSN, 64);
+    VA[NV] = BSSN;
+    BSSN = BSSN + sz;
+  }
+  NV = NV + 1;
+  eat(';');
+}
+fn d_struct(enum0: bool) {
+  let n: i64 = gl(name());
+  let s: i64 = newstruct(n);
+  declare(n, G_STRUCT, s);
+  if is('[') {
+    // generic: only what it stands for with actual types is laid out
+    P = P + 1;
+    while no(is(']')) {
+      let _: i64 = name();
+      eat(':');
+      eatk(K_TYPE);
+      SGC[s] = SGC[s] + 1;
+      if SGC[s] > 2 { fail(22); }
+      comma(']');
+    }
+    if SGC[s] == 0 { fail(1); }
+    P = P + 1;
+    sregion(s);
+    SRI = 0;
+    if no(enum0) { skip('{', '}'); return; }
+    SVF[s] = NVN;
+    eat('{');
+    while no(is('}')) {
+      if NVN > 4090 { fail(22); }
+      VNM[NVN] = anyname();
+      NVN = NVN + 1;
+      if is('(') { skip('(', ')'); }
+      comma('}');
+    }
+    P = P + 1;
+    SVN[s] = NVN - SVF[s];
+    return;
+  }
+  sregion(s);
+  members(s, enum0);
+  SRI = 0;
+}
+fn addregion(n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < FRN[CF] { if FRM[(CF * MAXP) + i] == n { P = P - 1; fail(3); } i = i + 1; }
+  if i >= MAXP { fail(22); }
+  FRM[(CF * MAXP) + i] = n;
+  FRN[CF] = i + 1;
+  return FRB[CF] + i;
+}
+fn newregions() {
+  FRB[CF] = NREG;
+  FRN[CF] = 0;
+  NREG = NREG + MAXP;
+}
+fn isgeneric() -> bool {
+  // type parameters in the brackets, or a function among the parameters
+  let p: i64 = P;
+  var r: bool = 1 == 0;
+  if is('[') { skip('[', ']'); }
+  var i: i64 = p;
+  while i < P { if TK[i] == ':' { r = 1 == 1; } i = i + 1; }
+  skip('(', ')');
+  while i < P { if (TK[i] == T_NAME) && (TV[i] == K_FN) { r = 1 == 1; } i = i + 1; }
+  P = p;
+  return r;
+}
+fn template() {
+  // a generic function: notes where its parts are; 'instantiate' makes the functions it stands for
+  let f: i64 = CF;
+  FGC[f] = 1;
+  FTB[f] = NTG;
+  if is('[') {
+    P = P + 1;
+    while no(is(']')) {
+      let n: i64 = name();
+      if is(':') { P = P + 1; eatk(K_TYPE); TGN[NTG] = n; NTG = NTG + 1; FTC[f] = FTC[f] + 1; }
+      else { let _: i64 = addregion(n); }
+      comma(']');
+    }
+    P = P + 1;
+  }
+  eat('(');
+  var i: i64 = 0;
+  while no(is(')')) {
+    if i >= MAXP { fail(22); }
+    let k: i64 = (f * MAXP) + i;
+    FPM[k] = name();
+    eat(':');
+    FPX[k] = P;
+    FPT[k] = Y_VOID;
+    if isk(K_REGION) { FPT[k] = Y_REGION; let _: i64 = addregion(FPM[k]); }
+    if isk(K_FN) { FPT[k] = Y_FNREF; P = P + 1; }
+    while no(is(',') || is(')')) {
+      if is('(') { skip('(', ')'); } else if is('[') { skip('[', ']'); } else { if is(T_EOF) { fail(1); } P = P + 1; }
+    }
+    i = i + 1;
+    comma(')');
+  }
+  FPN[f] = i;
+  while no(is('{')) { if is(T_EOF) { fail(1); } P = P + 1; }
+  FTK[f] = P;
+  FRT[f] = Y_VOID;
+  skip('{', '}');
+  FSZ[f] = 100000;
+}
+fn d_fn(kern: i64) {
+  let n: i64 = gl(name());
+  if NF > 4090 { fail(22); }
+  declare(n, G_FN, NF);
+  CF = NF;
+  FNM[CF] = n;
+  FKR[CF] = kern;
+  FNS[CF] = DN;
+  var i: i64 = 0;
+  while i < NLEN[n] { DATA[DN] = SRC[NOFF[n] + i]; DN = DN + 1; i = i + 1; }
+  FPS[CF] = P;
+  FGC[CF] = 0; FGT[CF] = 0; FNX[CF] = 0; FAT[CF] = 0; FTB[CF] = 0; FTC[CF] = 0;
+  newregions();
+  if isgeneric() { if kern == 1 { fail(4); } template(); } else { signature(kern == 1); }
+  NF = NF + 1;
+}
+fn signature(kern: bool) {
+  // from the brackets after the name to the end of the body
+  var i: i64 = 0;
+  if is('[') {
+    P = P + 1;
+    while no(is(']')) {
+      let n: i64 = name();
+      if is(':') { P = P + 2; } else { let _: i64 = addregion(n); }
+      comma(']');
+    }
+    P = P + 1;
+  }
+  eat('(');
+  i = 0;
+  while no(is(')')) {
+    if i >= MAXP { fail(22); }
+    let k: i64 = (CF * MAXP) + i;
+    FPM[k] = name();
+    eat(':');
+    if isk(K_REGION) { FPR[k] = addregion(FPM[k]); }
+    FPT[k] = ptype(0);
+    i = i + 1;
+    comma(')');
+  }
+  P = P + 1;
+  FPN[CF] = i;
+  FRT[CF] = Y_VOID;
+  if kern {
+    // the first parameter of a kernel is the work-item number, and results go through slices
+    if (i == 0) || is(11582) { fail(4); }
+    if FPT[CF * MAXP] != Y_I64 { fail(4); }
+  }
+  if is(11582) { P = P + 1; FRT[CF] = ptype(0); if FRT[CF] == Y_REGION { fail(4); } }
+  FEF[CF] = 0;
+  if isk(K_USES) {
+    P = P + 1;
+    var more: i64 = 1;
+    while more == 1 {
+      let e: i64 = permission();
+      if e == 0 { fail(1); }
+      FEF[CF] = FEF[CF] | e;
+      P = P + 1;
+      mayuse(e);
+      if is(',') { P = P + 1; } else { more = 0; }
+    }
+  }
+  FRQ[CF] = 0;
+  if isk(K_REQUIRES) || isk(K_ENSURES) { FRQ[CF] = P; }
+  while isk(K_REQUIRES) || isk(K_ENSURES) { P = P + 1; skip('(', ')'); }
+  FTK[CF] = P;
+  skip('{', '}');
+  measure(CF);
+}
+fn skip(o: i64, c: i64) {
+  // skips a balanced group
+  let p: i64 = P;
+  if TK[P] != o { fail(1); }
+  var d: i64 = 1;
+  P = P + 1;
+  while d > 0 {
+    if TK[P] == T_EOF { P = p; fail(1); }
+    if TK[P] == o { d = d + 1; }
+    if TK[P] == c { d = d - 1; }
+    P = P + 1;
+  }
+}
+fn d_target() {
+  // target <cpu> <os>;   must be the first line
+  if isk(K_X86_AVX512) { ARCHV = 0; VLV = 16; AMXV = 1; }
+  else if isk(K_X86_AVX2) { ARCHV = 0; VLV = 8; AMXV = 0; }
+  else if isk(K_ARM64) { ARCHV = 1; VLV = 4; AMXV = 0; }
+  else if isk(K_SPIRV) { ARCHV = 2; VLV = 4; AMXV = 0; P = P + 1; eat(';'); return; }
+  else { fail(1); }
+  P = P + 1;
+  if isk(K_LINUX) { OSV = 0; }
+  else if isk(K_BARE) { OSV = 1; AMXV = 0; }
+  else { fail(1); }
+  P = P + 1;
+  bases();
+  eat(';');
+}
+fn declarations() {
+  P = 0;
+  eatk(K_TARGET);
+  d_target();
+  // structs, constants and globals must be declared before use; functions may be used anywhere
+  while no(is(T_EOF)) {
+    if TK[P] != T_NAME { fail(1); }
+    let k: i64 = TV[P];
+    P = P + 1;
+    NVR = 0;
+    NI = 0;
+    NAG = 0;
+    CF = 4095;             // no function, so no permissions and no regions
+    if k == K_CONST { d_const(); }
+    else if k == K_GLOBAL { d_global(); }
+    else if k == K_STRUCT { d_struct(1 == 0); }
+    else if k == K_ENUM { d_struct(1 == 1); }
+    else if k == K_FN { d_fn(0); }
+    else if k == K_KERNEL { eatk(K_FN); d_fn(1); }
+    else if (k == K_USE) || (k == K_PACKAGE) { while no(is(';')) { P = P + 1; } P = P + 1; }     // for the build driver
+    else { P = P - 1; fail(1); }
+  }
+}

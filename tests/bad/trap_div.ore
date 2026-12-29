@@ -1,0 +1,4 @@
+//@tests/bad/trap_div.ore
+fn div(a: i64, b: i64) -> i64 { return a / b; }
+fn main() -> i64 { return div(1, 0); }
+//! trap: division by zero in div line 2

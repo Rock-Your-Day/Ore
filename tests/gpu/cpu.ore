@@ -1,0 +1,32 @@
+//@tests/gpu/cpu.ore
+// Runs a kernel over all items on the CPU. Input: kernel number, k, n, items (i64), then the
+// slices with their lengths; output: the same slices.
+global HEAD: [i64: 7];
+fn fill[r](b: [u8]@r) uses read {
+  var at: i64 = 0;
+  while at < len(b) { let g: i64 = read(0, sub(b, at, len(b) - at)); assert(g > 0); at = at + g; }
+}
+fn main() -> i64 uses read, write {
+  fill(bytes(HEAD));
+  let k: i64 = HEAD[1];
+  let n: i64 = HEAD[2];
+  region r {
+    if HEAD[0] < 2 {
+      let c: [f32]@r = new(r, [f32], HEAD[4]);
+      let a: [f32]@r = new(r, [f32], HEAD[5]);
+      let b: [f32]@r = new(r, [f32], HEAD[6]);
+      fill(bytes(c)); fill(bytes(a)); fill(bytes(b));
+      for i in 0..HEAD[3] { if HEAD[0] == 0 { matmul(i, c, a, b, k, n); } else { vector(i, c, a, b, k, n); } }
+      print(bytes(c)); print(bytes(a)); print(bytes(b));
+    }
+    else {
+      let o: [i64]@r = new(r, [i64], HEAD[4]);
+      let b: [u8]@r = new(r, [u8], HEAD[5]);
+      let w: [i32]@r = new(r, [i32], HEAD[6]);
+      fill(bytes(o)); fill(b); fill(bytes(w));
+      for i in 0..HEAD[3] { integers(i, o, b, w, k, n); }
+      print(bytes(o)); print(b); print(bytes(w));
+    }
+  }
+  return 0;
+}

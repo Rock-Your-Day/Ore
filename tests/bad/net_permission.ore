@@ -1,0 +1,5 @@
+//@net_permission.ore
+//! E12
+//+ lib/io.ore
+//+ lib/net.ore
+fn main() -> i64 uses file { let f: own stream = connect(ip(127, 0, 0, 1), 80, 5); drop(f); return 0; }

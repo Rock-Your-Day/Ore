@@ -1,0 +1,140 @@
+//@llm/token.ore
+use unicode, sort;
+// Text to tokens and back: byte pair encoding as in GPT-2, with the word rules of the qwen2 and smollm files.
+struct Tok@r {
+  texts: [[u8]@r]@r,             // the bytes each token stands for
+  kinds: [i64]@r,                // 1 normal; 3 and 4 are special and never come out of ordinary text
+  names: Map[[u8]@r, i64]@r,     // special tokens by name
+  merges: Map[i64, i64]@r,       // left * 2^20 + right -> order * 2^20 + result
+  bytes: [i64]@r,                // the token of each single byte; -2: none, such bytes are left out
+  digits: bool                   // smollm: every digit stands alone
+}
+struct Pair { order: i64, at: i64, left: i64, right: i64 }
+fn sooner(a: Pair, b: Pair) -> bool { if a.order == b.order { return a.at < b.at; } return a.order < b.order; }
+// The files write bytes as visible characters: printable ones as themselves, the others from 256 on.
+fn visible(b: i64) -> bool { return ((b >= 33) && (b <= 126)) || (((b >= 161) && (b <= 255)) && (b != 173)); }
+fn unmap(r: region, t: [u8]@r, back: [i64]@r) -> [u8]@r {
+  let o: list [u8]@r = new(r, list [u8]);
+  var i: i64 = 0;
+  while i < len(t) {
+    let c: i64 = char_at(t, i);
+    if (c >= 0) && (c < 512) { push(o, back[c]); }
+    i = i + char_size(t, i);
+  }
+  return flat(o);
+}
+fn load_tok(r: region, g: Gguf@r) -> Tok@r {
+  let back: [i64]@r = new(r, [i64], 512);
+  var other: i64 = 256;
+  for b in 0..256 { if visible(b) { back[b] = b; } else { back[other] = b; other = other + 1; } }
+  let n: i64 = min(fact_array(g, "tokenizer.ggml.tokens", 8), 1 << 20);
+  let raw_: [[u8]@r]@r = new(r, [[u8]@r], n);
+  for i in 0..n { raw_[i] = word(g); }
+  let t: Tok@r = Tok(new(r, [[u8]@r], n), new(r, [i64], n), new_map[[u8]@r, i64](r), new_map[i64, i64](r), new(r, [i64], 256),
+                     equal(fact_text(g, "tokenizer.ggml.pre"), "smollm"));
+  for b in 0..256 { t.bytes[b] = -2; }
+  let kinds: i64 = fact_array(g, "tokenizer.ggml.token_type", 5);
+  for i in 0..n { t.kinds[i] = 1; if i < kinds { t.kinds[i] = number(g, 4); } }
+  region w {
+    // names as written in the file: the merges use them too
+    let ids: Map[[u8]@r, i64]@r = new_map[[u8]@r, i64](r);
+    for i in 0..n {
+      if t.kinds[i] == 1 { put(ids, raw_[i], i); t.texts[i] = unmap(r, raw_[i], back); if len(t.texts[i]) == 1 { t.bytes[t.texts[i][0]] = i; } }
+      else { put(t.names, raw_[i], i); t.texts[i] = raw_[i]; }
+    }
+    let m: i64 = min(fact_array(g, "tokenizer.ggml.merges", 8), 1 << 20);
+    let both: list [u8]@w = new(w, list [u8]);
+    for i in 0..m {
+      let line: [u8]@r = word(g);
+      let gap: i64 = find_byte(line, ' ', 1);
+      if gap > 0 {
+        resize(both, 0); append(both, part(line, 0, gap)); append(both, part(line, gap + 1, len(line)));
+        let a: i64 = get_or(ids, part(line, 0, gap), -1);
+        let b: i64 = get_or(ids, part(line, gap + 1, len(line)), -1);
+        let c: i64 = get_or(ids, flat(both), -1);
+        if (a >= 0) && ((b >= 0) && (c >= 0)) { let k: i64 = (a << 20) | b; if !has(t.merges, k) { put(t.merges, k, (i << 20) | c); } }
+      }
+    }
+  }
+  return t;
+}
+fn special[r, n](t: Tok@r, name: [u8]@n) -> i64 { return get_or(t.names, name, -1); }
+// Joins the bytes of one word step by step, always the pair that comes first in the merge list.
+fn add_word[r, w, o](t: Tok@r, w: [u8]@w, out: list [i64]@o) {
+  if len(w) == 1 { if t.bytes[w[0]] >= 0 { push(out, t.bytes[w[0]]); } return; }
+  region s {
+    let n: i64 = len(w);
+    let id: [i64]@s = new(s, [i64], n);             // -1 once it was joined to its left neighbour
+    let next: [i64]@s = new(s, [i64], n + 1);
+    let prev: [i64]@s = new(s, [i64], n + 1);
+    let h: list [Pair]@s = new(s, list [Pair]);
+    for i in 0..n { id[i] = t.bytes[w[i]]; next[i] = i + 1; prev[i] = i - 1; }
+    for i in 0..(n - 1) { offer(t, h, i, id[i], id[i + 1]); }
+    while len(h) > 0 {
+      let p: Pair = heap_pop(h, sooner);
+      let j: i64 = next[p.at];
+      if (id[p.at] == p.left) && (j < n) {
+        if id[j] == p.right {
+          id[p.at] = get_or(t.merges, (p.left << 20) | p.right, 0) & 1048575;
+          id[j] = -1;
+          next[p.at] = next[j];
+          if next[j] < n { prev[next[j]] = p.at; offer(t, h, p.at, id[p.at], id[next[j]]); }
+          if prev[p.at] >= 0 { offer(t, h, prev[p.at], id[prev[p.at]], id[p.at]); }
+        }
+      }
+    }
+    var i: i64 = 0;
+    while i < n { if id[i] >= 0 { push(out, id[i]); } i = next[i]; }
+  }
+}
+fn offer[r, h](t: Tok@r, h: list [Pair]@h, at: i64, a: i64, b: i64) {
+  let m: i64 = get_or(t.merges, (a << 20) | b, -1);
+  if m >= 0 { heap_push(h, Pair(m >> 20, at, a, b), sooner); }
+}
+// The end of the word that starts at t[i].
+fn word_end[a](t: [u8]@a, i: i64, digits: bool) -> i64 {
+  let n: i64 = len(t);
+  // 's 't 're 've 'm 'll 'd
+  if (t[i] == 39) && ((i + 1) < n) {
+    var a: i64 = t[i + 1];
+    var b: i64 = 0;
+    if (i + 2) < n { b = t[i + 2]; }
+    if !digits { a = lower(a); b = lower(b); }
+    if ((a == 's') || (a == 't')) || ((a == 'm') || (a == 'd')) { return i + 2; }
+    if ((a == 'l') && (b == 'l')) || (((a == 'r') || (a == 'v')) && (b == 'e')) { return i + 3; }
+  }
+  let c: i64 = char_at(t, i);
+  let k: i64 = char_kind(c);
+  let after: i64 = i + char_size(t, i);
+  if k == 2 { return after; }
+  if k == 1 { return run_end(t, after, 1); }
+  var next: i64 = -1;
+  if after < n { next = char_kind(char_at(t, after)); }
+  // one character in front of letters: a space for smollm, anything but a line end for qwen2
+  if next == 1 { if (c == ' ') || (!digits && ((c != '\n') && (c != '\r'))) { return run_end(t, after, 1); } }
+  if (k == 0) || ((c == ' ') && (next == 0)) {
+    var e: i64 = run_end(t, after, 0);
+    if !digits { while e < n { if (t[e] != '\n') && (t[e] != '\r') { break; } e = e + 1; } }
+    return e;
+  }
+  // space: up to its last line end for qwen2, otherwise all but the last one if more text follows
+  let e: i64 = run_end(t, i, 3);
+  if !digits { var j: i64 = e; while j > i { if (t[j - 1] == '\n') || (t[j - 1] == '\r') { return j; } j = j - 1; } }
+  if e == n { return e; }
+  if digits { if char_kind(char_at(t, e)) == 2 { return e; } }
+  var last: i64 = i;
+  var j: i64 = i;
+  while j < e { last = j; j = j + char_size(t, j); }
+  if last == i { return e; }
+  return last;
+}
+fn run_end[a](t: [u8]@a, from: i64, kind: i64) -> i64 {
+  var i: i64 = from;
+  while i < len(t) { if char_kind(char_at(t, i)) != kind { break; } i = i + char_size(t, i); }
+  return i;
+}
+// Adds the tokens of ordinary text. Names of special tokens in it get no special meaning.
+fn add_tokens[r, a, o](t: Tok@r, text: [u8]@a, out: list [i64]@o) {
+  var i: i64 = 0;
+  while i < len(text) { let e: i64 = word_end(text, i, t.digits); add_word(t, sub(text, i, e - i), out); i = e; }
+}

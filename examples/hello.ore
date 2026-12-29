@@ -1,0 +1,5 @@
+//@examples/hello.ore
+fn main() -> i64 uses write {
+  print("hello from ore\n");
+  return 0;
+}

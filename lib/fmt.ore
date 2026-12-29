@@ -1,0 +1,120 @@
+//@lib/fmt.ore
+// A value that may be missing.
+enum Option[T: type]@r { Some(T), None }
+
+// Text output. Every function that prints says 'uses write'.
+fn print[r](s: [u8]@r) uses write {
+  var i: i64 = 0;
+  while i < len(s) {
+    let w: i64 = write(1, sub(s, i, len(s) - i));
+    if w <= 0 { return; }
+    i = i + w;
+  }
+}
+// Writes v in decimal into the end of buf; returns the index of the first character.
+fn fmt_int[r](buf: [u8]@r, v: i64) -> i64 {
+  var i: i64 = len(buf);
+  var x: i64 = v;
+  while true {
+    i = i - 1;
+    buf[i] = '0' + abs(x % 10);
+    x = x / 10;
+    if x == 0 { break; }
+  }
+  if v < 0 { i = i - 1; buf[i] = '-'; }
+  return i;
+}
+global FMT_BUF: [u8: 32];
+fn print_bool(b: bool) uses write { if b { print("true"); } else { print("false"); } }
+fn print_int(v: i64) uses write {
+  let s: i64 = fmt_int(flat(FMT_BUF), v);
+  print(sub(FMT_BUF, s, 32 - s));
+}
+// Fixed-point with 'places' decimals (0..9).
+fn print_f32(v: f32, places: i64) uses write {
+  var x: f32 = v;
+  if x < 0.0 { print("-"); x = 0.0 - x; }
+  var scale: i64 = 1;
+  for i in 0..places { scale = scale * 10; }
+  // widen through integers so the integer part keeps full precision
+  let whole: i64 = i64(x);
+  var frac: i64 = i64(((x - f32(whole)) * f32(scale)) + 0.5);
+  var w: i64 = whole;
+  if frac >= scale { frac = frac - scale; w = w + 1; }
+  print_int(w);
+  if places > 0 {
+    print(".");
+    var s: i64 = scale / 10;
+    while (s > frac) && (s > 1) { print("0"); s = s / 10; }
+    print_int(frac);
+  }
+}
+// Error output needs no permission.
+fn log_int(v: i64) {
+  if v < 0 { log("-"); }
+  if (v >= 10) || (v <= -10) { log_int(abs(v / 10)); }
+  log(sub("0123456789", abs(v % 10), 1));
+}
+
+// ---- 64-bit floats ----
+// v with 'places' digits after the point, rounded exactly (a tie goes to the even digit).
+fn print_f64(v: f64, places: i64) uses write {
+  region r { let l: list [u8]@r = new(r, list [u8]); add_f64(l, v, places); print(l); }
+}
+fn add_f64[a](l: list [u8]@a, v: f64, places: i64) requires ((places >= 0) && (places < 2000)) {
+  let b: i64 = bits(v);
+  let ex: i64 = (b >> 52) & 2047;
+  var m: i64 = b & 4503599627370495;
+  if ex == 2047 { if m != 0 { append(l, "nan"); return; } if b < 0 { append(l, "-inf"); } else { append(l, "inf"); } return; }
+  if b < 0 { push(l, '-'); }
+  if ex > 0 { m = m | 4503599627370496; }
+  region t {
+    // v as a sum of 32-bit digits: 34 of them behind the point and 34 before it
+    let w: [i64: 72]@t = new(t, [i64: 72]);
+    let at: i64 = max(ex, 1) + 13;
+    let k: i64 = at >> 5;
+    let s: i64 = at & 31;
+    w[k] = (m << s) & 4294967295;
+    w[k + 1] = lshr(m, 32 - s) & 4294967295;
+    if s > 0 { w[k + 2] = lshr(m, 64 - s); }
+    // the whole part, nine decimal digits at a time from the right
+    let d: list [u8]@t = new(t, list [u8]);
+    var top: i64 = 71;
+    while (top >= 34) && (w[min(top, 71)] == 0) { top = top - 1; }
+    while top >= 34 {
+      var rest: i64 = 0;
+      for i in 0..38 {
+        let j: i64 = 71 - i;
+        if j <= top { let x: i64 = (rest << 32) | w[j]; w[j] = x / 1000000000; rest = x % 1000000000; }
+      }
+      while (top >= 34) && (w[min(top, 71)] == 0) { top = top - 1; }
+      for i in 0..9 { if (top >= 34) || (rest > 0) { push(d, '0' + (rest % 10)); rest = rest / 10; } }
+    }
+    if len(d) == 0 { push(d, '0'); }
+    reverse_bytes(flat(d));
+    // digits behind the point
+    let whole: i64 = len(d);
+    let low: i64 = min(k, 34);
+    for i in 0..places {
+      var c: i64 = 0;
+      for j in low..34 { let x: i64 = (w[j] * 10) + c; w[j] = x & 4294967295; c = x >> 32; }
+      push(d, '0' + c);
+    }
+    // round by what is left: more than half, or exactly half and an odd last digit
+    var up_: bool = w[33] > 2147483648;
+    if w[33] == 2147483648 {
+      up_ = (d[len(d) - 1] & 1) == 1;
+      for j in low..33 { if w[j] != 0 { up_ = true; } }
+    }
+    var i: i64 = len(d) - 1;
+    while up_ && (i >= 0) {
+      if d[i] == '9' { d[i] = '0'; i = i - 1; } else { d[i] = d[i] + 1; up_ = false; }
+    }
+    if up_ { push(l, '1'); }
+    append(l, sub(d, 0, whole));
+    if places > 0 { push(l, '.'); append(l, sub(d, whole, places)); }
+  }
+}
+fn reverse_bytes[a](x: [u8]@a) {
+  for i in 0..len(x) / 2 { let t: i64 = x[i]; x[i] = x[(len(x) - 1) - i]; x[(len(x) - 1) - i] = t; }
+}

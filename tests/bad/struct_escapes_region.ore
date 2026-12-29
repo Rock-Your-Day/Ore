@@ -1,0 +1,3 @@
+//! E4
+struct T@r { s: [u8]@r }
+fn main() -> i64 uses write { region a { var t: T@a = T("x"); region b { let m: [u8]@b = new(b, [u8], 9); t = T(m); } print(t.s); } return 0; }

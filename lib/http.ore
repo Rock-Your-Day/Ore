@@ -1,0 +1,158 @@
+//@lib/http.ore
+use io, net, text;
+// HTTP/1.1 messages as text, and a loop that answers requests on one connection. The functions that
+// read come from outside the program, so they accept only what the standard says, within fixed limits.
+struct Request@r { method: [u8]@r, path: [u8]@r, query: [u8]@r, head: [u8]@r, body: [u8]@r, keep: bool }
+
+// The value of a header line, or "": header(q.head, "content-type"). Small and capital letters are the same.
+fn header[r, n](head: [u8]@r, name: [u8]@n) -> [u8]@r {
+  var s: i64 = 0;
+  while s < len(head) {
+    var e: i64 = find_byte(head, '\n', s);
+    if e < 0 { e = len(head); }
+    let l: [u8]@r = chomp(part(head, s, e));
+    if len(l) > len(name) {
+      if (l[len(name)] == ':') && same_word(part(l, 0, len(name)), name) { return trim(part(l, len(name) + 1, len(l))); }
+    }
+    s = e + 1;
+  }
+  return "";
+}
+fn same_word[a, b](x: [u8]@a, y: [u8]@b) -> bool {
+  if len(x) != len(y) { return false; }
+  for i in 0..len(x) { if lower(x[i]) != lower(y[i]) { return false; } }
+  return true;
+}
+// Looks at the bytes received so far. How long the first request in them is, 0 if more must come, or
+// minus the status to refuse it with. A body needs Content-Length; at most 'limit' bytes are accepted.
+fn request_size[a](t: [u8]@a, limit: i64) -> i64 {
+  let first: i64 = find_byte(t, '\n', 0);
+  if first >= 0 { if !first_line_ok(part(t, 0, first)) { return -400; } }        // no need to wait for more
+  let e: i64 = find(t, "\r\n\r\n", 0);
+  if e < 0 { if len(t) > 16384 { return -431; } return 0; }
+  if e > 16384 { return -431; }
+  let head: [u8]@a = part(t, 0, e);
+  var counts: i64 = 0;
+  // every line needs a name directly followed by a colon; two lengths could be read in two ways
+  var s: i64 = find_byte(head, '\n', 0) + 1;
+  while (s > 0) && (s < len(head)) {
+    var z: i64 = find_byte(head, '\n', s);
+    if z < 0 { z = len(head); }
+    let l: [u8]@a = chomp(part(head, s, z));
+    let c: i64 = find_byte(l, ':', 0);
+    if c < 1 { return -400; }
+    for i in 0..c { if (l[max(i, 0)] <= ' ') || (l[max(i, 0)] > 126) { return -400; } }
+    if same_word(part(l, 0, c), "content-length") { counts = counts + 1; }
+    if same_word(part(l, 0, c), "transfer-encoding") { return -501; }
+    s = z + 1;
+  }
+  if counts > 1 { return -400; }
+  if counts == 0 { return e + 4; }
+  let v: [u8]@a = header(head, "content-length");
+  for i in 0..len(v) { if !is_digit(v[i]) { return -400; } }
+  let n: i64 = int_or(v, -1);
+  if n < 0 { return -400; }
+  if n > limit { return -413; }
+  if ((e + 4) + n) > len(t) { return 0; }
+  return (e + 4) + n;
+}
+// GET /path HTTP/1.1, followed by a carriage return
+fn first_line_ok[a](l: [u8]@a) -> bool {
+  let a_: i64 = find_byte(l, ' ', 0);
+  let b_: i64 = find_byte(l, ' ', a_ + 1);
+  if (a_ < 1) || (b_ < (a_ + 2)) { return false; }
+  for i in 0..len(l) - 1 { if (l[i] < ' ') || (l[i] > 126) { return false; } }
+  if l[a_ + 1] != '/' { return false; }
+  let version: [u8]@a = part(l, b_ + 1, len(l));
+  return equal(version, "HTTP/1.1\r") || equal(version, "HTTP/1.0\r");
+}
+// Takes one request apart that request_size found complete.
+fn parse_request[r](t: [u8]@r) -> Request@r {
+  let e: i64 = find(t, "\r\n\r\n", 0);
+  let z: i64 = find(t, "\r\n", 0);
+  let l: [u8]@r = part(t, 0, z);
+  let a: i64 = find_byte(l, ' ', 0);
+  let b: i64 = find_byte(l, ' ', a + 1);
+  let version: [u8]@r = part(l, b + 1, z);
+  let full: [u8]@r = part(l, a + 1, b);
+  let head: [u8]@r = part(t, z + 2, e);
+  var q: i64 = find_byte(full, '?', 0);
+  var keep: bool = equal(version, "HTTP/1.1");
+  if same_word(header(head, "connection"), "close") { keep = false; }
+  if same_word(header(head, "connection"), "keep-alive") { keep = true; }
+  if q < 0 { q = len(full); }
+  return Request(part(l, 0, a), part(full, 0, q), part(full, q + 1, len(full)), head, part(t, e + 4, len(t)), keep);
+}
+fn status_text(code: i64) -> [u8]@static {
+  match code {
+    200 { return "200 OK"; } 204 { return "204 No Content"; } 400 { return "400 Bad Request"; } 401 { return "401 Unauthorized"; }
+    403 { return "403 Forbidden"; } 404 { return "404 Not Found"; } 405 { return "405 Method Not Allowed"; }
+    413 { return "413 Content Too Large"; } 414 { return "414 URI Too Long"; } 429 { return "429 Too Many Requests"; }
+    431 { return "431 Request Header Fields Too Large"; }
+    500 { return "500 Internal Server Error"; } 501 { return "501 Not Implemented"; } 503 { return "503 Service Unavailable"; }
+    else { return "500 Internal Server Error"; }
+  }
+}
+// The first lines of an answer. size -1: its length is not known yet, so it follows in chunks.
+fn add_head[l, t](out: list [u8]@l, status: i64, kind: [u8]@t, size: i64, keep: bool) {
+  append(out, "HTTP/1.1 ");
+  append(out, status_text(status));
+  append(out, "\r\nContent-Type: ");
+  append(out, kind);
+  if size >= 0 { append(out, "\r\nContent-Length: "); add_int(out, size); } else { append(out, "\r\nTransfer-Encoding: chunked"); }
+  append(out, "\r\nX-Content-Type-Options: nosniff\r\nConnection: ");
+  if keep { append(out, "keep-alive"); } else { append(out, "close"); }
+  append(out, "\r\n\r\n");
+}
+fn add_reply[l, t, b](out: list [u8]@l, status: i64, kind: [u8]@t, body: [u8]@b, keep: bool) {
+  add_head(out, status, kind, len(body), keep);
+  append(out, body);
+}
+// A piece of an answer in chunks; an empty one ends the answer.
+fn add_chunk[l, b](out: list [u8]@l, data: [u8]@b) {
+  var digits: i64 = 1;
+  while (digits < 16) && ((len(data) >> (digits * 4)) > 0) { digits = digits + 1; }
+  add_hex(out, len(data), digits);
+  append(out, "\r\n");
+  append(out, data);
+  append(out, "\r\n");
+}
+// Answers the requests of one connection until it ends. 'answer' sends the whole answer to the stream and
+// says whether the connection may stay open. 'with' is passed on to it. A request must arrive within
+// 'seconds' and its body may have 'limit' bytes. A connection on which nothing happens is given up when others
+// are waiting: after a second before the first request, after 50 ms between requests.
+fn serve_requests[C: type, s](to: stream@s, limit: i64, seconds: i64, with: C, answer: fn(region, stream@s, Request@s, C) -> bool) uses clock {
+  region all {
+    let in_: list [u8]@all = new(all, list [u8]);
+    var have: i64 = 0;
+    var open: bool = true;
+    var grace: i64 = 1000;
+    while open {
+      if have == 0 { if !wait_data(to, grace, seconds * 1000) { return; } }
+      grace = 50;
+      let start: i64 = clock();
+      var n: i64 = request_size(sub(flat(in_), 0, have), limit);
+      while n == 0 {
+        if (len(in_) - have) < 4096 { resize(in_, max(have * 2, 16384)); }
+        let got: i64 = recv(to, sub(flat(in_), have, len(in_) - have));
+        if (got <= 0) || ((clock() - start) > (seconds * 1000000000)) { return; }
+        have = have + got;
+        n = request_size(sub(flat(in_), 0, have), limit);
+      }
+      region r {
+        var q: Request@r = Request("", "", "", "", "", false);
+        if n > 0 { q = parse_request(copied(r, sub(flat(in_), 0, n))); }
+        if n < 0 {
+          let o: list [u8]@r = new(r, list [u8]);
+          add_reply(o, -n, "text/plain", status_text(-n), false);
+          let _: i64 = send_all(to, o);
+          return;
+        }
+        open = answer(r, to, q, with) && q.keep;
+      }
+      // what follows belongs to the next request
+      copy(sub(flat(in_), 0, have - n), sub(flat(in_), n, have - n));
+      have = have - n;
+    }
+  }
+}

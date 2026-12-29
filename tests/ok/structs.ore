@@ -1,0 +1,158 @@
+// struct and enum values, places, match
+//= 3.5 4 7
+//= 10 20 30
+//= 5 6
+//= hello 42
+//= 300 44 -56 -2
+//= 78.5 12.0 0.0
+//= circle rect empty
+//= 6 15
+//= one or two
+//= many
+//= letter
+//= red 1
+//= 9 8 7
+//= swap 2 1
+//= 1 0 1
+//= token 3 abc
+//= 100 5
+//= tail
+//= 1.5 2.5 3.5
+//= deep 77
+//= 3 -3 -2.5 false
+//= 24
+struct Point { x: f64, y: f64, n: i64 }
+struct Inner { a: u8, b: i8, c: i32 }
+struct Outer { name: i64, in: Inner, flag: bool, p: Point }
+struct Token@r { text: [u8]@r, kind: i64 }
+enum Shape { Circle(f64), Rect(f64, f64), Empty }
+enum Color { Red, Green, Blue }
+enum Tree@r { Leaf(i64), Node([Tree@r]@r), Text([u8]@r, u8) }
+struct Rows@r { head: Token@r, cells: [Token@r]@r }
+global NAMES: [[u8]@static: 3] = ["red", "green", "blue"];
+global ORIGIN: Point = Point(1.5, 2.5, 3);
+global START: i64 = 24;
+global TITLE: [u8]@static = "tail";
+const WORD: [u8]@static = "deep";
+fn pf(v: f64) uses write {
+  // one decimal place
+  var x: f64 = v;
+  if x < 0.0 { print("-"); x = -x; }
+  let t: i64 = i64((x * 10.0) + 0.5);
+  print_int(t / 10); print("."); print_int(t % 10);
+}
+fn sp() uses write { print(" "); }
+fn nl() uses write { print("\n"); }
+fn mid(a: Point, b: Point) -> Point { return Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, a.n + b.n); }
+fn far(a: Point, n: i64) -> Point {
+  // not inlined: recursive, struct in and out
+  if n == 0 { return a; }
+  let b: Point = far(Point(a.x + 1.0, a.y, a.n), n - 1);
+  if b.n > 1000000 { return Point(0.0, 0.0, 0); }
+  let c: Point = far(b, 0);
+  return Point(c.x, c.y + 1.0, c.n + n);
+}
+fn area(s: Shape) -> f64 {
+  match s {
+    Circle(r) { return (3.14 * r) * r; }
+    Rect(w, h) { return w * h; }
+    Empty { return 0.0; }
+  }
+}
+fn shapename(s: Shape) -> [u8]@static {
+  return match_name(s);
+}
+fn match_name(s: Shape) -> [u8]@static {
+  var out: [u8]@static = "empty";
+  match s {
+    Shape.Circle(_) { out = "circle"; }
+    Shape.Rect(_, _) { out = "rect"; }
+    else { }
+  }
+  return out;
+}
+fn total[r](t: Tree@r) -> i64 {
+  match t {
+    Leaf(v) { return v; }
+    Text(s, k) { return len(s) + k; }
+    Node(kids) {
+      var n: i64 = 0;
+      for i in 0..len(kids) { n = n + total(kids[i]); }
+      return n;
+    }
+  }
+}
+fn describe(n: i64) uses write {
+  match n {
+    1, 2 { print("one or two\n"); }
+    'a', 'b' { print("letter\n"); }
+    else { print("many\n"); }
+  }
+}
+fn longest[r](a: [Token@r]@r) -> Token@r {
+  var best: Token@r = a[0];
+  for i in 1..len(a) { if len(a[i].text) > len(best.text) { best = a[i]; } }
+  return best;
+}
+fn main() -> i64 uses write {
+  let a: Point = Point(3.0, 4.0, 3);
+  let m: Point = mid(a, Point(4.0, 4.0, 4));
+  pf(m.x); sp(); print_int(i64(m.y)); sp(); print_int(m.n); nl();
+  var o: Outer = Outer(10, Inner(1, 2, 30), true, a);
+  o.in.a = 20;
+  print_int(o.name); sp(); print_int(o.in.a); sp(); print_int(o.in.c); nl();
+  let f: Point = far(Point(1.0, 2.0, 0), 4);
+  print_int(i64(f.x)); sp(); print_int(i64(f.y)); nl();
+  region r {
+    let ts: [Token@r]@r = new(r, [Token@r], 4);
+    ts[0] = Token("hello", 42);
+    ts[1].text = "abc"; ts[1].kind = 3;
+    print(ts[0].text); sp(); print_int(ts[0].kind); nl();
+    // narrow fields wrap in registers exactly as in memory
+    let i: Inner = Inner(300, 200, 0xfffffffe);
+    let is: [Inner]@r = new(r, [Inner], 2);
+    is[1] = i;
+    print_int(300); sp(); print_int(i.a); sp(); print_int(is[1].b); sp(); print_int(is[1].c); nl();
+    assert((i.a == is[1].a) && ((i.b == is[1].b) && (i.c == is[1].c)));
+    let ss: [Shape]@r = new(r, [Shape], 3);
+    ss[0] = Shape.Circle(5.0); ss[1] = Shape.Rect(3.0, 4.0); ss[2] = Shape.Empty;
+    pf(area(ss[0])); sp(); pf(area(ss[1])); sp(); pf(area(ss[2])); nl();
+    print(shapename(ss[0])); sp(); print(shapename(ss[1])); sp(); print(shapename(ss[2])); nl();
+    let kids: [Tree@r]@r = new(r, [Tree@r], 3);
+    kids[0] = Tree.Leaf(1); kids[1] = Tree.Text("abc", 2);
+    print_int(total(Tree.Node(kids))); sp();
+    let top: [Tree@r]@r = new(r, [Tree@r], 2);
+    top[0] = Tree.Node(kids); top[1] = Tree.Leaf(9);
+    print_int(total(Tree.Node(top))); nl();
+    describe(2); describe(3); describe('b');
+    let c: Color = Color.Red;
+    if (c == Color.Red) && (c != Color.Blue) { print(NAMES[i64(c)]); sp(); print_int(i64(Color.Green)); nl(); }
+    let rows: Rows@r = Rows(Token("x", 9), ts);
+    var q: Rows@r = rows;
+    q.head.kind = 8;
+    q.cells[2].kind = 7;
+    print_int(rows.head.kind); sp(); print_int(q.head.kind); sp(); print_int(ts[2].kind); nl();
+    var s2: Point = Point(1.0, 2.0, 0);
+    s2 = Point(s2.y, s2.x, s2.n);
+    print("swap "); print_int(i64(s2.x)); sp(); print_int(i64(s2.y)); nl();
+    let bits8: [bool]@r = new(r, [bool], 70);
+    for k in 0..70 { bits8[k] = (k % 3) == 0; }
+    print_int(i64(bits8[69])); sp(); print_int(i64(bits8[68])); sp(); print_int(i64(bits8[0])); nl();
+    let w: Token@r = longest(sub(ts, 1, 3));
+    print("token "); print_int(w.kind); sp(); print(w.text); nl();
+    var row: i64 = 100;
+    let step: i64 = 5;
+    let result: i64 = row;
+    print_int(result); sp(); print_int(step); nl();
+    print(TITLE); nl();
+    pf(ORIGIN.x); sp(); ORIGIN.x = ORIGIN.x + 1.0; pf(ORIGIN.x); sp(); pf(ORIGIN.y + 1.0); nl();
+    print(WORD); sp(); o.p = Point(7.0, 7.0, 77); print_int(o.p.n); nl();
+    let v: i64 = 3;
+    print_int(-(-v)); sp(); print_int(-v); sp(); pf(-ORIGIN.x); sp();
+    if !(v == 3) { print("true"); } else { print("false"); }
+    nl();
+  }
+  START = START + 0;
+  print_int(START); nl();
+  return 0;
+}

@@ -1,0 +1,418 @@
+//@compiler/08_bare.ore
+// Made from boot/bare_x86.s and boot/bare_arm.s by tools/gen_boot.py.
+// Labels are offsets from the start of the code below; the table at 'info' follows it (see 08_entry).
+const XB_START64: i64 = 121;
+const XB_SECOND: i64 = 233;
+const XB_MACHINE: i64 = 248;
+const XB_FAULT: i64 = 444;
+const XB_WAKE: i64 = 492;
+const XB_LOW: i64 = 507;
+const XB_LOW_END: i64 = 592;
+const XB_END: i64 = 600;
+fn x_bare() {
+  let base: i64 = CBASE + CN0;
+  // ---- 32-bit start ("PVH", QEMU and newer Firecracker): ebx = boot information ----
+  e2(137, 222);                                // mov esi, ebx
+  e2(139, 61); e4(base + 696);                 // mov edi, [info + 96] # first tables: 6 zeroed pages that map 4 GB to itself
+  e4(268666765); e2(0, 0);                     // lea eax, [edi + 0x1003]
+  e2(137, 7);                                  // mov [edi], eax
+  e4(537102221); e2(0, 0);                     // lea eax, [edi + 0x2003]
+  e2(49, 201);                                 // xor ecx, ecx
+  e4(13599881); e3(16, 0, 0);                  // 1: mov [edi + ecx * 8 + 0x1000], eax
+  e4(1048581); e1(0);                          // add eax, 0x1000
+  e1(65);                                      // inc ecx
+  e3(131, 249, 4);                             // cmp ecx, 4
+  e2(117, 238);                                // jne 1b
+  e4(33720); e1(0);                            // mov eax, 0x83 # pages of 2 MB
+  e2(49, 201);                                 // xor ecx, ecx
+  e4(13599881); e3(32, 0, 0);                  // 2: mov [edi + ecx * 8 + 0x2000], eax
+  e4(536870917); e1(0);                        // add eax, 0x200000
+  e1(65);                                      // inc ecx
+  e4(134281601); e2(0, 0);                     // cmp ecx, 2048
+  e2(117, 235);                                // jne 2b
+  e3(15, 34, 223);                             // mov cr3, edi
+  e3(15, 32, 224);                             // mov eax, cr4
+  e3(131, 200, 32);                            // or eax, 0x20 # physical address extension
+  e3(15, 34, 224);                             // mov cr4, eax
+  e4(32953); e1(192);                          // mov ecx, 0xC0000080 # EFER
+  e2(15, 50);                                  // rdmsr
+  e4(65549); e1(0);                            // or eax, 0x100 # long mode
+  e2(15, 48);                                  // wrmsr
+  e3(15, 32, 192);                             // mov eax, cr0
+  e4(269); e1(128);                            // or eax, 0x80000001 # paging, protection
+  e3(15, 34, 192);                             // mov cr0, eax
+  e3(15, 1, 21); e4(base + 592);               // lgdt [gdtr]
+  e1(234); e4(base + 121); e2(8, 0);           // ljmp 8, offset start64
+  // ---- 64-bit start (Linux boot protocol, Firecracker): rsi = boot information ----
+  e2(49, 237);                                 // xor ebp, ebp
+  e1(250);                                     // setup: cli # interrupts are taken only while waiting, see call 2
+  e1(252);                                     // cld
+  e2(49, 192);                                 // xor eax, eax # the loader's segments mean nothing in our table
+  e3(102, 142, 216);                           // mov ds, ax
+  e3(102, 142, 192);                           // mov es, ax
+  e3(102, 142, 208);                           // mov ss, ax
+  e3(15, 32, 224);                             // mov rax, cr4
+  e4(67502093); e1(0);                         // or eax, 0x40600 # SSE, its exceptions, XSAVE
+  e3(15, 34, 224);                             // mov cr4, rax
+  e3(15, 32, 192);                             // mov rax, cr0
+  e3(131, 224, 243);                           // and eax, 0xFFFFFFF3 # no emulation
+  e3(131, 200, 2);                             // or eax, 2
+  e3(15, 34, 192);                             // mov cr0, rax
+  e2(49, 201);                                 // xor ecx, ecx
+  e2(49, 210);                                 // xor edx, edx
+  e4(34014603); e2(0, 0);                      // mov eax, [rip + info + 88] # vector registers to switch on
+  e3(15, 1, 209);                              // xsetbv
+  e2(133, 237);                                // test ebp, ebp
+  e2(117, 18);                                 // jnz 1f
+  e4(153455432); e3(2, 0, 0);                  // mov rsp, [rip + info + 104]
+  e3(72, 137, 241);                            // mov rcx, rsi
+  e4(34084351); e2(0, 0);                      // call [rip + info + 112] # rt_start(boot information)
+  e2(235, 35);                                 // jmp stop
+  e4(440); e1(0);                              // 1: mov eax, 1
+  e4(3239004400); e1(6);                       // lock xadd [rsi], rax
+  e4(407255880);                               // cmp rax, [rsi + 24]
+  e2(115, 19);                                 // jae stop
+  e3(72, 255, 192);                            // inc rax
+  e4(1185877832); e1(16);                      // imul rax, [rsi + 16]
+  e4(138806088);                               // add rax, [rsi + 8]
+  e4(3227553096);                              // lea rsp, [rax - 64]
+  e3(255, 86, 32);                             // call [rsi + 32]
+  e1(250);                                     // stop: cli
+  e1(244);                                     // hlt
+  e2(235, 252);                                // jmp stop
+  e4(624200520); e4(32853);                    // second: mov rsi, [LOW_DATA]
+  e4(445); e1(0);                              // mov ebp, 1
+  e2(235, 131);                                // jmp setup
+  // ---- syscall(k, a, b, c) on bare machines; all registers but rax are kept ----
+  e1(83);                                      // machine: push rbx
+  e1(81);                                      // push rcx
+  e1(82);                                      // push rdx
+  e1(86);                                      // push rsi
+  e1(87);                                      // push rdi
+  e4(807697547);                               // mov edi, [rsp + 48]
+  e4(611617608); e1(56);                       // mov rsi, [rsp + 56]
+  e4(608996168); e1(64);                       // mov rcx, [rsp + 64]
+  e4(1174768968); e3(1, 0, 0);                 // lea rax, [rip + info] # 0: address of the table at the end
+  e2(255, 207);                                // dec edi
+  e4(10258447); e2(0, 0);                      // js 9f
+  e2(116, 58);                                 // jz 1f
+  e2(255, 207);                                // dec edi
+  e2(116, 68);                                 // jz 2f
+  e2(255, 207);                                // dec edi
+  e2(116, 69);                                 // jz 3f
+  e2(255, 207);                                // dec edi
+  e2(116, 78);                                 // jz 4f
+  e2(255, 207);                                // dec edi
+  e2(116, 90);                                 // jz 5f
+  e2(255, 207);                                // dec edi
+  e2(116, 102);                                // jz 6f
+  e2(255, 207);                                // dec edi
+  e2(116, 110);                                // jz 7f
+  e2(255, 207);                                // dec edi
+  e2(116, 123);                                // jz 8f
+  e2(137, 240);                                // mov eax, esi # 9: cpuid(a), register b of eax ebx ecx edx
+  e2(137, 207);                                // mov edi, ecx
+  e2(49, 201);                                 // xor ecx, ecx
+  e2(15, 162);                                 // cpuid
+  e2(255, 207);                                // dec edi
+  e2(120, 14);                                 // js 10f
+  e2(116, 10);                                 // jz 11f
+  e2(255, 207);                                // dec edi
+  e3(15, 68, 193);                             // cmovz eax, ecx
+  e3(15, 69, 194);                             // cmovnz eax, edx
+  e2(235, 2);                                  // jmp 10f
+  e2(137, 216);                                // 11: mov eax, ebx
+  e2(137, 192);                                // 10: mov eax, eax
+  e2(235, 96);                                 // jmp 9f
+  e3(15, 174, 232);                            // 1: lfence # 1: time stamp
+  e2(15, 49);                                  // rdtsc
+  e4(551731528);                               // shl rdx, 32
+  e3(72, 9, 208);                              // or rax, rdx
+  e2(235, 82);                                 // jmp 9f
+  e1(251);                                     // 2: sti # 2: wait for an interrupt; one that came before ends the wait too
+  e1(244);                                     // hlt
+  e1(250);                                     // cli
+  e2(235, 77);                                 // jmp 9f
+  e2(137, 241);                                // 3: mov ecx, esi # 3: read model-specific register a
+  e2(15, 50);                                  // rdmsr
+  e4(551731528);                               // shl rdx, 32
+  e3(72, 9, 208);                              // or rax, rdx
+  e2(235, 64);                                 // jmp 9f
+  e3(72, 137, 200);                            // 4: mov rax, rcx # 4: write b to it
+  e3(72, 137, 202);                            // mov rdx, rcx
+  e4(552255816);                               // shr rdx, 32
+  e2(137, 241);                                // mov ecx, esi
+  e2(15, 48);                                  // wrmsr
+  e2(235, 48);                                 // jmp 9f
+  e3(15, 32, 192);                             // 5: mov rax, cr0 # 5: use page tables a; read-only pages hold for us too
+  e4(16777229); e1(0);                         // or eax, 0x10000
+  e3(15, 34, 192);                             // mov cr0, rax
+  e3(15, 34, 222);                             // mov cr3, rsi
+  e2(235, 32);                                 // jmp 9f
+  e3(15, 1, 22);                               // 6: lgdt [rsi] # 6: use descriptor tables at a and a + 16, task b
+  e4(274596111);                               // lidt [rsi + 16]
+  e3(15, 0, 217);                              // ltr cx
+  e2(235, 20);                                 // jmp 9f
+  e4(25785); e1(0);                            // 7: mov ecx, 100 # 7: random number, or 0
+  e4(4039577416);                              // 12: rdrand rax
+  e2(114, 9);                                  // jc 9f
+  e2(226, 248);                                // loop 12b
+  e2(49, 192);                                 // xor eax, eax
+  e2(235, 3);                                  // jmp 9f
+  e3(15, 32, 208);                             // 8: mov rax, cr2 # 8: address of the last page fault
+  e1(95);                                      // 9: pop rdi
+  e1(94);                                      // pop rsi
+  e1(90);                                      // pop rdx
+  e1(89);                                      // pop rcx
+  e1(91);                                      // pop rbx
+  e1(195);                                     // ret
+  // ---- faults: the number of the exception was pushed. The first core that comes here reports it. ----
+  e4(218467144); e3(1, 0, 0);                  // fault: mov rax, [rip + info + 120]
+  e4(683282416); e1(0);                        // lock bts dword ptr [rax], 0
+  e4(4279730703); e2(255, 255);                // jc stop
+  e1(89);                                      // pop rcx
+  e3(72, 137, 226);                            // mov rdx, rsp
+  e4(3236201288);                              // and rsp, -64
+  e4(1089241928);                              // sub rsp, 64
+  e4(12681544); e3(0, 0, 10);                  // add rcx, 0x0A000000
+  e4(15799807); e2(0, 0);                      // call [rip + info + 128] # rt_trap(10 << 24 | number, address of what the processor pushed)
+  e4(4294900201); e1(255);                     // jmp stop
+  // ---- every other interrupt only ends the wait ----
+  e1(80);                                      // wake: push rax
+  e4(3758141624); e1(254);                     // mov eax, 0xFEE000B0
+  e4(199); e2(0, 0);                           // mov dword ptr [rax], 0
+  e1(88);                                      // pop rax
+  e2(72, 207);                                 // iretq
+  // ---- other cores start here in 16-bit mode, copied to address 0x8000 ----
+  e1(250);                                     // low: cli
+  e2(49, 192);                                 // xor ax, ax
+  e2(142, 216);                                // mov ds, ax
+  e4(1293287695); e1(128);                     // lgdt [LOW_GDTR]
+  e4(2153619814);                              // mov eax, [LOW_TABLES]
+  e3(15, 34, 216);                             // mov cr3, eax
+  e4(102807654); e2(4, 0);                     // mov eax, 0x40620
+  e3(15, 34, 224);                             // mov cr4, eax
+  e4(8436070); e2(0, 192);                     // mov ecx, 0xC0000080
+  e4(151042150); e2(0, 0);                     // mov eax, 0x900 # long mode, no execution of data
+  e3(102, 49, 210);                            // xor edx, edx
+  e2(15, 48);                                  // wrmsr
+  e4(3389542); e2(1, 128);                     // mov eax, 0x80010033 # paging, protection, caches, read-only pages hold
+  e3(15, 34, 192);                             // mov cr0, eax
+  e2(102, 234); e4(base + 233); e2(8, 0);      // ljmpl $8, $second
+  e1(144);                                     // .balign 8
+  e4(0); e4(0);                                // gdt: .quad 0
+  e4(65535); e4(11508480);                     // .quad 0x00AF9B000000FFFF # 64-bit code
+  e2(15, 0);                                   // low_gdtr: .word 15
+  e4(32829);                                   // .long 0x8000 + gdt - low
+  e2(102, 144);                                // .balign 8
+  e2(15, 0);                                   // gdtr: .word 15
+  e4(base + 568);                              // .long gdt
+  e2(102, 144);                                // .balign 8
+}
+const AB_SECOND: i64 = 64;
+const AB_MACHINE: i64 = 236;
+const AB_FAULT: i64 = 732;
+const AB_END: i64 = 792;
+fn a_bare() {
+  let base: i64 = CBASE + CN0;
+  e4(2852127731);                              // start: mov x19, x0
+  e4(268441780);                               // adr x20, info
+  e4(3531603989);                              // mov x21, #0
+  e4(4181734018);                              // ldr x2, [x20, #96] // first table: 1 GB of devices, then 3 GB of memory, mapped to itself
+  e4(3531636771);                              // mov x3, #0x401
+  e4(4074769411);                              // movk x3, #0x0060, lsl #48
+  e4(4177526851);                              // str x3, [x2]
+  e4(3534225411);                              // mov x3, #0x40000000
+  e4(4068532387);                              // movk x3, #0x0705
+  e4(3534225412);                              // mov x4, #0x40000000
+  e4(4177527875);                              // str x3, [x2, #8]
+  e4(2332295267);                              // add x3, x3, x4
+  e4(4177528899);                              // str x3, [x2, #16]
+  e4(2332295267);                              // add x3, x3, x4
+  e4(4177529923);                              // str x3, [x2, #24]
+  e4(335544325);                               // b setup
+  e4(2852127731);                              // second: mov x19, x0 // another core: x0 = address of its stack and function
+  e4(268441268);                               // adr x20, info
+  e4(3531604021);                              // mov x21, #1
+  e4(4181726850);                              // ldr x2, [x20, #40]
+  e4(3533702656);                              // setup: mov x0, #0x300000
+  e4(3575124032);                              // msr cpacr_el1, x0 // vector registers
+  e4(3533692928);                              // mov x0, #0xFF00
+  e4(3575161344);                              // msr mair_el1, x0 // type 0 devices, type 1 memory with caches
+  e4(3532038944);                              // mov x0, #0x3519
+  e4(4071624704);                              // movk x0, #0x8080, lsl #16
+  e4(4072669248);                              // movk x0, #0x2, lsl #32
+  e4(3575128128);                              // msr tcr_el1, x0 // addresses of 39 bits, 4 KB pages
+  e4(3575128066);                              // msr ttbr0_el1, x2
+  e4(3573759903);                              // dsb sy
+  e4(3574105887);                              // tlbi vmalle1
+  e4(3573759903);                              // dsb sy
+  e4(3573759967);                              // isb
+  e4(3577221120);                              // mrs x0, sctlr_el1
+  e4(3531735201);                              // mov x1, #0x1005
+  e4(2852192256);                              // orr x0, x0, x1 // translation and caches
+  e4(3531604033);                              // mov x1, #2
+  e4(2317418496);                              // bic x0, x0, x1 // unaligned addresses are allowed
+  e4(3575123968);                              // msr sctlr_el1, x0
+  e4(3573759967);                              // isb
+  e4(4181730944);                              // ldr x0, [x20, #72]
+  e4(3575169024);                              // msr vbar_el1, x0
+  e4(4181727872);                              // ldr x0, [x20, #48]
+  e4(3573563839);                              // msr spsel, #1
+  e4(2432696351);                              // mov sp, x0 // stack for faults
+  e4(3573563583);                              // msr spsel, #0
+  e4(3573759967);                              // isb
+  e4(3036676373);                              // cbnz x21, 1f
+  e4(4181735041);                              // ldr x1, [x20, #104]
+  e4(2432696383);                              // mov sp, x1
+  e4(2853372896);                              // mov x0, x19
+  e4(4181736080);                              // ldr x16, [x20, #112]
+  e4(3594453504);                              // blr x16 // rt_start(boot information)
+  e4(3573751935);                              // stop: wfi
+  e4(402653183);                               // b stop
+  e4(2839546465);                              // 1: ldp x1, x2, [x19]
+  e4(2432696383);                              // mov sp, x1
+  e4(3594453056);                              // blr x2
+  e4(402653179);                               // b stop
+  // ---- syscall(k, a, b, c) on bare machines; all registers but x15 are kept ----
+  e4(3506504703);                              // machine: sub sp, sp, #64
+  e4(2835351520);                              // stp x0, x1, [sp]
+  e4(2835419106);                              // stp x2, x3, [sp, #16]
+  e4(2835486692);                              // stp x4, x5, [sp, #32]
+  e4(2835577832);                              // stp x8, x30, [sp, #48]
+  e4(2839807968);                              // ldp x0, x1, [sp, #64]
+  e4(2839875554);                              // ldp x2, x3, [sp, #80]
+  e4(922222688);                               // tbz x0, #31, 1f
+  e4(3556769794);                              // hvc #0 // a function of the hypervisor ("PSCI")
+  e4(335544428);                               // b 9f
+  e4(2852127716);                              // 1: mov x4, x0
+  e4(268439552);                               // adr x0, info // 0: address of the table at the end
+  e4(3019902244);                              // cbz x4, 9f
+  e4(4043310212);                              // subs x4, x4, #1
+  e4(1409286273);                              // b.ne 2f
+  e4(3573759967);                              // isb // 1: time in ticks
+  e4(3577471040);                              // mrs x0, cntvct_el0
+  e4(335544420);                               // b 9f
+  e4(4043310212);                              // 2: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 3f
+  e4(3573751903);                              // wfe // 2: wait for an event
+  e4(335544416);                               // b 9f
+  e4(4043310212);                              // 3: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 4f
+  e4(3577470976);                              // mrs x0, cntfrq_el0 // 3: ticks per second
+  e4(335544412);                               // b 9f
+  e4(4043310212);                              // 4: subs x4, x4, #1
+  e4(1409286273);                              // b.ne 5f
+  e4(3573759903);                              // dsb sy // 4: send an event to all cores
+  e4(3573751967);                              // sev
+  e4(335544407);                               // b 9f
+  e4(4043310212);                              // 5: subs x4, x4, #1
+  e4(1409286561);                              // b.ne 6f
+  e4(3573759903);                              // dsb sy // 5: use page table a. Translation is off while the tables change.
+  e4(3577221122);                              // mrs x2, sctlr_el1
+  e4(2457860163);                              // bic x3, x2, #1
+  e4(3575123971);                              // msr sctlr_el1, x3
+  e4(3573759967);                              // isb
+  e4(3575128065);                              // msr ttbr0_el1, x1
+  e4(3574105887);                              // tlbi vmalle1
+  e4(3573759903);                              // dsb sy
+  e4(3573759967);                              // isb
+  e4(3575123970);                              // msr sctlr_el1, x2
+  e4(3573759967);                              // isb
+  e4(335544393);                               // b 9f
+  e4(4043310212);                              // 6: subs x4, x4, #1
+  e4(1409286273);                              // b.ne 7f
+  e4(3575177473);                              // msr cntkctl_el1, x1 // 6: how often an event comes by itself
+  e4(3573759967);                              // isb
+  e4(335544388);                               // b 9f
+  e4(4043310212);                              // 7: subs x4, x4, #1
+  e4(1409286401);                              // b.ne 8f
+  e4(3531607172);                              // mov x4, #100 // 7: random number, or 0
+  e4(3577422848);                              // 10: mrs x0, s3_3_c2_c4_0
+  e4(1409288161);                              // b.ne 9f
+  e4(4043310212);                              // subs x4, x4, #1
+  e4(1426063265);                              // b.ne 10b
+  e4(3531603968);                              // mov x0, #0
+  e4(335544379);                               // b 9f
+  e4(4043310212);                              // 8: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 11f
+  e4(3577241600);                              // mrs x0, far_el1 // 8: address of the last fault
+  e4(335544375);                               // b 9f
+  e4(4043310212);                              // 11: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 12f
+  e4(3577233440);                              // mrs x0, elr_el1 // 9: where it happened
+  e4(335544371);                               // b 9f
+  e4(4043310212);                              // 12: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 13f
+  e4(3577218560);                              // mrs x0, id_aa64isar0_el1 // 10: what the processor can do
+  e4(335544367);                               // b 9f
+  e4(4043310212);                              // 13: subs x4, x4, #1
+  e4(1409286241);                              // b.ne 14f
+  e4(3573759903);                              // dsb sy // 11: everything written is visible to devices
+  e4(335544363);                               // b 9f
+  e4(4043310212);                              // 14: subs x4, x4, #1
+  e4(1409286497);                              // b.ne 16f
+  e4(3019899041);                              // cbz x1, 15f // 12: sleep until an interrupt comes or a ticks have passed (0: any number)
+  e4(3575374593);                              // msr cntv_tval_el0, x1
+  e4(3531604002);                              // mov x2, #1
+  e4(3575374626);                              // msr cntv_ctl_el0, x2
+  e4(3573759967);                              // isb
+  e4(3573759903);                              // 15: dsb sy
+  e4(3573751935);                              // wfi
+  e4(3575374655);                              // msr cntv_ctl_el0, xzr
+  e4(3573759967);                              // isb
+  e4(335544351);                               // b 9f
+  e4(4043310212);                              // 16: subs x4, x4, #1
+  e4(1409286497);                              // b.ne 17f
+  e4(3577269410);                              // mrs x2, s3_0_c12_c12_5 // 13: this core takes interrupts from a controller of version 3
+  e4(2990538818);                              // orr x2, x2, #1
+  e4(3575172258);                              // msr s3_0_c12_c12_5, x2
+  e4(3573759967);                              // isb
+  e4(3531612130);                              // mov x2, #255
+  e4(3575137794);                              // msr s3_0_c4_c6_0, x2
+  e4(3531604002);                              // mov x2, #1
+  e4(3575172322);                              // msr s3_0_c12_c12_7, x2
+  e4(3573759967);                              // isb
+  e4(335544339);                               // b 9f
+  e4(4043310212);                              // 17: subs x4, x4, #1
+  e4(1409286337);                              // b.ne 18f
+  e4(3573759903);                              // dsb sy // 14: interrupt 0 to all other cores, version 3
+  e4(3535806466);                              // mov x2, #0x10000000000
+  e4(3575172002);                              // msr s3_0_c12_c11_5, x2
+  e4(3573759967);                              // isb
+  e4(335544332);                               // b 9f
+  e4(4043310212);                              // 18: subs x4, x4, #1
+  e4(1409286433);                              // b.ne 19f
+  e4(3577269248);                              // mrs x0, s3_0_c12_c12_0 // 15: take the waiting interrupt and end it, version 3
+  e4(3573759903);                              // dsb sy
+  e4(2453691394);                              // and x2, x0, #0xffffff
+  e4(4044353631);                              // cmp x2, #1020
+  e4(1409286306);                              // b.hs 9f
+  e4(3575172128);                              // msr s3_0_c12_c12_1, x0
+  e4(3573759967);                              // isb
+  e4(335544322);                               // b 9f
+  e4(3577217184);                              // 19: mrs x0, mpidr_el1 // 16: number of this core
+  e4(2852127727);                              // 9: mov x15, x0
+  e4(2839545824);                              // ldp x0, x1, [sp]
+  e4(2839613410);                              // ldp x2, x3, [sp, #16]
+  e4(2839680996);                              // ldp x4, x5, [sp, #32]
+  e4(2839772136);                              // ldp x8, x30, [sp, #48]
+  e4(2432762879);                              // add sp, sp, #64
+  e4(3596551104);                              // ret
+  // ---- faults: x0 = number of the vector. The first core that comes here reports it. ----
+  e4(268435956);                               // fault: adr x20, info
+  e4(4181737089);                              // ldr x1, [x20, #120]
+  e4(2287991842);                              // 2: ldaxr w2, [x1]
+  e4(905965410);                               // cbnz w2, stop
+  e4(1384120354);                              // mov w2, #1
+  e4(2281962530);                              // stlxr w3, w2, [x1]
+  e4(905969539);                               // cbnz w3, 2b
+  e4(3533783041);                              // mov x1, #0x0A000000
+  e4(2332098560);                              // add x0, x0, x1
+  e4(3577238017);                              // mrs x1, esr_el1
+  e4(3506504703);                              // sub sp, sp, #64
+  e4(4181738128);                              // ldr x16, [x20, #128]
+  e4(3594453504);                              // blr x16 // rt_trap(10 << 24 | number, reason)
+  e4(402653041);                               // b stop
+  e4(3573751839);                              // .balign 8
+}

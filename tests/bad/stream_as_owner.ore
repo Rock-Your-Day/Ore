@@ -1,0 +1,4 @@
+//@stream_as_owner.ore
+//! E4
+//+ lib/io.ore
+fn main() -> i64 uses file { let f: own stream = open_read("x"); let n: i64 = recv(f, ""); drop(f); return 0; }

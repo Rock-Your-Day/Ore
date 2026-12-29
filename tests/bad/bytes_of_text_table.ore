@@ -1,0 +1,2 @@
+//! E40
+fn main() -> i64 uses write { region r { let a: [[u8]@r]@r = new(r, [[u8]@r], 3); let b: [u8]@r = bytes(a); b[0] = 7; } return 0; }

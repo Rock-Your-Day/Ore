@@ -1,0 +1,14 @@
+//@lm/dump_grad.ore
+// Test program: one forward and backward pass; writes loss, weights, gradients and probabilities.
+const TEXT_LEN: i64 = 1115394;
+global TEXT: [u8: TEXT_LEN] = payload;
+global LOSS: [f32: 1];
+fn main() -> i64 uses write {
+  init(88172645463325252);
+  for i in 0..N { TOK[i] = TEXT[i * 3] & 127; TGT[i] = TEXT[(i * 3) + 1] & 127; }
+  LOSS[0] = forward();
+  print(bytes(LOSS)); print(bytes(W)); print(bytes(LOGIT));
+  backward();
+  print(bytes(G));
+  return 0;
+}

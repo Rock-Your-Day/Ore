@@ -1,0 +1,90 @@
+//@lib/sort.ore
+// Sorting with a function that says whether its first argument comes before the second.
+fn up(a: i64, b: i64) -> bool { return a < b; }
+fn down(a: i64, b: i64) -> bool { return a > b; }
+fn up64(a: f64, b: f64) -> bool { return a < b; }
+fn down64(a: f64, b: f64) -> bool { return a > b; }
+// Stable: equal elements keep their order. Merges runs of 8 upwards.
+fn sort[T: type, a](x: [T]@a, before: fn(T, T) -> bool) {
+  let n: i64 = len(x);
+  var s: i64 = 0;
+  while s < n {
+    for i in (s + 1)..min(s + 8, n) {
+      let v: T = x[i];
+      var j: i64 = i;
+      while j > s { if !before(v, x[j - 1]) { break; } x[j] = x[j - 1]; j = j - 1; }
+      x[j] = v;
+    }
+    s = s + 8;
+  }
+  if n <= 8 { return; }
+  region t {
+    let y: [T]@t = new(t, [T], n);
+    var w: i64 = 8;
+    var there: bool = false;       // the runs are in y
+    while w < n {
+      if there { merge_runs(y, x, w, before); } else { merge_runs(x, y, w, before); }
+      there = !there;
+      w = w * 2;
+    }
+    if there { copy(x, y); }
+  }
+}
+fn merge_runs[T: type, a, b](x: [T]@a, y: [T]@b, w: i64, before: fn(T, T) -> bool) requires (len(x) == len(y)) {
+  let n: i64 = len(x);
+  var s: i64 = 0;
+  while s < n {
+    let m: i64 = min(s + w, n);
+    let e: i64 = min(s + (2 * w), n);
+    var i: i64 = s;
+    var j: i64 = m;
+    for k in s..e {
+      var right: bool = i >= m;
+      if (i < m) && (j < e) { right = before(x[j], x[i]); }
+      if right { y[k] = x[j]; j = j + 1; } else { y[k] = x[i]; i = i + 1; }
+    }
+    s = e;
+  }
+}
+fn reverse[T: type, a](x: [T]@a) {
+  for i in 0..len(x) / 2 { let t: T = x[i]; x[i] = x[(len(x) - 1) - i]; x[(len(x) - 1) - i] = t; }
+}
+// First position in sorted x whose element does not come before v: where v is, or would be inserted.
+fn position[T: type, a](x: [T]@a, v: T, before: fn(T, T) -> bool) -> i64 {
+  var lo: i64 = 0;
+  var hi: i64 = len(x);
+  while lo < hi {
+    let m: i64 = (lo + hi) / 2;
+    if before(x[m], v) { lo = m + 1; } else { hi = m; }
+  }
+  return lo;
+}
+// A list as a priority queue: heap_pop gives the element that comes before all others.
+fn heap_push[T: type, r](l: list [T]@r, v: T, before: fn(T, T) -> bool) {
+  push(l, v);
+  var i: i64 = len(l) - 1;
+  while i > 0 {
+    let p: i64 = (i - 1) / 2;
+    if !before(v, l[p]) { break; }
+    l[i] = l[p];
+    i = p;
+  }
+  l[i] = v;
+}
+fn heap_pop[T: type, r](l: list [T]@r, before: fn(T, T) -> bool) -> T {
+  let v: T = pop(l);
+  let n: i64 = len(l);
+  if n == 0 { return v; }
+  let top: T = l[0];
+  var i: i64 = 0;
+  while true {
+    var c: i64 = (2 * i) + 1;
+    if c >= n { break; }
+    if (c + 1) < n { if before(l[c + 1], l[c]) { c = c + 1; } }
+    if !before(l[c], v) { break; }
+    l[i] = l[c];
+    i = c;
+  }
+  l[i] = v;
+  return top;
+}

@@ -1,0 +1,26 @@
+//@bench/matmul.ore
+// f32 matrix multiply at several sizes; prints GFLOP/s (best of several runs) and a checksum.
+fn run(n: i64, reps: i64) uses write, clock {
+  region r {
+    let a: [f32]@r = new(r, [f32], n * n);
+    let b: [f32]@r = new(r, [f32], n * n);
+    let c: [f32]@r = new(r, [f32], n * n);
+    for i in 0..(n * n) { a[i] = f32((i * 7) % 13) - 6.0; b[i] = f32((i * 5) % 11) - 5.0; }
+    var best: i64 = 9223372036854775807;
+    for q in 0..reps {
+      for i in 0..(n * n) { c[i] = 0.0; }
+      let t0: i64 = clock();
+      gemm(c, a, b, n, n, n);
+      best = min(best, clock() - t0);
+    }
+    var sum: i64 = 0;
+    for i in 0..(n * n) { sum = ((sum * 31) + i64(c[i])) & 1073741823; }
+    print_int(n); print(" ");
+    print_f32(f32(((2 * n) * n) * n) / f32(best), 1); print(" ");
+    print_int(sum); print("\n");
+  }
+}
+fn main() -> i64 uses write, clock {
+  run(64, 200); run(100, 100); run(256, 40); run(512, 12); run(1000, 4); run(2000, 2);
+  return 0;
+}

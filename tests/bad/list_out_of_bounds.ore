@@ -1,0 +1,2 @@
+//! index out of bounds
+fn main() -> i64 uses write { region a { let l: list [i64]@a = new(a, list [i64]); push(l, 1); return l[len(l)]; } }

@@ -1,0 +1,13 @@
+//! trap: index out of bounds in main line 9
+fn main() -> i64 uses clock {
+  // item 0 does not end for a long time, as in a server: the failure of item 1 is reported after 10 s all the same
+  let a: [i64: 4]@static = TABLE;
+  let start: i64 = clock();
+  parallel w in 0..2 {
+    var k: i64 = 0;
+    if w == 0 { while (clock() - start) < 40000000000 { k = k + 1; } }
+    else { assert(a[w * 100] == 0); }
+  }
+  return 0;
+}
+global TABLE: [i64: 4];

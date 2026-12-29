@@ -1,0 +1,4 @@
+//@tests/bad/kernel_first_param.ore
+//! E4
+kernel fn k[a](x: f32, a: [f32]@a) { a[0] = x; }
+fn main() -> i64 { return 0; }

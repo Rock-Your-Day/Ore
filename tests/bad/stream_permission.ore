@@ -1,0 +1,4 @@
+//@stream_permission.ore
+//! E12
+//+ lib/io.ore
+fn main() -> i64 { let f: own stream = open_read("x"); drop(f); return 0; }

@@ -1,0 +1,8 @@
+//@tests/bad/double_free.ore
+fn main() -> i64 uses write {
+  let a: own [i64] = new(own, [i64], 4);
+  drop(a);
+  drop(a);
+  return 0;
+}
+//! E8

@@ -1,0 +1,36 @@
+//= 7 none 2.5 none none abc
+//= 0.001 1200.0 5000000000.0
+//= 6 3 3
+//= 3 none 9
+// types taken from the context, numbers like 1e-3, arrays passed as slices, generic values without a region
+enum Pair2[A: type, B: type]@r { Both(A, B), One(A), Nothing }
+struct Box[T: type]@r { v: T, n: i64 }
+global G: [i64: 3] = [1, 2, 3];
+fn half(x: i64) -> Option[i64] { if (x % 2) == 1 { return Option.None; } return Option.Some(x / 2); }
+fn first[r](a: [[u8]@r]@r) -> Option[[u8]@r]@r { if len(a) == 0 { return Option.None; } return Option.Some(a[0]); }
+fn show(o: Option[i64]) uses write { match o { Some(v) { print_int(v); } None { print("none"); } } }
+fn total[r](a: [i64]@r) -> i64 { var s: i64 = 0; for i in 0..len(a) { s = s + a[i]; } return s; }
+fn count_of[T: type, r](a: [T]@r) -> i64 { return len(a); }
+fn box(x: i64) -> Box[i64] { return Box(x, 1); }
+fn kind(x: i64) -> Pair2[i64, f64] { if x == 0 { return Pair2.Nothing; } if x == 1 { return Pair2.One(5); } return Pair2.Both(1, 2.5); }
+fn main() -> i64 uses write {
+  region r {
+    show(half(14)); print(" "); show(half(3)); print(" ");
+    let f: Option[f64] = Option.Some(2.5);
+    match f { Some(v) { print_f64(v, 1); } None { } } print(" ");
+    var o: Option[i64] = Option.None; show(o); print(" ");
+    o = Option.Some(1); o = Option.None; show(o); print(" ");
+    let t: [[u8]@r]@r = new(r, [[u8]@r], 1); t[0] = "abc";
+    match first(t) { Some(s) { print(s); } None { print("none"); } } print("\n");
+    let x: f64 = 1e-3; let y: f32 = 12e2; let z: f64 = 5e9;
+    print_f64(x, 3); print(" "); print_f32(y, 1); print(" "); print_f64(z, 1); print("\n");
+    let a: [i64: 3]@r = new(r, [i64: 3]);
+    print_int(total(G) + total(a)); print(" "); print_int(count_of(G)); print(" "); print_int(count_of(a)); print("\n");
+    let l: list [Option[i64]]@r = new(r, list [Option[i64]]);
+    push(l, half(6)); push(l, half(7)); push(l, Option.Some(box(9).v));
+    for i in 0..len(l) { if i > 0 { print(" "); } show(l[i]); } print("\n");
+    match kind(2) { Both(p, q) { assert((p == 1) && (q == 2.5)); } One(p) { assert(false); } Nothing { assert(false); } }
+    match kind(1) { Both(p, q) { assert(false); } One(p) { assert(p == 5); } Nothing { assert(false); } }
+  }
+  return 0;
+}

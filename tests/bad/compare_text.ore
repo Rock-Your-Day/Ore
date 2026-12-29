@@ -1,0 +1,2 @@
+//! E41
+fn main() -> i64 uses write { let a: [u8]@static = "x"; if a == "x" { return 1; } return 0; }

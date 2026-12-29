@@ -1,0 +1,22 @@
+//@tests/ok/math.ore
+//+ lib/math.ore
+fn near(a: f32, b: f32, tol: f32) -> bool { return abs(a - b) <= (tol * max(abs(b), 0.000001)); }
+fn main() -> i64 uses write {
+  assert(near(exp(1.0), 2.7182817, 0.0000003));
+  assert(near(exp(-20.5), 0.0000000012501528, 0.0000005));
+  assert(near(exp(0.0), 1.0, 0.0));
+  assert(near(ln(10.0), 2.3025851, 0.0000003));
+  assert(near(ln(0.001), -6.9077554, 0.0000003));
+  region r {
+    let x: [f32]@r = new(r, [f32], 19);
+    for i in 0..19 { x[i] = f32(i) * 0.25; }
+    softmax(x, 19);
+    var s: f32 = 0.0;
+    for i in 0..19 { s = s + x[i]; }
+    assert(near(s, 1.0, 0.000001));
+    assert(near(x[18] / x[14], exp(1.0), 0.0001));
+  }
+  print("ok\n");
+  return 0;
+}
+//= ok

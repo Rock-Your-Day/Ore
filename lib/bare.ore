@@ -1,0 +1,1289 @@
+//@lib/bare.ore
+// What takes the place of an operating system on bare machines (targets "... bare"): memory with
+// protection, faults, a clock, the other cores, disks and TCP/IP over virtio devices, as Firecracker
+// and QEMU offer them. Part of every program; what a program cannot reach is not in its image.
+//
+// The libraries make the same few calls everywhere, syscall(number, ...); here rt_syscall answers them.
+// Words on the kernel command line:  ip=ADDRESS::GATEWAY:MASK    -- ARGUMENTS OF THE PROGRAM
+// There are no interrupts except to end a wait: drivers look at their queues when the program waits.
+
+// ---- memory and protection ----
+const BARE_BIG: i64 = 2097152;
+global BARE_LINE: [u8: 4096];            // command line
+global BARE_LEN: i64;
+global BARE_RAM: [i64: 64];              // memory: from, to
+global BARE_RAMN: i64;
+global BARE_DEV: [i64: 32];              // registers of virtio devices
+global BARE_DEVN: i64;
+global BARE_CPU: [i64: 128];             // ARM: numbers of the cores
+global BARE_CPUN: i64;
+global BARE_GIC: [i64: 5];               // ARM interrupt controller: version (0 unknown), registers and their size, registers for cores and their size
+global BARE_POOL: i64;                   // next page for page tables, and their end
+global BARE_POOLEND: i64;
+global BARE_DESC: i64;                   // x86: descriptor tables
+global RT_FROM: i64;                     // the heap
+global RT_ROOM: i64;
+
+fn bare_info(i: i64) -> i64 uses sys { raw { return peek(i64, rt_machine(0) + (i * 8)); } }     // see b_info in 08_entry
+fn bare_u32(p: i64) -> i64 { raw { return peek(i32, p) & 0xffffffff; } }
+fn bare_stop[t](why: [u8]@t) uses sys { raw { log(why); log("\n"); rt_poweroff(); while true { } } }
+fn bare_page() -> i64 uses sys {
+  raw {
+    if BARE_POOL == BARE_POOLEND { bare_stop("bare: no room for page tables"); }
+    let p: i64 = BARE_POOL;
+    raw { BARE_POOL = p + 4096; rt_zero(p, 4096); }
+    return p;
+  }
+}
+// Address of the table entry for address a, where pages have 1 << low bytes (12 or 21).
+fn bare_entry(a: i64, low: i64) -> i64 uses sys {
+  raw {
+    var t: i64 = bare_info(5);
+    var shift: i64 = 39 - (9 * ARCH);
+    let keep: i64 = 0xffffffffff000;                 // bits of an entry that are an address
+    raw {
+      while shift > low {
+        let e: i64 = t + (((a >> shift) & 511) * 8);
+        let v: i64 = peek(i64, e);
+        if (v & 1) == 0 { poke(i64, e, bare_page() | 3); }
+        else if ((ARCH == 0) && ((v & 128) != 0)) || ((ARCH == 1) && ((v & 2) == 0)) {
+          // a large page becomes 512 small ones
+          let n: i64 = bare_page();
+          for i in 0..512 { if ARCH == 0 { poke(i64, n + (i * 8), (v + (i * 4096)) & -129); } else { poke(i64, n + (i * 8), (v + (i * 4096)) | 2); } }
+          poke(i64, e, n | 3);
+        }
+        t = peek(i64, e) & keep;
+        shift = shift - 9;
+      }
+    }
+    return t + (((a >> shift) & 511) * 8);
+  }
+}
+const BARE_NONE: i64 = 0; const BARE_DATA: i64 = 1; const BARE_TEXT: i64 = 2; const BARE_CODE: i64 = 3; const BARE_MMIO: i64 = 4;
+// Memory [from, to) is data that cannot run, read-only text, code that cannot change, a device, or not there at all.
+fn bare_map(from: i64, to: i64, kind: i64) uses sys {
+  raw {
+    var f: i64 = 0;
+    if ARCH == 0 {
+      let never: i64 = 1 << 63;                       // never executable
+      if kind == BARE_DATA { f = 99 | never; } if kind == BARE_TEXT { f = 33 | never; } if kind == BARE_CODE { f = 33; } if kind == BARE_MMIO { f = 123 | never; }
+    } else {
+      let never: i64 = 3 << 53;
+      if kind == BARE_DATA { f = 1797 | never; } if kind == BARE_TEXT { f = 1925 | never; } if kind == BARE_CODE { f = 1925 | (1 << 54); } if kind == BARE_MMIO { f = 1025 | never; }
+    }
+    var a: i64 = from & -4096;
+    raw {
+      while a < to {
+        if ((a & (BARE_BIG - 1)) == 0) && ((to - a) >= BARE_BIG) {
+          if f == 0 { poke(i64, bare_entry(a, 21), 0); } else { poke(i64, bare_entry(a, 21), (a | f) | (128 * (1 - ARCH))); }
+          a = a + BARE_BIG;
+        } else {
+          if f == 0 { poke(i64, bare_entry(a, 12), 0); } else { poke(i64, bare_entry(a, 12), (a | f) | (2 * ARCH)); }
+          a = a + 4096;
+        }
+      }
+    }
+  }
+}
+fn bare_mapped() uses sys { raw { let _: i64 = rt_machine(5, bare_info(5)); } }       // the changes above hold from now on
+fn bare_ram(from: i64, size: i64) {
+  // the first megabyte of a PC has too many other uses
+  var a: i64 = (from + 4095) & -4096;
+  if ARCH == 0 { a = max(a, 1048576); }
+  let z: i64 = (from + size) & -4096;
+  if (z > a) && (BARE_RAMN < 32) { raw { BARE_RAM[BARE_RAMN * 2] = a; BARE_RAM[(BARE_RAMN * 2) + 1] = z; BARE_RAMN = BARE_RAMN + 1; } }
+}
+fn bare_line(p: i64) { raw { var n: i64 = 0; while (n < 4095) && (peek(u8, p + n) != 0) { BARE_LINE[n] = peek(u8, p + n); n = n + 1; } BARE_LEN = n; } }
+fn bare_be32(p: i64) -> i64 { raw { return ((peek(u8, p) << 24) | (peek(u8, p + 1) << 16)) | ((peek(u8, p + 2) << 8) | peek(u8, p + 3)); } }
+fn bare_is[t](p: i64, n: i64, t: [u8]@t) -> bool { raw { return (n >= len(t)) && equal(forge([u8]@static, p, len(t)), t); } }
+// ARM: memory, cores, devices and command line from the device tree.
+fn bare_tree(tree: i64) {
+  raw {
+    var p: i64 = tree + bare_be32(tree + 8);
+    let names: i64 = tree + bare_be32(tree + 12);
+    var reg: i64 = 0; var size: i64 = 0; var kind: i64 = 0;
+    while true {
+      let k: i64 = bare_be32(p);
+      p = p + 4;
+      if k == 3 {
+        let n: i64 = bare_be32(p);
+        let name: i64 = names + bare_be32(p + 4);
+        p = p + 8;
+        if bare_is(name, 4, "reg\0") { reg = p; size = n; }
+        if bare_is(name, 12, "device_type\0") { if bare_is(p, n, "memory\0") { kind = 1; } if bare_is(p, n, "cpu\0") { kind = 2; } }
+        if bare_is(name, 11, "compatible\0") && bare_is(p, n, "virtio,mmio\0") { kind = 3; }
+        if bare_is(name, 11, "compatible\0") && (bare_is(p, n, "arm,cortex-a15-gic\0") || bare_is(p, n, "arm,gic-400\0")) { kind = 4; }
+        if bare_is(name, 11, "compatible\0") && bare_is(p, n, "arm,gic-v3\0") { kind = 5; }
+        if bare_is(name, 9, "bootargs\0") { bare_line(p); }
+        p = p + ((n + 3) & -4);
+      }
+      else {
+        // a node ends or another one starts: what was it?
+        if (kind != 0) && (reg != 0) {
+          var at: i64 = bare_be32(reg);
+          if size >= 8 { at = (at << 32) | bare_be32(reg + 4); }
+          if kind == 1 { for i in 0..(size / 16) { let r: i64 = reg + (i * 16); bare_ram((bare_be32(r) << 32) | bare_be32(r + 4), (bare_be32(r + 8) << 32) | bare_be32(r + 12)); } }
+          if (kind == 2) && (BARE_CPUN < 128) { BARE_CPU[BARE_CPUN] = at; BARE_CPUN = BARE_CPUN + 1; }
+          if (kind >= 4) && (size >= 32) { BARE_GIC[0] = kind - 2; for i in 0..4 { BARE_GIC[i + 1] = (bare_be32(reg + (i * 8)) << 32) | bare_be32((reg + (i * 8)) + 4); } }
+          if (kind == 3) && ((BARE_DEVN < 32) && (bare_u32(at + 8) != 0)) { BARE_DEV[BARE_DEVN] = at; BARE_DEVN = BARE_DEVN + 1; }
+        }
+        reg = 0; kind = 0;
+        if k == 1 { while peek(u8, p) != 0 { p = p + 1; } p = (p + 4) & -4; }
+        else if (k != 2) && (k != 4) { return; }
+      }
+    }
+  }
+}
+fn bare_digits(i0: i64, base: i64) -> i64 {
+  // number in the command line from place i0 on; stops at any other character
+  var v: i64 = 0; var i: i64 = i0;
+  while i < BARE_LEN {
+    var d: i64 = BARE_LINE[i] | 32;
+    if (d >= '0') && (d <= '9') { d = d - '0'; } else if (d >= 'a') && (d <= 'f') { d = d - 87; } else { d = 99; }
+    if (d >= base) || (v > 1152921504606846975) { break; }
+    v = (v * base) + d;
+    i = i + 1;
+  }
+  return v;
+}
+// Where the n-th word that starts with t goes on after it, or -1. Words after "--" belong to the program.
+fn bare_word[t](t: [u8]@t, n: i64) -> i64 {
+  var left: i64 = n;
+  for i in 0..BARE_LEN {
+    if ((i == 0) || (BARE_LINE[max(i, 1) - 1] == ' ')) && ((i + len(t)) <= BARE_LEN) {
+      if equal(sub(BARE_LINE, i, len(t)), t) { if left == 0 { return i + len(t); } left = left - 1; }
+    }
+  }
+  return -1;
+}
+fn bare_start(boot: i64) uses sys {
+  raw {
+    if ARCH == 0 {
+      if bare_u32(boot) == 0x336ec578 {                 // PVH
+        let map: i64 = peek(i64, boot + 40);
+        for i in 0..bare_u32(boot + 48) { let e: i64 = map + (i * 24); if bare_u32(e + 16) == 1 { bare_ram(peek(i64, e), peek(i64, e + 8)); } }
+        if peek(i64, boot + 24) != 0 { bare_line(peek(i64, boot + 24)); }
+      } else {                                         // Linux boot protocol
+        for i in 0..peek(u8, boot + 0x1e8) { let e: i64 = (boot + 0x2d0) + (i * 20); if bare_u32(e + 16) == 1 { bare_ram(peek(i64, e), peek(i64, e + 8)); } }
+        if bare_u32(boot + 0x228) != 0 { bare_line(bare_u32(boot + 0x228)); }
+      }
+      var n: i64 = 0;
+      while n < 32 {
+        // virtio_mmio.device=512@0xfeb00e00:12
+        var i: i64 = bare_word("virtio_mmio.device=", n);
+        if i < 0 { break; }
+        while (i < BARE_LEN) && (BARE_LINE[i] != '@') { i = i + 1; }
+        BARE_DEV[n] = bare_digits(i + 3, 16);
+        n = n + 1;
+      }
+      BARE_DEVN = n;
+    }
+    else {
+      if bare_be32(0x40000000) != 0xd00dfeed { bare_stop("bare: no description of the machine"); }
+      bare_tree(0x40000000);
+    }
+    // page tables right after the program, then the heap: the largest block of memory that is left
+    var total: i64 = 0;
+    for i in 0..BARE_RAMN { total = total + (BARE_RAM[(i * 2) + 1] - BARE_RAM[i * 2]); }
+    BARE_POOL = bare_info(4);
+    BARE_POOLEND = BARE_POOL + (((total >> 30) + 192) * 4096);
+    var home: bool = false;
+    for i in 0..BARE_RAMN {
+      var a: i64 = BARE_RAM[i * 2]; let z: i64 = BARE_RAM[(i * 2) + 1];
+      if (a <= bare_info(0)) && (z >= BARE_POOLEND) { a = BARE_POOLEND; home = true; }
+      if (z - a) > RT_ROOM { RT_FROM = a; RT_ROOM = z - a; }
+    }
+    if !home { bare_stop("bare: not enough memory"); }
+    rt_zero(bare_info(5), 4096);
+    for i in 0..BARE_RAMN { bare_map(BARE_RAM[i * 2], BARE_RAM[(i * 2) + 1], BARE_DATA); }
+    bare_map(bare_info(0), bare_info(1), BARE_CODE);
+    bare_map(bare_info(1), bare_info(2), BARE_NONE);
+    bare_map(bare_info(2), bare_info(3), BARE_TEXT);
+    for i in 0..BARE_DEVN { bare_map(BARE_DEV[i], BARE_DEV[i] + 1, BARE_MMIO); }
+    if ARCH == 0 {
+      bare_map(BARE_APIC, BARE_APIC + 4096, BARE_MMIO);
+      let _: i64 = rt_machine(4, 0xc0000080, rt_machine(3, 0xc0000080) | 2048);       // pages may forbid execution
+    }
+    else {
+      bare_map(0x9000000, 0x9001000, BARE_MMIO);                                // serial line
+      if BARE_GIC[0] != 0 { for i in 0..2 { bare_map(BARE_GIC[(i * 2) + 1], BARE_GIC[(i * 2) + 1] + BARE_GIC[(i * 2) + 2], BARE_MMIO); } }
+    }
+    bare_mapped();
+    if ARCH == 0 { bare_faults(); }
+    bare_core();
+    let seed: i64 = rt_machine(7);
+    if seed != 0 { RT_SEED = seed; }
+    // the words after "--" become the arguments of the program
+    let v: i64 = rt_take(4096);
+    poke(i64, v + 8, addr_ro("ore\0"));
+    var count: i64 = 1;
+    var i: i64 = bare_word("--", 0);
+    while (i >= 0) && ((i < BARE_LEN) && (count < 500)) {
+      if BARE_LINE[i] == ' ' { BARE_LINE[i] = 0; i = i + 1; }
+      else {
+        if !bare_is(addr(BARE_LINE) + i, 4095 - i, "virtio_mmio.device=") { poke(i64, (v + 8) + (count * 8), addr(BARE_LINE) + i); count = count + 1; }
+        while (i < BARE_LEN) && (BARE_LINE[i] != ' ') { i = i + 1; }
+      }
+    }
+    poke(i64, v, count);
+    RT_SP = v;
+  }
+}
+
+// ---- faults, waiting and the other cores ----
+const BARE_APIC: i64 = 0xfee00000;       // x86: registers of the interrupt controller of each core
+fn bare_faults() uses sys {
+  raw {
+    // 256 interrupt entries, segment table with one task per core, the task: only says which stack faults use
+    let d: i64 = rt_alloc(8192);
+    let g: i64 = d + 4096;
+    let t: i64 = d + 7168;
+    for i in 0..256 {
+      var to: i64 = bare_info(9); var stack: i64 = 0;
+      if i < 32 { to = bare_info(8) + (i * 8); stack = 1; }
+      poke(i64, d + (i * 16), (((to & 65535) | (8 << 16)) | (stack << 32)) | ((0x8e << 40) | (((to >> 16) & 65535) << 48)));
+      poke(i64, (d + (i * 16)) + 8, to >> 32);
+    }
+    poke(i64, g + 8, 0xaf9b000000ffff);
+    for i in 0..128 {
+      poke(i64, (g + 16) + (i * 16), (103 | ((t & 0xffffff) << 16)) | ((0x89 << 40) | (((t >> 24) & 255) << 56)));
+      poke(i64, (g + 24) + (i * 16), t >> 32);
+    }
+    poke(i64, t + 36, bare_info(6));
+    poke(i32, t + 100, 104 << 16);
+    poke(i32, d + 7936, 0x80f | ((g & 65535) << 16)); poke(i64, d + 7940, g >> 16);
+    poke(i32, d + 7952, 0xfff | ((d & 65535) << 16)); poke(i64, d + 7956, d >> 16);
+    BARE_DESC = d + 7936;
+    if ARCH == 0 { outb(0x21, 255); outb(0xa1, 255); }                     // the old interrupt controller stays silent
+  }
+}
+fn bare_core() uses sys {
+  // settings that every core has of its own
+  raw {
+    if ARCH == 0 {
+      let _: i64 = rt_machine(6, BARE_DESC, 16 + (rt_me() * 16));
+      poke(i32, BARE_APIC + 0xf0, 0x1ff);                 // on
+      poke(i32, BARE_APIC + 0x80, 0);
+      poke(i32, BARE_APIC + 0x350, 0x10000); poke(i32, BARE_APIC + 0x360, 0x10000);
+      poke(i32, BARE_APIC + 0x3e0, 11);                  // timer: once, entry 32
+      poke(i32, BARE_APIC + 0x320, 32);
+    } else {
+      // an event about every 100 microseconds ends waits
+      var k: i64 = 0;
+      while (k < 15) && (((2 << k) * 10000) < rt_machine(3)) { k = k + 1; }
+      let _: i64 = rt_machine(6, (k << 4) | 4);
+      // interrupts end sleep, and are never taken as such: 27 is the timer, 0 comes from other cores
+      let d: i64 = BARE_GIC[1]; var r: i64 = d; let c: i64 = BARE_GIC[3];
+      if BARE_GIC[0] == 2 { poke(i32, d, 1); poke(i32, c + 4, 255); poke(i32, c, 1); }
+      if BARE_GIC[0] == 3 {
+        poke(i32, d, 0x13);
+        let me: i64 = rt_machine(16); let mine: i64 = (me & 0xffffff) | ((me >> 8) & 0xff000000);
+        r = c;
+        while (lshr(peek(i64, r + 8), 32) != mine) && ((peek(i64, r + 8) & 16) == 0) { r = (r + 0x20000) + ((peek(i64, r + 8) & 2) * 0x10000); }
+        poke(i32, r + 20, bare_u32(r + 20) & -3);
+        while (bare_u32(r + 20) & 4) != 0 { pause(); }
+        r = r + 0x10000;
+        poke(i32, r + 0x80, -1);
+        let _: i64 = rt_machine(13);
+      }
+      if BARE_GIC[0] != 0 { poke(i32, r + 0x400, 0); poke(i32, r + 0x418, 0); poke(i32, r + 0x100, 0x8000001); }
+    }
+  }
+}
+fn bare_nap(ticks: i64) uses sys {
+  // ARM: until an interrupt comes, or this many ticks have passed if not 0
+  raw {
+    if BARE_GIC[0] == 0 { let _: i64 = rt_machine(2); return; }
+    let _: i64 = rt_machine(12, ticks);
+    if BARE_GIC[0] == 3 { let _: i64 = rt_machine(15); }
+    else { let i: i64 = bare_u32(BARE_GIC[3] + 12); if (i & 1023) < 1020 { poke(i32, BARE_GIC[3] + 16, i); } }
+  }
+}
+// Rests for a moment: k times 0.1 ms (more if the timer of an x86 machine is slow).
+fn bare_rest(k: i64) uses sys {
+  raw {
+    if ARCH == 0 { poke(i32, BARE_APIC + 0x380, k * 100000); let _: i64 = rt_machine(2); }
+    else { bare_nap((rt_machine(3) * k) / 10000); }
+  }
+}
+fn bare_sleep(w: i64, v: i64) uses sys { raw { while bare_u32(w) == (v & 0xffffffff) { if ARCH == 0 { let _: i64 = rt_machine(2); } else { bare_nap(0); } } } }
+fn bare_wake() uses sys {
+  raw {
+    if ARCH == 0 { poke(i32, BARE_APIC + 0x300, 0xc4021); while (peek(i32, BARE_APIC + 0x300) & 4096) != 0 { pause(); } }
+    else if BARE_GIC[0] == 2 { let _: i64 = rt_machine(11); poke(i32, BARE_GIC[1] + 0xf00, 0x1000000); }
+    else if BARE_GIC[0] == 3 { let _: i64 = rt_machine(14); }
+    else { let _: i64 = rt_machine(4); }
+  }
+}
+fn bare_loghex(v: i64) { log("0x"); var s: i64 = 60; while (s > 0) && (lshr(v, s) == 0) { s = s - 4; } while s >= 0 { log(sub("0123456789abcdef", lshr(v, s) & 15, 1)); s = s - 4; } }
+fn bare_fault(kind: i64, x: i64) uses sys {
+  raw {
+    let at: i64 = rt_machine(8);
+    var from: i64 = x;
+    if ARCH == 1 { from = rt_machine(9); } else { let has: bool = (kind == 8) || (((kind >= 10) && (kind <= 14)) || (kind == 17)); from = peek(i64, x + (8 * i64(has))); }
+    log("trap: ");
+    if (at >= RT_JOB[88]) && (at < RT_JOB[89]) { log("stack overflow in a parallel block"); }
+    else { log("fault "); if ARCH == 0 { rt_lognum(kind); } else { rt_lognum(lshr(x, 26) & 63); } log(", address "); bare_loghex(at); }
+    log(", at "); bare_loghex(from); log("\n");
+    rt_poweroff();
+  }
+}
+fn bare_ticks() -> i64 uses sys { raw { return rt_machine(1); } }
+fn bare_cores() -> i64 uses sys {
+  // starts every other core in rt_helper; returns how many came
+  raw {
+    var most: i64 = 1;
+    while (most < 127) && (((most + 1) * 0x2000000) <= RT_ROOM) { most = (most * 2) + 1; }       // 3% of the memory at most
+    let s: i64 = (rt_take((most * RT_STACK) + 4096) + 4095) & -4096;
+    RT_JOB[88] = s;
+    RT_JOB[89] = s + (most * RT_STACK);
+    for i in 0..most { bare_map(s + (i * RT_STACK), (s + (i * RT_STACK)) + 131072, BARE_NONE); }
+    var asked: i64 = 0;
+    if ARCH == 0 {
+      let c: i64 = rt_alloc(64);
+      poke(i64, c + 8, s); poke(i64, c + 16, RT_STACK); poke(i64, c + 24, most); poke(i64, c + 32, entry(rt_helper));
+      let n: i64 = bare_info(10);
+      bare_map(0x8000, 0x9000, BARE_DATA);
+      bare_mapped();
+      rt_copy(0x8000, bare_info(7), n);
+      poke(i64, 0x8000 + n, c);
+      poke(i64, 0x8008 + n, bare_info(5));
+      bare_map(0x8000, 0x9000, BARE_CODE);
+      bare_mapped();
+      // INIT to all others, then twice the page to start at
+      for i in 0..3 {
+        if i == 0 { poke(i32, BARE_APIC + 0x300, 0xc4500); } else { poke(i32, BARE_APIC + 0x300, 0xc4608); }
+        let t: i64 = bare_ticks();
+        while (bare_ticks() - t) < 1000000 { pause(); }
+      }
+      asked = most;
+    } else {
+      bare_mapped();
+      for i in 0..BARE_CPUN {
+        if asked < most {
+          let c: i64 = rt_take(16);
+          poke(i64, c, (s + ((asked + 1) * RT_STACK)) - 64);
+          poke(i64, c + 8, entry(rt_helper));
+          if rt_machine(0xc4000003, BARE_CPU[i], bare_info(7), c) == 0 { asked = asked + 1; }      // fails for this core
+        }
+      }
+    }
+    // on x86 nobody says how many there are: wait until no more have come for 5 ms. A core that is
+    // later still joins at the next parallel block.
+    var t: i64 = bare_clock(); var seen: i64 = 1;
+    while ((bare_clock() - t) < 5000000) && ((RT_JOB[1] - 1) < asked) {
+      let n: i64 = atomic_add(addr(RT_JOB) + 8, 0);
+      if n != seen { seen = n; t = bare_clock(); }
+      pause();
+    }
+    return seen - 1;
+  }
+}
+global BARE_HZ: i64;                     // ticks per second
+global BARE_T0: i64;
+fn bare_pit() -> i64 { raw { if ARCH == 0 { outb(0x43, 0); let a: i64 = inb(0x40); return a | (inb(0x40) << 8); } } return 0; }
+fn bare_clock() -> i64 uses sys {
+  // nanoseconds since the first call
+  raw {
+    if BARE_HZ == 0 {
+      if ARCH == 1 { BARE_HZ = rt_machine(3); }
+      if ARCH == 0 {
+        // measured for 5 ms against the timer that every PC has: 1193182 steps per second
+        outb(0x43, 52); outb(0x40, 0); outb(0x40, 0);
+        let a: i64 = bare_pit(); let t: i64 = bare_ticks();
+        var steps: i64 = 0; var z: i64 = t;
+        while steps < 5966 { steps = (a - bare_pit()) & 65535; z = bare_ticks(); if (z - t) > 10000000000 { bare_stop("bare: no timer"); } }
+        BARE_HZ = ((z - t) * 1193182) / steps;
+      }
+      BARE_T0 = bare_ticks();
+    }
+    let d: i64 = bare_ticks() - BARE_T0;
+    return ((d / BARE_HZ) * 1000000000) + (((d % BARE_HZ) * 1000000000) / BARE_HZ);
+  }
+}
+
+// ---- virtio ----
+// Queues: 0 network in, 1 network out, 2 to 5 disks. Fields:
+const BQ_DESC: i64 = 0; const BQ_AVAIL: i64 = 1; const BQ_USED: i64 = 2; const BQ_SIZE: i64 = 3; const BQ_SEEN: i64 = 4; const BQ_ADDED: i64 = 5;
+const BQ_DEV: i64 = 6; const BQ_NR: i64 = 7; const BQ_MEM: i64 = 8;
+global BARE_Q: [i64: 96];
+fn bare_order() uses sys { raw { if ARCH == 1 { let _: i64 = rt_machine(11); } } }        // what was written before is seen before
+// The n-th device of a kind (1 network, 2 disk), or 0.
+fn bare_find(kind: i64, n: i64) -> i64 {
+  var left: i64 = n;
+  for i in 0..BARE_DEVN {
+    let d: i64 = BARE_DEV[i];
+    if (bare_u32(d) == 0x74726976) && (bare_u32(d + 8) == kind) {
+      if left == 0 { if bare_u32(d + 4) != 2 { log("bare: a virtio device of the old kind (version 1) is not supported\n"); return 0; } return d; }
+      left = left - 1;
+    }
+  }
+  return 0;
+}
+fn bare_set(d: i64, r: i64, v: i64) { raw { poke(i32, d + r, v); } }
+fn bare_begin(d: i64, want: i64) -> bool uses sys {
+  raw {
+    bare_set(d, 0x70, 0);
+    while bare_u32(d + 0x70) != 0 { pause(); }
+    bare_set(d, 0x70, 1); bare_set(d, 0x70, 3);
+    bare_set(d, 0x14, 1);
+    if (bare_u32(d + 0x10) & 1) == 0 { return false; }
+    bare_set(d, 0x14, 0);
+    let have: i64 = bare_u32(d + 0x10);
+    bare_set(d, 0x24, 0); bare_set(d, 0x20, have & want);
+    bare_set(d, 0x24, 1); bare_set(d, 0x20, 1);
+    bare_set(d, 0x70, 11);
+    return (bare_u32(d + 0x70) & 8) != 0;
+  }
+}
+fn bare_queue(q: i64, d: i64, nr: i64) uses sys {
+  raw {
+    bare_set(d, 0x30, nr);
+    let n: i64 = min(256, bare_u32(d + 0x34));
+    if n < 64 { bare_stop("bare: device without room for requests"); }
+    let m: i64 = rt_alloc(32 * n);
+    let f: i64 = q * 16;
+    BARE_Q[f + BQ_DESC] = m; BARE_Q[f + BQ_AVAIL] = m + (16 * n); BARE_Q[f + BQ_USED] = m + (20 * n);
+    BARE_Q[f + BQ_SIZE] = n; BARE_Q[f + BQ_DEV] = d; BARE_Q[f + BQ_NR] = nr;
+    BARE_Q[f + BQ_USED] = (BARE_Q[f + BQ_USED] + 15) & -16;
+    bare_set(d, 0x38, n);
+    for i in 0..3 { let a: i64 = BARE_Q[f + i]; bare_set(d, 0x80 + (i * 16), a & 0xffffffff); bare_set(d, 0x84 + (i * 16), a >> 32); }
+    bare_set(d, 0x44, 1);
+  }
+}
+fn bare_desc(q: i64, i: i64, a: i64, n: i64, flags: i64, next: i64) {
+  raw { let e: i64 = BARE_Q[(q * 16) + BQ_DESC] + (i * 16); poke(i64, e, a); poke(i32, e + 8, n); poke(i32, e + 12, flags | (next << 16)); }
+}
+fn bare_give(q: i64, i: i64) uses sys {
+  // hands descriptor i to the device
+  raw {
+    let f: i64 = q * 16;
+    let a: i64 = BARE_Q[f + BQ_AVAIL];
+    let e: i64 = (a + 4) + ((BARE_Q[f + BQ_ADDED] & (BARE_Q[f + BQ_SIZE] - 1)) * 2);
+    poke(u8, e, i); poke(u8, e + 1, i >> 8);
+    bare_order();
+    BARE_Q[f + BQ_ADDED] = (BARE_Q[f + BQ_ADDED] + 1) & 65535;
+    poke(i32, a, 1 | (BARE_Q[f + BQ_ADDED] << 16));             // 1: no interrupts, please
+  }
+}
+fn bare_notify(q: i64) uses sys { raw { bare_order(); bare_set(BARE_Q[(q * 16) + BQ_DEV], 0x50, BARE_Q[(q * 16) + BQ_NR]); } }
+// The next descriptor the device is done with | bytes written << 32, or -1.
+fn bare_done(q: i64) -> i64 uses sys {
+  raw {
+    let f: i64 = q * 16;
+    let u: i64 = BARE_Q[f + BQ_USED];
+    if (bare_u32(u) >> 16) == BARE_Q[f + BQ_SEEN] { return -1; }
+    bare_order();
+    let e: i64 = (u + 4) + ((BARE_Q[f + BQ_SEEN] & (BARE_Q[f + BQ_SIZE] - 1)) * 8);
+    BARE_Q[f + BQ_SEEN] = (BARE_Q[f + BQ_SEEN] + 1) & 65535;
+    return (bare_u32(e) & (BARE_Q[f + BQ_SIZE] - 1)) | (bare_u32(e + 4) << 32);
+  }
+}
+
+// ---- disks ----
+// The files of a bare machine are its disks, whole and read only: /dev/vda, /dev/vdb, /dev/vdc, /dev/vdd.
+global BARE_FILE: [i64: 24];             // open ones: disk + 1, place, bytes
+fn bare_open(path: i64, flags: i64) -> i64 uses sys {
+  raw {
+    if (BARE_SHUT & 1) != 0 { return -13; }
+    let d: i64 = peek(u8, path + (7 * i64(bare_is(path, 7, "/dev/vd")))) - 'a';
+    if !bare_is(path, 7, "/dev/vd") || (((d < 0) || (d > 3)) || (peek(u8, path + 8) != 0)) { return -2; }
+    if (flags & 3) != 0 { return -30; }
+    let base: i64 = bare_find(2, d);
+    if base == 0 { return -2; }
+    var h: i64 = 0;
+    while BARE_FILE[h * 3] != 0 { h = h + 1; if h == 8 { return -24; } }
+    let q: i64 = 2 + d;
+    if BARE_Q[(q * 16) + BQ_DEV] == 0 {
+      if !bare_begin(base, 0) { return -5; }
+      bare_queue(q, base, 0);
+      bare_set(base, 0x70, 15);
+      BARE_Q[(q * 16) + BQ_MEM] = rt_take(1024);
+    }
+    BARE_FILE[h * 3] = d + 1;
+    BARE_FILE[(h * 3) + 1] = 0;
+    BARE_FILE[(h * 3) + 2] = (bare_u32(base + 0x100) | (bare_u32(base + 0x104) << 32)) * 512;
+    return 8 + h;
+  }
+}
+// n bytes from a place on the disk; both are multiples of 512, n is 16 MB at most.
+fn bare_fetch(q: i64, from: i64, to: i64, n: i64) -> i64 uses sys {
+  raw {
+    let m: i64 = BARE_Q[(q * 16) + BQ_MEM];
+    let parts: i64 = (n + 1048575) / 1048576;
+    for i in 0..parts {
+      let h: i64 = m + (i * 32);
+      poke(i64, h, 0); poke(i64, h + 8, (from / 512) + (i * 2048)); poke(u8, h + 16, 255);
+      bare_desc(q, i * 3, h, 16, 1, (i * 3) + 1);
+      bare_desc(q, (i * 3) + 1, to + (i * 1048576), min(1048576, n - (i * 1048576)), 3, (i * 3) + 2);
+      bare_desc(q, (i * 3) + 2, h + 16, 1, 2, 0);
+      bare_give(q, i * 3);
+    }
+    bare_notify(q);
+    var left: i64 = parts; var k: i64 = 0;
+    while left > 0 { if bare_done(q) >= 0 { left = left - 1; } else { k = k + 1; if k < 2000 { pause(); } else { bare_rest(1); } } }
+    for i in 0..parts { if peek(u8, (m + (i * 32)) + 16) != 0 { return -5; } }
+    return 0;
+  }
+}
+fn bare_read(h: i64, to: i64, want: i64) -> i64 uses sys {
+  raw {
+    let f: i64 = h * 3;
+    let at: i64 = BARE_FILE[f + 1];
+    var n: i64 = min(want, BARE_FILE[f + 2] - at);
+    if n <= 0 { return 0; }
+    let q: i64 = 1 + BARE_FILE[f];
+    if ((at & 511) == 0) && (n >= 512) {
+      n = min(n & -512, 16777216);
+      let e: i64 = bare_fetch(q, at, to, n);
+      if e < 0 { return e; }
+    } else {
+      // part of a block
+      let b: i64 = BARE_Q[(q * 16) + BQ_MEM] + 512;
+      let e: i64 = bare_fetch(q, at & -512, b, 512);
+      if e < 0 { return e; }
+      n = min(n, 512 - (at & 511));
+      rt_copy(to, b + (at & 511), n);
+    }
+    BARE_FILE[f + 1] = at + n;
+    return n;
+  }
+}
+
+// ---- network: Ethernet, ARP, IPv4, ICMP echo, TCP ----
+// Everything that arrives comes from outside: it is read through slices, so a mistake here stops the
+// machine instead of touching other memory. No fragments, no options but the segment size, one address.
+global BARE_NET: i64;                    // 0 not started, 1 works, or the error
+global BARE_SHUT: i64;                   // given up: 1 disks, 2 new ports and calls
+global BARE_MAC: i64; global BARE_IP: i64; global BARE_GATE: i64; global BARE_MASK: i64;
+global BARE_NEAR: i64; global BARE_NEARMAC: i64;          // last answer to our ARP questions
+global BARE_BUSY: [u8: 256];             // frames the device is still sending
+global BARE_KEY: [i64: 2];               // secret for the first sequence numbers
+global BARE_CHECKED: i64;                // when timers were looked at
+global BARE_COUNT: i64;                  // connections so far
+global BARE_LOCK: [i64: 1];
+global BARE_ASKED: [i64: 512];           // who asked for a connection lately: address and port, when
+// Connections: 64 of 48 words
+const BT_SIZE: i64 = 48; const BT_ALL: i64 = 3072;
+const BT_STATE: i64 = 0;     // 0 free, 1 socket, 2 listening, 3 connecting, 4 open
+const BT_OWNER: i64 = 1;     // 0 waits for accept, 1 the program, 2 nobody any more
+const BT_IP: i64 = 2; const BT_PORT: i64 = 3; const BT_MAC: i64 = 4; const BT_MINE: i64 = 5;      // the other side; our port
+const BT_NEXT: i64 = 6; const BT_HAVE: i64 = 7; const BT_FROM: i64 = 8;     // receiving: next number expected; bytes waiting and where they start
+const BT_EDGE: i64 = 9; const BT_ENDED: i64 = 10;      // end of the room we announced; 1 when the other side has ended
+const BT_UNA: i64 = 11; const BT_SENT: i64 = 12; const BT_MOST: i64 = 13;   // sending: first number not confirmed, next to send, highest sent
+const BT_LEFT: i64 = 14; const BT_START: i64 = 15;     // bytes from UNA on in the buffer and where they start
+const BT_WND: i64 = 16; const BT_CWND: i64 = 17; const BT_SLOW: i64 = 18; const BT_MSS: i64 = 19;
+const BT_END: i64 = 20;      // 1: the end is to be sent after the last byte
+const BT_ERR: i64 = 21; const BT_DUE: i64 = 22; const BT_RTO: i64 = 23; const BT_TRIES: i64 = 24; const BT_DUPS: i64 = 25;
+const BT_ACK: i64 = 26;      // 1: something to confirm
+const BT_IN: i64 = 27; const BT_OUT: i64 = 28;         // buffers of 64 KB
+const BT_RLIM: i64 = 29; const BT_SLIM: i64 = 30;      // time limits
+const BT_NR: i64 = 31; const BT_TIMED: i64 = 32; const BT_TIMEDAT: i64 = 33; const BT_RTT: i64 = 34; const BT_GONE: i64 = 35;
+const BT_EARLY: i64 = 36;    // up to four pieces that came before their turn: first number, number after the last
+const BT_FRESH: i64 = 44; const BT_TELL: i64 = 45;      // the piece that came last; 1 if the other side wants to know about pieces
+global BARE_T: [i64: BT_ALL];
+const BARE_BUF: i64 = 65536;
+
+fn bare_get16[p](p: [u8]@p, i: i64) -> i64 { return (p[i] << 8) | p[i + 1]; }
+fn bare_get32[p](p: [u8]@p, i: i64) -> i64 { return (bare_get16(p, i) << 16) | bare_get16(p, i + 2); }
+fn bare_put16[p](p: [u8]@p, i: i64, v: i64) { p[i] = v >> 8; p[i + 1] = v; }
+fn bare_put32[p](p: [u8]@p, i: i64, v: i64) { bare_put16(p, i, v >> 16); bare_put16(p, i + 2, v); }
+fn bare_get48[p](p: [u8]@p, i: i64) -> i64 { return (bare_get16(p, i) << 32) | bare_get32(p, i + 2); }
+fn bare_put48[p](p: [u8]@p, i: i64, v: i64) { bare_put16(p, i, v >> 32); bare_put32(p, i + 2, v); }
+fn bare_gap(a: i64, b: i64) -> i64 { return ((a - b) << 32) >> 32; }           // a - b for numbers that wrap at 2^32
+fn bare_sum[p](p: [u8]@p, start: i64) -> i64 {
+  // Internet checksum of p, with 'start' added; 0 if p contains its right checksum
+  var s: i64 = start;
+  let n: i64 = len(p) & -2;
+  for i in 0..n step 2 { s = s + bare_get16(p, i); }
+  if n < len(p) { s = s + (p[n] << 8); }
+  while s > 65535 { s = (s & 65535) + (s >> 16); }
+  return 65535 - s;
+}
+fn bare_pseudo(a: i64, b: i64, n: i64) -> i64 { return (((a >> 16) + (a & 65535)) + ((b >> 16) + (b & 65535))) + (6 + n); }
+fn bare_rol(x: i64, k: i64) -> i64 { return (x << k) | lshr(x, 64 - k); }
+// SipHash-2-4 of two words under the secret.
+fn bare_mix(a: i64, b: i64) -> i64 {
+  var p: i64 = BARE_KEY[0] ^ 0x736f6d6570736575; var q: i64 = BARE_KEY[1] ^ 0x646f72616e646f6d;
+  var r: i64 = BARE_KEY[0] ^ 0x6c7967656e657261; var s: i64 = BARE_KEY[1] ^ 0x7465646279746573;
+  for i in 0..10 {
+    // words a, b and the length, two rounds each; then four more
+    var m: i64 = 0;
+    if i < 2 { m = a; } else if i < 4 { m = b; } else if i < 6 { m = 16 << 56; }
+    if (i & 1) == 0 { s = s ^ m; if i == 6 { r = r ^ 255; } }
+    p = p + q; q = bare_rol(q, 13) ^ p; p = bare_rol(p, 32); r = r + s; s = bare_rol(s, 16) ^ r;
+    p = p + s; s = bare_rol(s, 21) ^ p; r = r + q; q = bare_rol(q, 17) ^ r; r = bare_rol(r, 32);
+    if (i & 1) == 1 { p = p ^ m; }
+  }
+  return (p ^ q) ^ (r ^ s);
+}
+
+// ---- frames ----
+// A frame to fill in, or an empty slice if the device has them all. The first 12 bytes are for the device.
+fn bare_frame() -> [u8]@static uses sys {
+  raw {
+    var d: i64 = bare_done(1);
+    while d >= 0 { BARE_BUSY[d & 255] = 0; d = bare_done(1); }
+    let i: i64 = BARE_Q[16 + BQ_ADDED] & (BARE_Q[16 + BQ_SIZE] - 1);
+    if BARE_BUSY[i] != 0 { return forge([u8]@static, 0, 0); }
+    return forge([u8]@static, BARE_Q[16 + BQ_MEM] + (i * 2048), 1526);
+  }
+}
+fn bare_transmit(n: i64) uses sys {
+  // sends n bytes of the frame that bare_frame gave out last
+  raw {
+    let i: i64 = BARE_Q[16 + BQ_ADDED] & (BARE_Q[16 + BQ_SIZE] - 1);
+    BARE_BUSY[i] = 1;
+    bare_desc(1, i, BARE_Q[16 + BQ_MEM] + (i * 2048), n, 0, 0);
+    bare_give(1, i);
+    bare_notify(1);
+  }
+}
+fn bare_ip_out(f: [u8]@static, mac: i64, proto: i64, to: i64, n: i64) uses sys {
+  raw {
+    // the n bytes after both headers are filled in already
+    bare_put48(f, 12, mac); bare_put48(f, 18, BARE_MAC); bare_put16(f, 24, 0x800);
+    bare_put16(f, 26, 0x4500); bare_put16(f, 28, 20 + n); bare_put16(f, 30, 0); bare_put16(f, 32, 0x4000);
+    bare_put16(f, 34, (64 << 8) | proto); bare_put16(f, 36, 0); bare_put32(f, 38, BARE_IP); bare_put32(f, 42, to);
+    bare_put16(f, 36, bare_sum(sub(f, 26, 20), 0));
+    bare_transmit(46 + n);
+  }
+}
+fn bare_arp(kind: i64, mac: i64, to: i64) uses sys {
+  raw {
+    let f: [u8]@static = bare_frame();
+    if len(f) == 0 { return; }
+    if kind == 1 { bare_put48(f, 12, 0xffffffffffff); } else { bare_put48(f, 12, mac); }
+    bare_put48(f, 18, BARE_MAC); bare_put16(f, 24, 0x806);
+    bare_put32(f, 26, 0x10800); bare_put32(f, 30, 0x6040000 | kind);
+    bare_put48(f, 34, BARE_MAC); bare_put32(f, 40, BARE_IP); bare_put48(f, 44, mac); bare_put32(f, 50, to);
+    bare_transmit(54);
+  }
+}
+const BF_FIN: i64 = 1; const BF_SYN: i64 = 2; const BF_RST: i64 = 4; const BF_PSH: i64 = 8; const BF_ACK: i64 = 16;
+// One TCP segment without data; mss 0: without options. False if no frame was free.
+fn bare_reply(mac: i64, to: i64, mine: i64, port: i64, seq: i64, ack: i64, flags: i64, wnd: i64, mss: i64, tell: i64) -> bool uses sys {
+  raw {
+    let f: [u8]@static = bare_frame();
+    if len(f) == 0 { return false; }
+    var n: i64 = 20;
+    if mss > 0 { bare_put16(f, 66, 0x204); bare_put16(f, 68, mss); n = 24; if tell == 1 { bare_put32(f, 70, 0x1010402); n = 28; } }
+    bare_tcp_out(f, mac, to, mine, port, seq, ack, flags, wnd, n, 0);
+    return true;
+  }
+}
+fn bare_tcp_out(f: [u8]@static, mac: i64, to: i64, mine: i64, port: i64, seq: i64, ack: i64, flags: i64, wnd: i64, head: i64, n: i64) uses sys {
+  raw {
+    bare_put16(f, 46, mine); bare_put16(f, 48, port); bare_put32(f, 50, seq); bare_put32(f, 54, ack);
+    bare_put16(f, 58, (head << 10) | flags); bare_put16(f, 60, wnd); bare_put32(f, 62, 0);
+    bare_put16(f, 62, bare_sum(sub(f, 46, head + n), bare_pseudo(BARE_IP, to, head + n)));
+    bare_ip_out(f, mac, 6, to, head + n);
+  }
+}
+
+// ---- connections ----
+fn bare_window(c: i64) -> i64 { return min(65535, BARE_BUF - BARE_T[c + BT_HAVE]); }
+fn bare_free(c: i64) { raw { BARE_T[c + BT_STATE] = 0; } }
+// A free connection with empty buffers, or -1. If there is none, one that nobody waits for any more has to go.
+fn bare_new(state: i64, owner: i64) -> i64 uses sys {
+  raw {
+    var c: i64 = -1;
+    for i in 0..BT_ALL step BT_SIZE { if (c < 0) && (BARE_T[i + BT_STATE] == 0) { c = i; } }
+    if c < 0 { for i in 0..BT_ALL step BT_SIZE { if BARE_T[i + BT_OWNER] == 2 { if c < 0 { c = i; } else if BARE_T[i + BT_GONE] < BARE_T[c + BT_GONE] { c = i; } } } }
+    if c < 0 { return -1; }
+    let a: i64 = BARE_T[c + BT_IN]; let b: i64 = BARE_T[c + BT_OUT];
+    for i in 0..BT_SIZE { BARE_T[c + i] = 0; }
+    BARE_T[c + BT_IN] = a; BARE_T[c + BT_OUT] = b;
+    if a == 0 { BARE_T[c + BT_IN] = rt_take(BARE_BUF); BARE_T[c + BT_OUT] = rt_take(BARE_BUF); }
+    BARE_COUNT = BARE_COUNT + 1;
+    BARE_T[c + BT_STATE] = state; BARE_T[c + BT_OWNER] = owner; BARE_T[c + BT_NR] = BARE_COUNT;
+    BARE_T[c + BT_RTO] = 300000000; BARE_T[c + BT_SLOW] = 1048576;
+    return c;
+  }
+}
+fn bare_open_at(c: i64, next: i64, una: i64, wnd: i64, mss: i64) {
+  raw {
+    BARE_T[c + BT_STATE] = 4;
+    BARE_T[c + BT_NEXT] = next; BARE_T[c + BT_EDGE] = next + 65535;
+    BARE_T[c + BT_UNA] = una; BARE_T[c + BT_SENT] = una; BARE_T[c + BT_MOST] = una;
+    BARE_T[c + BT_WND] = wnd; BARE_T[c + BT_MSS] = mss; BARE_T[c + BT_CWND] = 10 * mss;
+  }
+}
+// The connection is over. Whoever owns it finds out at the next call.
+fn bare_fail(c: i64, e: i64) { raw { BARE_T[c + BT_ERR] = e; BARE_T[c + BT_DUE] = 0; if BARE_T[c + BT_OWNER] != 1 { bare_free(c); } } }
+fn bare_answer(c: i64, flags: i64) uses sys {
+  // a segment without data at the current place, with the pieces that came early if there are any
+  raw {
+    let w: i64 = bare_window(c);
+    let f: [u8]@static = bare_frame();
+    if len(f) == 0 { return; }
+    var n: i64 = 0;
+    if BARE_T[c + BT_TELL] == 1 {
+      for k in 0..4 {
+        let e: i64 = (c + BT_EARLY) + (2 * ((BARE_T[c + BT_FRESH] + k) & 3));
+        if BARE_T[e] != BARE_T[e + 1] { bare_put32(f, 70 + (n * 8), BARE_T[e]); bare_put32(f, 74 + (n * 8), BARE_T[e + 1]); n = n + 1; }
+      }
+      if n > 0 { bare_put32(f, 66, 0x1010502 + (n * 8)); n = 4 + (n * 8); }
+    }
+    bare_tcp_out(f, BARE_T[c + BT_MAC], BARE_T[c + BT_IP], BARE_T[c + BT_MINE], BARE_T[c + BT_PORT], BARE_T[c + BT_SENT], BARE_T[c + BT_NEXT], flags, w, 20 + n, 0);
+    BARE_T[c + BT_ACK] = 0; BARE_T[c + BT_EDGE] = BARE_T[c + BT_NEXT] + w;
+  }
+}
+// Sends what may be sent now, or at least a confirmation if one is due.
+fn bare_push(c: i64) uses sys {
+  raw {
+    while (BARE_T[c + BT_STATE] == 4) && (BARE_T[c + BT_ERR] == 0) {
+      let flight: i64 = bare_gap(BARE_T[c + BT_SENT], BARE_T[c + BT_UNA]);
+      let left: i64 = BARE_T[c + BT_LEFT] - flight;              // -1: the end was sent too
+      let n: i64 = max(min(min(left, BARE_T[c + BT_MSS]), min(BARE_T[c + BT_WND], BARE_T[c + BT_CWND]) - flight), 0);
+      let last: bool = (left == n) && (BARE_T[c + BT_END] == 1);
+      if ((n == 0) && !last) || ((n < min(left, BARE_T[c + BT_MSS])) && (flight > 0)) { break; }
+      let f: [u8]@static = bare_frame();
+      if len(f) == 0 { break; }
+      let from: i64 = (BARE_T[c + BT_START] + flight) & (BARE_BUF - 1);
+      let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_OUT], BARE_BUF);
+      let first: i64 = min(n, BARE_BUF - from);
+      copy(sub(f, 66, first), sub(b, from, first));
+      copy(sub(f, 66 + first, n - first), sub(b, 0, n - first));
+      var flags: i64 = BF_ACK;
+      if last { flags = flags | BF_FIN; }
+      if n == left { flags = flags | BF_PSH; }
+      let w: i64 = bare_window(c);
+      bare_tcp_out(f, BARE_T[c + BT_MAC], BARE_T[c + BT_IP], BARE_T[c + BT_MINE], BARE_T[c + BT_PORT], BARE_T[c + BT_SENT], BARE_T[c + BT_NEXT], flags, w, 20, n);
+      BARE_T[c + BT_ACK] = 0; BARE_T[c + BT_EDGE] = BARE_T[c + BT_NEXT] + w;
+      let to: i64 = BARE_T[c + BT_SENT] + (n + i64(last));
+      if (BARE_T[c + BT_TIMED] == 0) && (bare_gap(to, BARE_T[c + BT_MOST]) > 0) { BARE_T[c + BT_TIMED] = to; BARE_T[c + BT_TIMEDAT] = bare_clock(); }
+      BARE_T[c + BT_SENT] = to;
+      if bare_gap(to, BARE_T[c + BT_MOST]) > 0 { BARE_T[c + BT_MOST] = to; }
+    }
+    if BARE_T[c + BT_STATE] != 4 { return; }
+    // the timer runs while anything is on its way or waits for room on the other side
+    if (BARE_T[c + BT_DUE] == 0) && ((BARE_T[c + BT_LEFT] > 0) || (bare_gap(BARE_T[c + BT_SENT], BARE_T[c + BT_UNA]) > 0)) { BARE_T[c + BT_DUE] = bare_clock() + BARE_T[c + BT_RTO]; }
+    if (BARE_T[c + BT_ACK] == 1) && (BARE_T[c + BT_ERR] == 0) { bare_answer(c, BF_ACK); }
+  }
+}
+fn bare_timers() uses sys {
+  raw {
+    let now: i64 = bare_clock();
+    if (now - BARE_CHECKED) < 10000000 { return; }
+    BARE_CHECKED = now;
+    for c in 0..BT_ALL step BT_SIZE {
+      if BARE_T[c + BT_STATE] == 4 {
+        if (BARE_T[c + BT_OWNER] == 2) && (now > BARE_T[c + BT_GONE]) { if BARE_T[c + BT_ERR] == 0 { bare_answer(c, BF_RST | BF_ACK); } bare_free(c); }
+        else if (BARE_T[c + BT_DUE] != 0) && (now > BARE_T[c + BT_DUE]) {
+          // nothing came back in time: slow down and start again from the first byte not confirmed
+          BARE_T[c + BT_TRIES] = BARE_T[c + BT_TRIES] + 1;
+          BARE_T[c + BT_RTO] = min(BARE_T[c + BT_RTO] * 2, 8000000000);
+          BARE_T[c + BT_DUE] = now + BARE_T[c + BT_RTO];
+          BARE_T[c + BT_SLOW] = max(bare_gap(BARE_T[c + BT_SENT], BARE_T[c + BT_UNA]) / 2, 2 * BARE_T[c + BT_MSS]);
+          BARE_T[c + BT_CWND] = BARE_T[c + BT_MSS];
+          BARE_T[c + BT_SENT] = BARE_T[c + BT_UNA];
+          BARE_T[c + BT_WND] = max(BARE_T[c + BT_WND], 1);          // also asks whether there is room again
+          BARE_T[c + BT_TIMED] = 0;
+          if BARE_T[c + BT_TRIES] > 10 { bare_fail(c, -110); } else { bare_push(c); }
+        }
+      }
+    }
+  }
+}
+// The first sequence number of our side is a keyed hash of the connection. Nothing is remembered until
+// the other side shows, by repeating it, that it exists: half-open connections cost no memory.
+fn bare_cookie(ip4: i64, port: i64, mine: i64, seq: i64, minute: i64, kind: i64) -> i64 {
+  return bare_mix((ip4 << 32) | ((port << 16) | mine), (seq << 32) | ((minute << 3) | kind)) & 0xffffffff;
+}
+fn bare_size(kind: i64) -> i64 { if kind == 0 { return 536; } if kind == 1 { return 1220; } if kind == 2 { return 1400; } return 1460; }
+fn bare_option[p](p: [u8]@p, kind: i64, other: i64) -> i64 {
+  // the largest segment the other side takes (2), or 1 if option 'kind' is there; 'other' if not
+  var i: i64 = 0;
+  while i < len(p) {
+    if p[i] == 0 { return other; }
+    if p[i] == 1 { i = i + 1; }
+    else {
+      if (i + 1) >= len(p) { return other; }
+      if p[i] == kind {
+        if kind != 2 { return 1; }
+        if (p[i + 1] == 4) && ((i + 4) <= len(p)) { return bare_get16(p, i + 2); }
+      }
+      i = i + max(p[i + 1], 2);
+    }
+  }
+  return other;
+}
+// Puts data that belongs 'ahead' bytes after the next one expected into the buffer; how much fitted.
+fn bare_store[p](c: i64, ahead: i64, data: [u8]@p) -> i64 {
+  raw {
+    let n: i64 = max(min(len(data), (BARE_BUF - BARE_T[c + BT_HAVE]) - ahead), 0);
+    let at: i64 = ((BARE_T[c + BT_FROM] + BARE_T[c + BT_HAVE]) + ahead) & (BARE_BUF - 1);
+    let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_IN], BARE_BUF);
+    let first: i64 = min(n, BARE_BUF - at);
+    copy(sub(b, at, first), sub(data, 0, first));
+    copy(sub(b, 0, n - first), sub(data, first, n - first));
+    return n;
+  }
+}
+fn bare_early[p](c: i64, seq: i64, data: [u8]@p) {
+  // a piece with a gap before it: kept if it joins one of the four or one of those is free
+  raw {
+    var place: i64 = -1;
+    let next: i64 = BARE_T[c + BT_NEXT];
+    for i in 0..4 {
+      let a: i64 = BARE_T[(c + BT_EARLY) + (2 * i)]; let z: i64 = BARE_T[(c + BT_EARLY) + ((2 * i) + 1)];
+      if a == z { if place < 0 { place = i; } }
+      else if (bare_gap(seq, a) >= 0) && (bare_gap(seq, z) <= 0) { place = i + 4; }
+    }
+    if place < 0 { return; }
+    let n: i64 = bare_store(c, bare_gap(seq, next), data);
+    if n == 0 { return; }
+    let e: i64 = (c + BT_EARLY) + (2 * (place & 3));
+    let end: i64 = (seq + n) & 0xffffffff;
+    BARE_T[c + BT_FRESH] = place & 3;
+    if place < 4 { BARE_T[e] = seq; BARE_T[e + 1] = end; } else if bare_gap(end, BARE_T[e + 1]) > 0 { BARE_T[e + 1] = end; }
+  }
+}
+fn bare_joined(c: i64) {
+  // the gap before a piece may be closed now
+  raw {
+    for again in 0..4 { for i in 0..4 {
+      let e: i64 = (c + BT_EARLY) + (2 * i);
+      if (BARE_T[e] != BARE_T[e + 1]) && (bare_gap(BARE_T[e], BARE_T[c + BT_NEXT]) <= 0) {
+        let n: i64 = max(bare_gap(BARE_T[e + 1], BARE_T[c + BT_NEXT]), 0);
+        BARE_T[c + BT_HAVE] = BARE_T[c + BT_HAVE] + n;
+        BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + n) & 0xffffffff;
+        BARE_T[e] = 0; BARE_T[e + 1] = 0;
+      }
+    } }
+  }
+}
+fn bare_tcp_in[p](p: [u8]@p, from: i64, mac: i64) uses sys {
+  // one segment from address 'from'
+  raw {
+    if len(p) < 20 { return; }
+    let head: i64 = (p[12] >> 4) * 4;
+    if (head < 20) || (head > len(p)) { return; }
+    if bare_sum(p, bare_pseudo(from, BARE_IP, len(p))) != 0 { return; }
+    let port: i64 = bare_get16(p, 0); let mine: i64 = bare_get16(p, 2);
+    let seq: i64 = bare_get32(p, 4); let ack: i64 = bare_get32(p, 8);
+    let flags: i64 = p[13]; let wnd: i64 = bare_get16(p, 14);
+    let data: [u8]@p = sub(p, head, len(p) - head);
+    var c: i64 = -1; var door: i64 = -1;
+    for i in 0..BT_ALL step BT_SIZE {
+      if (BARE_T[i + BT_STATE] >= 3) && ((BARE_T[i + BT_PORT] == port) && ((BARE_T[i + BT_IP] == from) && ((BARE_T[i + BT_MINE] == mine) && (BARE_T[i + BT_ERR] == 0)))) { c = i; }
+      if (BARE_T[i + BT_STATE] == 2) && (BARE_T[i + BT_MINE] == mine) { door = i; }
+    }
+    if c < 0 {
+      if (flags & BF_RST) != 0 { return; }
+      let minute: i64 = bare_clock() / 60000000000;
+      let who: i64 = (bare_mix(from, port) & 255) * 2;
+      if (door >= 0) && ((flags & (BF_SYN | (BF_ACK | BF_FIN))) == BF_SYN) {
+        let most: i64 = bare_option(sub(p, 20, head - 20), 2, 536);
+        let tell: i64 = bare_option(sub(p, 20, head - 20), 4, 0);
+        var kind: i64 = 3;
+        while (kind > 0) && (bare_size(kind) > most) { kind = kind - 1; }
+        let _: bool = bare_reply(mac, from, mine, port, bare_cookie(from, port, mine, seq, minute, kind + (4 * tell)), seq + 1, BF_SYN | BF_ACK, 65535, 1460, tell);
+        BARE_ASKED[who] = (from << 16) | port; BARE_ASKED[who + 1] = bare_clock();
+        return;
+      }
+      if (door >= 0) && ((flags & (BF_SYN | BF_ACK)) == BF_ACK) {
+        for age in 0..2 { for kind in 0..8 {
+          if (c < 0) && (bare_cookie(from, port, mine, (seq - 1) & 0xffffffff, minute - age, kind) == ((ack - 1) & 0xffffffff)) {
+            c = bare_new(4, 0);
+            if c < 0 { return; }                       // all taken: the other side will try again
+            bare_open_at(c, seq, ack, wnd, bare_size(kind & 3));
+            BARE_T[c + BT_TELL] = kind >> 2;
+            BARE_T[c + BT_IP] = from; BARE_T[c + BT_PORT] = port; BARE_T[c + BT_MAC] = mac; BARE_T[c + BT_MINE] = mine;
+          }
+        } }
+      }
+      if c < 0 {
+        // its first segment may have been lost, and will come again: no reason to refuse the rest
+        if (door >= 0) && ((BARE_ASKED[who] == ((from << 16) | port)) && ((bare_clock() - BARE_ASKED[who + 1]) < 20000000000)) { return; }
+        if (flags & BF_ACK) != 0 { let _: bool = bare_reply(mac, from, mine, port, ack, 0, BF_RST, 0, 0, 0); }
+        else { let _: bool = bare_reply(mac, from, mine, port, 0, (seq + len(data)) + ((flags & 1) + ((flags >> 1) & 1)), BF_RST | BF_ACK, 0, 0, 0); }
+        return;
+      }
+    }
+    if BARE_T[c + BT_STATE] == 3 {
+      // our call was answered, or refused
+      if ((flags & BF_ACK) == 0) || (ack != ((BARE_T[c + BT_SENT] + 1) & 0xffffffff)) { return; }
+      if (flags & BF_RST) != 0 { bare_fail(c, -111); return; }
+      if (flags & BF_SYN) == 0 { return; }
+      bare_open_at(c, seq + 1, ack, wnd, max(min(bare_option(sub(p, 20, head - 20), 2, 536), 1460), 64));
+      BARE_T[c + BT_TELL] = bare_option(sub(p, 20, head - 20), 4, 0);
+      bare_answer(c, BF_ACK);
+      return;
+    }
+    let old: i64 = bare_gap(BARE_T[c + BT_NEXT], seq);           // how much of this came before
+    if (flags & BF_RST) != 0 {
+      if old == 0 { bare_fail(c, -104); } else if (old < 0) && (old > -65536) { BARE_T[c + BT_ACK] = 1; }
+      return;
+    }
+    if ((flags & BF_SYN) != 0) || (old < -65536) { BARE_T[c + BT_ACK] = 1; return; }
+    if (flags & BF_ACK) == 0 { return; }
+    // ---- what the other side has received ----
+    let news: i64 = bare_gap(ack, BARE_T[c + BT_UNA]);
+    if news > bare_gap(BARE_T[c + BT_MOST], BARE_T[c + BT_UNA]) { BARE_T[c + BT_ACK] = 1; return; }
+    if news > 0 {
+      let bytes_: i64 = min(news, BARE_T[c + BT_LEFT]);
+      if news > bytes_ { BARE_T[c + BT_END] = 2; }                // our end has arrived
+      BARE_T[c + BT_UNA] = ack;
+      BARE_T[c + BT_LEFT] = BARE_T[c + BT_LEFT] - bytes_;
+      BARE_T[c + BT_START] = (BARE_T[c + BT_START] + bytes_) & (BARE_BUF - 1);
+      if bare_gap(ack, BARE_T[c + BT_SENT]) > 0 { BARE_T[c + BT_SENT] = ack; }
+      BARE_T[c + BT_DUPS] = 0; BARE_T[c + BT_TRIES] = 0; BARE_T[c + BT_DUE] = 0;
+      if (BARE_T[c + BT_TIMED] != 0) && (bare_gap(ack, BARE_T[c + BT_TIMED]) >= 0) {
+        let took: i64 = bare_clock() - BARE_T[c + BT_TIMEDAT];
+        if BARE_T[c + BT_RTT] == 0 { BARE_T[c + BT_RTT] = took; } else { BARE_T[c + BT_RTT] = ((7 * BARE_T[c + BT_RTT]) + took) / 8; }
+        BARE_T[c + BT_TIMED] = 0;
+        BARE_T[c + BT_RTO] = min((2 * BARE_T[c + BT_RTT]) + 200000000, 8000000000);
+      }
+      if BARE_T[c + BT_CWND] < BARE_T[c + BT_SLOW] { BARE_T[c + BT_CWND] = BARE_T[c + BT_CWND] + bytes_; }
+      else { BARE_T[c + BT_CWND] = min(BARE_T[c + BT_CWND] + max((BARE_T[c + BT_MSS] * BARE_T[c + BT_MSS]) / BARE_T[c + BT_CWND], 1), 1048576); }
+    }
+    else if (news == 0) && ((len(data) == 0) && ((wnd == BARE_T[c + BT_WND]) && (BARE_T[c + BT_MOST] != BARE_T[c + BT_UNA]))) {
+      // the same again: after three times something was lost
+      BARE_T[c + BT_DUPS] = BARE_T[c + BT_DUPS] + 1;
+      if BARE_T[c + BT_DUPS] == 3 {
+        BARE_T[c + BT_SLOW] = max(bare_gap(BARE_T[c + BT_SENT], BARE_T[c + BT_UNA]) / 2, 2 * BARE_T[c + BT_MSS]);
+        BARE_T[c + BT_CWND] = BARE_T[c + BT_SLOW]; BARE_T[c + BT_SENT] = BARE_T[c + BT_UNA]; BARE_T[c + BT_TIMED] = 0;
+      }
+    }
+    if news >= 0 { BARE_T[c + BT_WND] = wnd; if wnd == 0 { BARE_T[c + BT_TRIES] = 0; } }
+    // ---- what it sends ----
+    let ends: i64 = flags & BF_FIN;
+    if (len(data) + ends) > 0 {
+      BARE_T[c + BT_ACK] = 1;
+      if (old >= 0) && (((old < (len(data) + ends))) && (BARE_T[c + BT_ENDED] == 0)) {
+        let skip: i64 = min(old, len(data));
+        if (len(data) > skip) && (BARE_T[c + BT_OWNER] == 2) { bare_answer(c, BF_RST | BF_ACK); bare_free(c); return; }     // nobody will read it
+        let n: i64 = bare_store(c, 0, sub(data, skip, len(data) - skip));
+        BARE_T[c + BT_HAVE] = BARE_T[c + BT_HAVE] + n;
+        BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + n) & 0xffffffff;
+        if (ends == 1) && ((skip + n) == len(data)) { BARE_T[c + BT_ENDED] = 1; BARE_T[c + BT_NEXT] = (BARE_T[c + BT_NEXT] + 1) & 0xffffffff; }
+        else { bare_joined(c); }
+      }
+      else if (old < 0) && ((BARE_T[c + BT_ENDED] == 0) && (BARE_T[c + BT_OWNER] != 2)) { bare_early(c, seq, data); bare_answer(c, BF_ACK); }       // at once: three of these tell the other side what is missing
+    }
+    // both sides have ended and know it: gone, if the program has let go of it too
+    if (BARE_T[c + BT_OWNER] == 2) && ((BARE_T[c + BT_END] == 2) && (BARE_T[c + BT_ENDED] == 1)) { if BARE_T[c + BT_ACK] == 1 { bare_answer(c, BF_ACK); } bare_free(c); }
+  }
+}
+fn bare_frame_in[p](p: [u8]@p) uses sys {
+  raw {
+    if len(p) < 34 { return; }
+    let kind: i64 = bare_get16(p, 12);
+    let mac: i64 = bare_get48(p, 6);
+    if (kind == 0x806) && (len(p) >= 42) {
+      if ((bare_get32(p, 14) != 0x10800) || (bare_get16(p, 18) != 0x604)) || (bare_get32(p, 38) != BARE_IP) { return; }
+      if bare_get16(p, 20) == 1 { bare_arp(2, bare_get48(p, 22), bare_get32(p, 28)); }
+      if (bare_get16(p, 20) == 2) && (bare_get32(p, 28) == BARE_NEAR) { BARE_NEARMAC = bare_get48(p, 22); }
+      return;
+    }
+    if (kind != 0x800) || (bare_get48(p, 0) != BARE_MAC) { return; }
+    let head: i64 = (p[14] & 15) * 4;
+    let size: i64 = bare_get16(p, 16);
+    if ((p[14] >> 4) != 4) || ((head < 20) || ((size < head) || ((14 + size) > len(p)))) { return; }
+    if (bare_sum(sub(p, 14, head), 0) != 0) || (((bare_get16(p, 20) & 0x3fff) != 0) || (bare_get32(p, 30) != BARE_IP)) { return; }
+    let from: i64 = bare_get32(p, 26);
+    // no answers to addresses that are nobody's
+    if (from == BARE_IP) || (((from >> 28) >= 14) || (from == 0)) { return; }
+    let body: [u8]@p = sub(p, 14 + head, size - head);
+    if p[23] == 6 { bare_tcp_in(body, from, mac); }
+    if (p[23] == 1) && ((len(body) >= 8) && (len(body) <= 1480)) {
+      // ping
+      if (bare_get16(body, 0) != 0x800) || (bare_sum(body, 0) != 0) { return; }
+      let f: [u8]@static = bare_frame();
+      if len(f) == 0 { return; }
+      copy(sub(f, 46, len(body)), body);
+      bare_put32(f, 46, 0);
+      bare_put16(f, 48, bare_sum(sub(f, 46, len(body)), 0));
+      bare_ip_out(f, mac, 1, from, len(body));
+    }
+  }
+}
+// Handles what has arrived and what is due. True if there was anything.
+fn bare_poll() -> bool uses sys {
+  raw {
+    var n: i64 = 0;
+    while n < 64 {
+      let d: i64 = bare_done(0);
+      if d < 0 { break; }
+      let i: i64 = d & 255;
+      let a: i64 = BARE_Q[BQ_MEM] + (i * 2048);
+      bare_frame_in(forge([u8]@static, a + 12, max(min(d >> 32, 2048) - 12, 0)));
+      bare_give(0, i);
+      n = n + 1;
+    }
+    if n > 0 { bare_notify(0); }
+    bare_timers();
+    if n > 0 { for c in 0..BT_ALL step BT_SIZE { if BARE_T[c + BT_STATE] == 4 { bare_push(c); } } }
+    return n > 0;
+  }
+}
+fn bare_net_begin() -> i64 uses sys {
+  raw {
+    let at: i64 = bare_word("ip=", 0);
+    let d: i64 = bare_find(1, 0);
+    if d == 0 { log("bare: no network device\n"); return -19; }
+    if at < 0 { log("bare: the command line needs ip=ADDRESS::GATEWAY:MASK\n"); return -99; }
+    // address : server : gateway : mask, as Linux reads it
+    var i: i64 = at;
+    let v: i64 = rt_alloc(32);
+    for k in 0..4 {
+      var x: i64 = 0; var parts: i64 = 0;
+      while (i < BARE_LEN) && ((BARE_LINE[i] != ':') && (BARE_LINE[i] != ' ')) {
+        x = (x << 8) | (bare_digits(i, 10) & 255); parts = parts + 1;
+        while (i < BARE_LEN) && ((BARE_LINE[i] >= '0') && (BARE_LINE[i] <= '9')) { i = i + 1; }
+        if (i < BARE_LEN) && (BARE_LINE[i] == '.') { i = i + 1; }
+        else if (i < BARE_LEN) && ((BARE_LINE[i] != ':') && (BARE_LINE[i] != ' ')) { log("bare: bad address after ip=\n"); return -99; }
+      }
+      if parts == 4 { poke(i64, v + (k * 8), x); }
+      if (i < BARE_LEN) && (BARE_LINE[i] == ':') { i = i + 1; }
+    }
+    BARE_IP = peek(i64, v); BARE_GATE = peek(i64, v + 16); BARE_MASK = peek(i64, v + 24);
+    if BARE_IP == 0 { log("bare: bad address after ip=\n"); return -99; }
+    if !bare_begin(d, 32) { return -5; }
+    for k in 0..6 { BARE_MAC = (BARE_MAC << 8) | peek(u8, (d + 0x100) + k); }
+    // without a random number generator the clock has to do
+    for k in 0..2 { BARE_KEY[k] = rt_machine(7) ^ (bare_ticks() * 7046029254386353131); }
+    for q in 0..2 {
+      bare_queue(q, d, q);
+      BARE_Q[(q * 16) + BQ_MEM] = rt_alloc(2048 * 256);
+    }
+    bare_set(d, 0x70, 15);
+    for k in 0..BARE_Q[BQ_SIZE] { bare_desc(0, k, BARE_Q[BQ_MEM] + (k * 2048), 2048, 2, 0); bare_give(0, k); }
+    bare_notify(0);
+    return 1;
+  }
+}
+
+// ---- the calls ----
+// Lets the network work for a moment; -11 when 'until' has passed (0: never).
+global BARE_QUIET: i64;
+fn bare_wait(until: i64) -> i64 uses sys {
+  raw {
+    if bare_poll() { BARE_QUIET = 0; } else { BARE_QUIET = BARE_QUIET + 1; }
+    if (until != 0) && (bare_clock() > until) { return -11; }
+    // others may use the network meanwhile
+    rt_unlock(addr(BARE_LOCK));
+    // after 0.2 s without anything it looks every millisecond only
+    if BARE_QUIET < 200 { pause(); } else if BARE_QUIET < 2000 { bare_rest(1); } else { bare_rest(10); }
+    rt_lock(addr(BARE_LOCK));
+    return 0;
+  }
+}
+fn bare_until(limit: i64) -> i64 uses sys { raw { if limit == 0 { return 0; } return bare_clock() + limit; } }
+fn bare_recv(c: i64, to: i64, want: i64) -> i64 uses sys {
+  raw {
+    let until: i64 = bare_until(BARE_T[c + BT_RLIM]);
+    let _: bool = bare_poll();
+    while BARE_T[c + BT_HAVE] == 0 {
+      if BARE_T[c + BT_ERR] != 0 { return BARE_T[c + BT_ERR]; }
+      if BARE_T[c + BT_ENDED] == 1 { return 0; }
+      if BARE_T[c + BT_STATE] != 4 { return -107; }
+      if bare_wait(until) < 0 { return -11; }
+    }
+    let n: i64 = min(want, BARE_T[c + BT_HAVE]);
+    let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_IN], BARE_BUF);
+    let u: [u8]@static = forge([u8]@static, to, n);
+    let first: i64 = min(n, BARE_BUF - BARE_T[c + BT_FROM]);
+    copy(sub(u, 0, first), sub(b, BARE_T[c + BT_FROM], first));
+    copy(sub(u, first, n - first), sub(b, 0, n - first));
+    BARE_T[c + BT_FROM] = (BARE_T[c + BT_FROM] + n) & (BARE_BUF - 1);
+    BARE_T[c + BT_HAVE] = BARE_T[c + BT_HAVE] - n;
+    // tell the other side when there is much more room than it knows of
+    if ((BARE_T[c + BT_ERR] == 0) && (BARE_T[c + BT_ENDED] == 0)) && (bare_gap(BARE_T[c + BT_NEXT] + bare_window(c), BARE_T[c + BT_EDGE]) >= 16384) { bare_answer(c, BF_ACK); }
+    return n;
+  }
+}
+fn bare_send(c: i64, from: i64, want: i64) -> i64 uses sys {
+  raw {
+    let until: i64 = bare_until(BARE_T[c + BT_SLIM]);
+    let _: bool = bare_poll();
+    while true {
+      if BARE_T[c + BT_ERR] != 0 { return BARE_T[c + BT_ERR]; }
+      if (BARE_T[c + BT_STATE] != 4) || (BARE_T[c + BT_END] != 0) { return -32; }
+      if (BARE_T[c + BT_LEFT] < BARE_BUF) || (want == 0) { break; }
+      if bare_wait(until) < 0 { return -11; }
+    }
+    let n: i64 = min(want, BARE_BUF - BARE_T[c + BT_LEFT]);
+    let b: [u8]@static = forge([u8]@static, BARE_T[c + BT_OUT], BARE_BUF);
+    let u: [u8]@static = forge([u8]@static, from, n);
+    let at: i64 = (BARE_T[c + BT_START] + BARE_T[c + BT_LEFT]) & (BARE_BUF - 1);
+    let first: i64 = min(n, BARE_BUF - at);
+    copy(sub(b, at, first), sub(u, 0, first));
+    copy(sub(b, 0, n - first), sub(u, first, n - first));
+    BARE_T[c + BT_LEFT] = BARE_T[c + BT_LEFT] + n;
+    bare_push(c);
+    return n;
+  }
+}
+fn bare_accept(l: i64) -> i64 uses sys {
+  raw {
+    let until: i64 = bare_until(BARE_T[l + BT_RLIM]);
+    let _: bool = bare_poll();
+    while true {
+      var c: i64 = -1;
+      for i in 0..BT_ALL step BT_SIZE {
+        if ((BARE_T[i + BT_STATE] == 4) && (BARE_T[i + BT_OWNER] == 0)) && (BARE_T[i + BT_MINE] == BARE_T[l + BT_MINE]) {
+          if c < 0 { c = i; } else if BARE_T[i + BT_NR] < BARE_T[c + BT_NR] { c = i; }
+        }
+      }
+      if c >= 0 { BARE_T[c + BT_OWNER] = 1; return c; }
+      if bare_wait(until) < 0 { return -11; }
+    }
+  }
+}
+fn bare_ready(a: i64) -> bool uses sys {
+  // whether there is something to receive or accept
+  if (a < 16) || (a >= 80) { return true; }
+  raw {
+    let s: i64 = (a - 16) * BT_SIZE;
+    if BARE_T[s + BT_STATE] != 2 { return (BARE_T[s + BT_HAVE] > 0) || ((BARE_T[s + BT_ERR] != 0) || (BARE_T[s + BT_ENDED] == 1)); }
+    for i in 0..BT_ALL step BT_SIZE { if ((BARE_T[i + BT_STATE] == 4) && (BARE_T[i + BT_OWNER] == 0)) && (BARE_T[i + BT_MINE] == BARE_T[s + BT_MINE]) { return true; } }
+    return false;
+  }
+}
+fn bare_ppoll(p: i64, n: i64, t: i64) -> i64 uses sys {
+  // what lib/net.ore needs of it: waits until one can be read
+  raw {
+    let until: i64 = (bare_clock() + (peek(i64, t) * 1000000000)) + peek(i64, t + 8);
+    let _: bool = bare_poll();
+    while true {
+      var k: i64 = 0;
+      for i in 0..n {
+        let v: i64 = peek(i64, p + (i * 8)) & 0xffffffffffff;
+        if bare_ready(v & 0xffffffff) { k = k + 1; poke(i64, p + (i * 8), v | (1 << 48)); }
+      }
+      if k > 0 { return k; }
+      if bare_wait(until) < 0 { return 0; }
+    }
+  }
+}
+fn bare_connect(c: i64, to: i64, port: i64) -> i64 uses sys {
+  raw {
+    if (BARE_SHUT & 2) != 0 { return -13; }
+    let until: i64 = bare_until(BARE_T[c + BT_SLIM]);
+    // who gets the frames: the other side itself, or the gateway
+    BARE_NEAR = to; BARE_NEARMAC = 0;
+    if ((to ^ BARE_IP) & BARE_MASK) != 0 { BARE_NEAR = BARE_GATE; }
+    if BARE_NEAR == 0 { return -101; }
+    var again: i64 = 0;
+    while BARE_NEARMAC == 0 {
+      if bare_clock() >= again { bare_arp(1, 0, BARE_NEAR); again = bare_clock() + 500000000; }
+      if bare_wait(until) < 0 { return -113; }
+    }
+    var mine: i64 = 0; var used: bool = true;
+    while used {
+      mine = 49152 + (bare_mix(bare_clock(), to ^ port) & 16383);
+      used = false;
+      for i in 0..BT_ALL step BT_SIZE { if (BARE_T[i + BT_STATE] != 0) && (BARE_T[i + BT_MINE] == mine) { used = true; } }
+    }
+    BARE_T[c + BT_MAC] = BARE_NEARMAC; BARE_T[c + BT_IP] = to; BARE_T[c + BT_PORT] = port; BARE_T[c + BT_MINE] = mine;
+    BARE_T[c + BT_SENT] = bare_mix(to, (bare_clock() << 16) ^ port) & 0xffffffff;
+    BARE_T[c + BT_STATE] = 3;
+    again = 0;
+    var gap: i64 = 500000000;
+    while BARE_T[c + BT_STATE] == 3 {
+      if BARE_T[c + BT_ERR] != 0 { return BARE_T[c + BT_ERR]; }
+      if bare_clock() >= again { let _: bool = bare_reply(BARE_NEARMAC, to, mine, port, BARE_T[c + BT_SENT], 0, BF_SYN, 65535, 1460, 1); again = bare_clock() + gap; gap = gap * 2; }
+      if bare_wait(until) < 0 { return -110; }
+    }
+    return 0;
+  }
+}
+fn bare_close(c: i64) uses sys {
+  raw {
+    if BARE_T[c + BT_STATE] != 4 { bare_free(c); return; }
+    if BARE_T[c + BT_ERR] != 0 { bare_free(c); return; }
+    // as on Linux: whoever closes without reading everything breaks the connection off
+    if BARE_T[c + BT_HAVE] > 0 { bare_answer(c, BF_RST | BF_ACK); bare_free(c); return; }
+    BARE_T[c + BT_OWNER] = 2;
+    BARE_T[c + BT_GONE] = bare_clock() + 30000000000;
+    if BARE_T[c + BT_END] == 0 { BARE_T[c + BT_END] = 1; }
+    if (BARE_T[c + BT_END] == 2) && (BARE_T[c + BT_ENDED] == 1) { bare_free(c); } else { bare_push(c); }
+  }
+}
+fn bare_random(p: i64, n: i64) -> i64 uses sys {
+  raw {
+    for i in 0..n step 8 {
+      let v: i64 = rt_machine(7);
+      if v == 0 { return -38; }                        // no generator: better none than a guess
+      for k in 0..min(8, n - i) { poke(u8, (p + i) + k, v >> (k * 8)); }
+    }
+    return n;
+  }
+}
+fn rt_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 uses sys {
+  raw {
+    if n == rt_nr(228, 113) { return bare_clock(); }
+    if n == rt_nr(318, 278) { return bare_random(a, b); }
+    rt_lock(addr(BARE_LOCK));
+    let v: i64 = bare_call(n, a, b, c, d, e);
+    rt_unlock(addr(BARE_LOCK));
+    return v;
+  }
+}
+fn bare_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
+  raw {
+    let disk: bool = (a >= 8) && (a < 16);
+    if (PERMS & 24) != 0 {
+      if n == rt_nr(257, 56) { return bare_open(b, c); }
+      if disk {
+        if BARE_FILE[(a - 8) * 3] == 0 { return -9; }
+        if n == rt_nr(0, 63) { return bare_read(a - 8, b, c); }
+        if n == rt_nr(1, 64) { return -30; }
+        if n == rt_nr(5, 80) { poke(i64, b + 48, BARE_FILE[((a - 8) * 3) + 2]); return 0; }
+        if n == rt_nr(8, 62) { if b < 0 { return -22; } BARE_FILE[((a - 8) * 3) + 1] = b; return b; }
+        if n == rt_nr(3, 57) { BARE_FILE[(a - 8) * 3] = 0; return 0; }
+      }
+    }
+    if (n == rt_nr(0, 63)) && (a == 0) { return rt_read(0, b, c); }
+    if (n == rt_nr(1, 64)) && ((a == 1) || (a == 2)) { return rt_write(a, b, c); }
+    if (PERMS & 40) != 0 {
+      if n == rt_nr(41, 198) {
+        // socket: only TCP
+        if (b & 15) != 1 { return -94; }
+        if BARE_NET == 0 { BARE_NET = bare_net_begin(); }
+        if BARE_NET < 0 { return BARE_NET; }
+        let s: i64 = bare_new(1, 1);
+        if s < 0 { return -24; }
+        return 16 + (s / BT_SIZE);
+      }
+      if n == rt_nr(271, 73) { return bare_ppoll(a, b, c); }
+      if (a < 16) || (a >= 80) { return -9; }
+      let s: i64 = (a - 16) * BT_SIZE;
+      if (BARE_T[s + BT_STATE] == 0) || (BARE_T[s + BT_OWNER] != 1) { return -9; }
+      if n == rt_nr(0, 63) { return bare_recv(s, b, c); }
+      if (n == rt_nr(44, 206)) || (n == rt_nr(1, 64)) { return bare_send(s, b, c); }
+      if n == rt_nr(3, 57) { bare_close(s); return 0; }
+      if n == rt_nr(54, 208) {
+        if (b == 1) && ((c == 20) || (c == 21)) {
+          let limit: i64 = (peek(i64, d) * 1000000000) + (peek(i64, d + 8) * 1000);
+          if c == 20 { BARE_T[s + BT_RLIM] = limit; } else { BARE_T[s + BT_SLIM] = limit; }
+        }
+        return 0;
+      }
+      if (n == rt_nr(49, 200)) || (n == rt_nr(42, 203)) {
+        let p: [u8]@static = forge([u8]@static, b, 16);
+        let port: i64 = bare_get16(p, 2); let ip4: i64 = bare_get32(p, 4);
+        if BARE_T[s + BT_STATE] != 1 { return -22; }
+        if n == rt_nr(42, 203) { return bare_connect(s, ip4, port); }
+        if (BARE_SHUT & 2) != 0 { return -13; }
+        if (ip4 != 0) && (ip4 != BARE_IP) { return -99; }
+        for i in 0..BT_ALL step BT_SIZE { if (BARE_T[i + BT_STATE] == 2) && (BARE_T[i + BT_MINE] == port) { return -98; } }
+        BARE_T[s + BT_MINE] = port;
+        if port == 0 { BARE_T[s + BT_MINE] = 32768 + (bare_mix(bare_clock(), 0) & 16383); }
+        return 0;
+      }
+      if n == rt_nr(50, 201) { if (BARE_T[s + BT_STATE] != 1) || (BARE_T[s + BT_MINE] == 0) { return -22; } BARE_T[s + BT_STATE] = 2; return 0; }
+      if n == rt_nr(288, 242) { if BARE_T[s + BT_STATE] != 2 { return -22; } let v: i64 = bare_accept(s); if v < 0 { return v; } return 16 + (v / BT_SIZE); }
+      if n == rt_nr(48, 210) {
+        if BARE_T[s + BT_STATE] != 4 { return -107; }
+        if BARE_T[s + BT_END] == 0 { BARE_T[s + BT_END] = 1; bare_push(s); }
+        return 0;
+      }
+      if n == rt_nr(51, 204) { bare_put16(forge([u8]@static, b, 16), 2, BARE_T[s + BT_MINE]); return 0; }
+    }
+    return -38;
+  }
+}

@@ -1,0 +1,80 @@
+//@lib/amx.ore
+// 8-bit integer matrix multiply on Intel AMX: C (i32) += A (i8) * B (i8).
+const AK: i64 = 1024;            // depth packed at once, a multiple of 64
+// False where AMX is missing.
+fn amx_on() -> bool { raw { return RT_AMX == 1; } }
+// out[32 x 32] = pa[32 x depth] * pb[depth x 32]; both packed in tile order
+fn kernel_i8[a, b, o](depth: i64, pa: [i8]@a, pb: [i8]@b, out: [i32: 32, 32]@o) {
+  if AMX == 1 {
+    tzero(0); tzero(1); tzero(2); tzero(3);
+    for p in 0..depth step 64 {
+      tload(4, pa, p, 1024);
+      tload(6, pb, p * 16, 64);
+      tdp(0, 4, 6);
+      tload(7, pb, (p + AK) * 16, 64);
+      tdp(1, 4, 7);
+      tload(5, pa, p + (16 * AK), 1024);
+      tdp(2, 5, 6);
+      tdp(3, 5, 7);
+    }
+    tstore(0, out, 0, 128);
+    tstore(1, out, 64, 128);
+    tstore(2, out, 2048, 128);
+    tstore(3, out, 2112, 128);
+  }
+}
+// Uses every core for large products.
+fn gemm_i8[c, a, b](c: [i32]@c, a: [i8]@a, b: [i8]@b, m: i64, k: i64, n: i64)
+  requires (((((m > 0) && (n > 0)) && (k > 0)) && (len(c) >= (m * n))) && ((len(a) >= (m * k)) && (len(b) >= (k * n))))
+{
+  region w {
+    // rows of C and columns of B per item; small products stay on one core
+    let big: bool = ((m * n) * min(k, AK)) > 4000000;
+    var rows: i64 = 512;
+    var cols: i64 = (n + 63) & -64;
+    if big { rows = 64; cols = 64; }
+    let nb: i64 = ((n + cols) - 1) / cols;
+    let pb: [i8]@w = new(w, [i8], (nb * cols) * AK);
+    for pc in 0..k step AK {
+      let kc: i64 = min(k - pc, AK);
+      let depth: i64 = (kc + 63) & -64;
+      // B: groups of four consecutive rows interleaved, 16 columns per panel
+      parallel g in 0..nb split part: [i8]@part_ = pb step cols * AK {
+        for j in (g * cols)..min(n, (g + 1) * cols) step 16 {
+          let d: [i8]@part_ = sub(part, (j - (g * cols)) * AK, 16 * AK);
+          let w16: i64 = min(16, n - j);
+          for p in 0..kc {
+            let s: [i8]@b = sub(b, ((pc + p) * n) + j, w16);
+            let o: i64 = ((p >> 2) * 64) + (p & 3);
+            for q in 0..w16 { d[o + (q * 4)] = s[q]; }
+          }
+          for p in kc..depth { let o: i64 = ((p >> 2) * 64) + (p & 3); for q in 0..16 { d[o + (q * 4)] = 0; } }
+        }
+      }
+      parallel g in 0..(((m + rows) - 1) / rows) split part: [i32]@p = sub(c, 0, m * n) step rows * n {
+        gemm_i8_rows(part, a, ((g * rows) * k) + pc, k, pb, min(rows, m - (g * rows)), kc, depth, n);
+      }
+    }
+  }
+}
+fn gemm_i8_rows[c, a, b](c: [i32]@c, a: [i8]@a, off: i64, k: i64, pb: [i8]@b, m: i64, kc: i64, depth: i64, n: i64) {
+  region w {
+    let pa: [i8]@w = new(w, [i8], (m + 32) * AK);
+    let out: [i32: 32, 32]@w = new(w, [i32: 32, 32]);
+    // A: rows as they are, zero padded to the tile depth
+    for i in 0..m { copy(sub(pa, i * AK, kc), sub(a, off + (i * k), kc)); }
+    if AMX == 1 { tcfg(); }
+    for j in 0..n step 32 {
+      for i in 0..m step 32 {
+        kernel_i8(depth, sub(pa, i * AK, 32 * AK), sub(pb, j * AK, 32 * AK), out);
+        let nw: i64 = min(32, n - j);
+        for r in 0..min(32, m - i) {
+          let t: [i32]@c = sub(c, ((i + r) * n) + j, nw);
+          let u: [i32]@w = flat(row(out, r));
+          for q in 0..min(nw, 32) { t[q] = t[q] + u[q]; }
+        }
+      }
+    }
+    if AMX == 1 { trel(); }
+  }
+}

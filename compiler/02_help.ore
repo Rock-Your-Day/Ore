@@ -1,0 +1,221 @@
+//@compiler/02_help.ore
+// The second half of an error message: what was expected, what was found and how to repair it.
+global FW: i64;            // type mismatch: wanted and found types, set together
+global FG: i64;
+global FE: i64;            // the '}' or ')' style token that was expected, or other extra information
+global FB: i64;            // match: first case seen
+global NHELP: i64;         // argument mismatch: the function called + 1
+global ED0: [i64: 80];     // two rows of the edit distance
+global ED1: [i64: 80];
+global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|: lists of values only start a global: global A: [i64: 3] = [1, 2, 3]|: this cannot take |";
+
+fn say(k: i64) {
+  var p: i64 = 0;
+  var i: i64 = 0;
+  while i <= k { if HELP[p] == '|' { i = i + 1; } p = p + 1; }
+  while HELP[p] != '|' { mput(HELP[p]); p = p + 1; }
+}
+fn sayname(n: i64) {
+  var i: i64 = 0;
+  while i < NLEN[n] { mput(SRC[NOFF[n] + i]); i = i + 1; }
+}
+fn sayregion(r: i64) {
+  mput('@');
+  if (r == 0) || (r == RANY) { sayname(K_STATIC); return; }
+  var i: i64 = NL - 1;
+  while i >= 0 { if (LT[i] == Y_REGION) && (LS[i] == r) { sayname(LN[i]); return; } i = i - 1; }
+  i = r - FRB[CF];
+  if (i >= 0) && (i < FRN[CF]) { sayname(FRM[(CF * MAXP) + i]); return; }
+  if NHELP > 0 {
+    let f: i64 = NHELP - 1;
+    i = r - FRB[f];
+    if (i >= 0) && (i < FRN[f]) { sayname(FRM[(f * MAXP) + i]); return; }
+  }
+  mput('?');
+}
+fn saytype(t: i64) {
+  if t == Y_VOID { sayname(K_UNDER); return; }
+  if t == Y_I64 { sayname(K_I64); return; }
+  if t == Y_BOOL { sayname(K_BOOL); return; }
+  if t == Y_F32 { sayname(K_F32); return; }
+  if t == Y_F64 { sayname(K_F64); return; }
+  if t == Y_VF { sayname(K_VF32); return; }
+  if t == Y_U8 { sayname(K_U8); return; }
+  if t == Y_I8 { sayname(K_I8); return; }
+  if t == Y_I32 { sayname(K_I32); return; }
+  if t == Y_REGION { sayname(K_REGION); return; }
+  if t == Y_FNREF { sayname(K_FN); return; }
+  if t == Y_HANDLE { sayname(K_OWN); mput(' '); sayname(K_STREAM); return; }
+  if t < Y_FIXED { mput('?'); return; }
+  let k: i64 = YK[t];
+  if k == Y_STREAM { sayname(K_STREAM); sayregion(YR[t]); return; }
+  if k == Y_STRUCT {
+    let s: i64 = YE[t];
+    sayname(SNM[s]);
+    if SGT[s] > 0 {
+      mput('[');
+      saytype(resub(TGT[STB[s]], RSELF, YR[t]));
+      if STC[s] == 2 { mput(','); mput(' '); saytype(resub(TGT[STB[s] + 1], RSELF, YR[t])); }
+      mput(']');
+    }
+    if SRG[s] >= 0 { sayregion(YR[t]); }
+    return;
+  }
+  if k == Y_OWN { sayname(K_OWN); mput(' '); }
+  if k == Y_RC { sayname(K_RC); mput(' '); }
+  if k == Y_LIST { sayname(K_LIST); mput(' '); }
+  mput('[');
+  saytype(YE[t]);
+  if k == Y_TENSOR {
+    mput(':');
+    var i: i64 = 0;
+    while i < YN[t] { if i > 0 { mput(','); } mput(' '); mint(YD[(t * 4) + i]); i = i + 1; }
+  }
+  mput(']');
+  if (k != Y_OWN) && (k != Y_RC) { sayregion(YR[t]); }
+}
+fn distance(a: i64, b: i64) -> i64 {
+  // changed, missing and extra letters between two names
+  let n: i64 = NLEN[a];
+  let m: i64 = NLEN[b];
+  if (n > 40) || (m > 40) { return 99; }
+  var i: i64 = 0;
+  while i <= m { ED0[i] = i; i = i + 1; }
+  i = 0;
+  while i < n {
+    ED1[0] = i + 1;
+    var j: i64 = 0;
+    while j < m {
+      var d: i64 = ED0[j];
+      if SRC[NOFF[a] + i] != SRC[NOFF[b] + j] { d = d + 1; }
+      if (ED0[j + 1] + 1) < d { d = ED0[j + 1] + 1; }
+      if (ED1[j] + 1) < d { d = ED1[j] + 1; }
+      ED1[j + 1] = d;
+      j = j + 1;
+    }
+    j = 0;
+    while j <= m { ED0[j] = ED1[j]; j = j + 1; }
+    i = i + 1;
+  }
+  return ED0[m];
+}
+fn saysimilar(n: i64) {
+  // the known name closest to n, if one is close
+  var best: i64 = 0 - 1;
+  var d: i64 = 3;
+  if NLEN[n] < 5 { d = 2; }
+  if NLEN[n] < 3 { d = 1; }
+  var i: i64 = 0;
+  while i < NL { let q: i64 = distance(n, LN[i]); if (q < d) && (q > 0) { d = q; best = LN[i]; } i = i + 1; }
+  i = K_LEN;
+  while i < NN {
+    if (GK[i] != 0) || (i <= K_ASSERT) {
+      if (i < K_MAIN) || (i > K_UNDER) { let q: i64 = distance(n, i); if (q < d) && (q > 0) { d = q; best = i; } }
+    }
+    i = i + 1;
+  }
+  if best >= 0 { say(8); sayname(best); mput('?'); }
+}
+fn saysource(from: i64, to: i64) {
+  // the text of tokens from .. to - 1 on one line
+  var p: i64 = TP[from];
+  var n: i64 = 0;
+  var z: i64 = TP[to];
+  while SRC[z - 1] <= 32 { z = z - 1; }
+  while (p < z) && (n < 200) {
+    if SRC[p] > 32 { mput(SRC[p]); } else if SRC[p + 1] > 32 { mput(' '); }
+    p = p + 1;
+    n = n + 1;
+  }
+}
+fn saydecl(f: i64) {
+  // the first line of function f
+  var e: i64 = FPS[f];
+  while (TK[e] != '{') && (((TK[e] != T_NAME) || ((TV[e] != K_REQUIRES) && (TV[e] != K_ENSURES))) && (e < (FPS[f] + 200))) { e = e + 1; }
+  say(11);
+  saysource(FPS[f] - 1, e);
+}
+fn saypermission(e: i64) {
+  var i: i64 = 0;
+  var n: i64 = 0;
+  while i < 6 {
+    if ((e >> i) & 1) == 1 {
+      if n > 0 { mput(','); mput(' '); }
+      if i == 0 { sayname(K_READ); }
+      else if i == 1 { sayname(K_WRITE); }
+      else if (1 << i) == E_CLOCK { sayname(K_CLOCK); }
+      else if (1 << i) == E_SYS { sayname(K_SYS); }
+      else if (1 << i) == E_FILE { sayname(K_FILE); }
+      else { sayname(K_NET); }
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+}
+fn quote(k: i64) { mput(39); if k > 255 { mput(k >> 8); } mput(k & 255); mput(39); }
+fn detail(code: i64) {
+  let k: i64 = TK[P];
+  let q: i64 = TK[P + 1];
+  if code == 1 {
+    if ((k == '+') || (k == '-')) || ((k == '*') || (k == '/')) {
+      if (q == '=') || (q == k) { say(15); return; }
+    }
+    if (k == '?') || ((k == T_NAME) && (TV[P] == K_IF)) { say(17); return; }
+    if (k == '(') && (TK[P - 1] == T_NAME) { if TV[P - 1] == K_FOR { say(19); return; } }
+    if FE > 0 {
+      say(0);
+      quote(FE);
+      if (FE == ':') && (k == '=') { say(18); }
+      if FE == ';' { say(24); }
+    }
+  }
+  if (code == 2) && (k == T_NAME) { saysimilar(TV[P]); }
+  if (code == 4) && (FW < 0) { say(28); saytype(FG); }
+  else if (code == 4) && ((FW | FG) != 0) {
+    say(0); saytype(FW); say(1); saytype(FG);
+    if (FW == Y_F64) && ((FG == Y_I64) || (FG == Y_F32)) { say(2); }
+    if (FW == Y_F32) && ((FG == Y_I64) || (FG == Y_F64)) { say(3); }
+    if (FW == Y_I64) && ((FG == Y_BOOL) || ((FG == Y_F32) || (FG == Y_F64))) { say(4); }
+    if YK[FW] == Y_SLICE {
+      if YK[FG] == Y_TENSOR { say(5); }
+      if (YK[FG] == Y_OWN) || (YK[FG] == Y_RC) { say(6); }
+    }
+    if (FW >= Y_FIXED) && ((FG >= Y_FIXED) && (YK[FW] == YK[FG])) { if resub(FG, YR[FG], YR[FW]) == FW { say(7); } }
+  }
+  if (code == 1) && (FB == (0 - 7)) { say(27); }
+  if code == 6 { say(22); }
+  if (code == 10) && (FE > 0) { say(12); sayname(FE); }
+  if (code == 12) && (FE > 0) { say(14); saypermission(FE); say(13); sayname(FNM[CF]); }
+  if ((code == 15) && (FE > 0)) || ((code == 16) && (FE < 0)) {
+    var s: i64 = FE - 1;
+    if FE < 0 { s = (0 - FE) - 1; }
+    say(9);
+    var i: i64 = SFB[s];
+    var n: i64 = i + SFN[s];
+    if SVF[s] >= 0 { i = SVF[s]; n = i + SVN[s]; }
+    var first: bool = 1 == 1;
+    while i < n {
+      if no(first) { mput(','); mput(' '); }
+      first = 1 == 0;
+      if SVF[s] >= 0 { sayname(VNM[i]); } else { sayname(FDN[i]); }
+      i = i + 1;
+    }
+  }
+  if (code == 4) && (NHELP > 0) { saydecl(NHELP - 1); }
+  if (code == 16) && (FE > 0) { saydecl(FE - 1); }
+  if (code == 35) && (FE > 0) {
+    let s: i64 = FE - 1;
+    say(10);
+    var i: i64 = SVF[s];
+    var n: i64 = 0;
+    while i < (SVF[s] + SVN[s]) {
+      var j: i64 = FB;
+      while (j < NARM) && (ARM[j] != i) { j = j + 1; }
+      if j == NARM { if n > 0 { mput(','); mput(' '); } sayname(VNM[i]); n = n + 1; }
+      i = i + 1;
+    }
+  }
+  if (code == 44) && (FE > 0) { say(25); if FE == E_RAW { say(26); } else { saypermission(FE); } }
+  if code == 21 { say(23); }
+  if FAT[CF] > 0 { say(20); sayname(FNM[CF]); say(21); mint(TL[FAT[CF]] % 1048576); }
+}

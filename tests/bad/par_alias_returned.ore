@@ -1,0 +1,5 @@
+//! trap: parallel block can reach its split memory another way
+global G: [i64: 64];
+global N: i64;
+fn view() -> [i64]@static { return sub(G, 8, 8); }
+fn main() -> i64 { parallel i in 0..4 split c: [i64]@p = sub(G, 12, 4) step 1 { c[0] = view()[i]; } return 0; }

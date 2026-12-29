@@ -1,0 +1,61 @@
+//@tests/io/net.ore
+// Run by tests/io.py: first argument picks the test, the second is a port.
+use net;
+fn number[a](t: [u8]@a) -> i64 { var v: i64 = 0; for i in 0..len(t) { v = (v * 10) + (t[i] - '0'); } return v; }
+fn show[a](what: [u8]@a, v: i64) uses write { print(what); print(" "); print_int(v); print("\n"); }
+// sends back what it gets, four connections per core slot
+fn echo() uses net, write {
+  let l: own stream = listen(ip(127, 0, 0, 1), 0);
+  borrow s: stream@b = l {
+    print_int(local_port(s)); print("\n");
+    parallel w in 0..4 {
+      for k in 0..25 {
+        region r {
+          let buf: [u8]@r = new(r, [u8], 65536);
+          let c: own stream = accept(s, 5000);
+          borrow p: stream@q = c {
+            while true {
+              let n: i64 = recv(p, buf);
+              if n <= 0 { break; }
+              if send_all(p, sub(buf, 0, n)) != 0 { break; }
+            }
+          }
+          drop(c);
+        }
+      }
+    }
+  }
+  drop(l);
+}
+fn client(port: i64, ms: i64) uses net, write {
+  let c: own stream = connect(ip(127, 0, 0, 1), port, ms);
+  region r {
+    let buf: [u8]@r = new(r, [u8], 1000);
+    borrow s: stream@b = c {
+      show("error", stream_error(s));
+      show("send", send_all(s, "ping"));
+      let n: i64 = recv(s, buf);
+      show("recv", n);
+      if n > 0 { print(sub(buf, 0, n)); print("\n"); }
+      // once the peer has gone, sending must end with an error, not kill the program
+      if n > 0 { while recv(s, buf) > 0 { } }
+      var e: i64 = 0;
+      for i in 0..200 { if e == 0 { e = send_all(s, buf); } }
+      if e < 0 { print("peer gone\n"); }
+    }
+  }
+  drop(c);
+}
+fn main() -> i64 uses read, write, file, net {
+  region r {
+    let what: i64 = arg(r, 1)[0];
+    let port: i64 = number(arg(r, 2));
+    if what == 'e' { echo(); }
+    if what == 'c' { client(port, 1000); }
+    if what == 't' { client(port, 200); }
+    if what == 'l' { let l: own stream = listen(ip(127, 0, 0, 1), port); borrow s: stream@b = l { show("error", stream_error(s)); } drop(l); }
+    if what == 'd' { for i in 3..arg_count() { let n: [u8]@r = arg(r, i); show(n, resolve_at(ip(127, 0, 0, 1), port, n)); } }
+    if what == 'p' { for i in 3..arg_count() { let n: [u8]@r = arg(r, i); show(n, parse_ip(n)); } }
+  }
+  return 0;
+}

@@ -1,0 +1,8 @@
+//@lm/dump_infer.ore
+// Test program: reads CTX tokens from standard input, writes the probabilities after each.
+global IN: [u8: CTX];
+fn main() -> i64 uses read, write {
+  assert(read(0, flat(IN)) == CTX);
+  for i in 0..CTX { feed(IN[i] & 127, i); print(bytes(PROB)); }
+  return 0;
+}

@@ -1,0 +1,35 @@
+//@llm/bench_main.ore
+// bench MODEL PROMPT_TOKENS NEW_TOKENS: tokens per second, best of three.
+fn main() -> i64 uses read, write, file, clock {
+  region r {
+    let f: own stream = open_read(arg(r, 1));
+    let t0: i64 = clock();
+    borrow s: stream@b = f {
+      let head: [u8]@r = new(r, [u8], 33554432);
+      let size: i64 = file_size(s);
+      let g: Gguf@r = read_gguf(r, sub(head, 0, max(recv_all(s, head), 0)), size);
+      let m: Model@r = load_model(r, s, g, 4096);
+      if m.ok {
+        let ids: [i64]@r = new(r, [i64], int_or(arg(r, 2), 512));
+        var x: i64 = 88172645463325252;
+        for i in 0..len(ids) { x = rng_next(x); ids[i] = lshr(x, 20) % 40000; }
+        let mem: Memory@r = new_memory(r, m);
+        let out: [f32]@r = new(r, [f32], m.head.rows);
+        let more: i64 = int_or(arg(r, 3), 64);
+        print("loaded in "); print_f64(f64(clock() - t0) * 1e-9, 2); print(" s\n");
+        var best: f64 = 1e18; var next: f64 = 1e18;
+        for k in 0..3 {
+          resize(mem.past, 0);
+          let t1: i64 = clock();
+          feed(m, mem, ids, out, false);
+          let t2: i64 = clock();
+          for i in 0..more { feed(m, mem, sub(ids, i % len(ids), 1), out, false); }
+          best = min(best, f64(t2 - t1)); next = min(next, f64(clock() - t2));
+        }
+        print("prompt "); print_f64((f64(len(ids)) * 1e9) / best, 1); print(" tokens/s, new "); print_f64((f64(more) * 1e9) / next, 1); print(" tokens/s\n");
+      }
+    }
+    drop(f);
+  }
+  return 0;
+}

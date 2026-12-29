@@ -1,0 +1,4 @@
+//@stream_borrowed_drop.ore
+//! E9
+//+ lib/io.ore
+fn main() -> i64 uses file { let f: own stream = open_read("x"); borrow s: stream@b = f { drop(f); } return 0; }

@@ -1,0 +1,105 @@
+//@examples/http.ore
+use net, http, lock, tls;
+// A web server for the files of one directory, using every core.
+//   tools/ore build -o http examples/http.ore && ./http 8080 public
+// With a PEM file that holds a P-256 key and its certificates it speaks HTTPS: ./http 8443 public key.pem
+// Listens on this machine only; serves GET and HEAD.
+// Its permissions show what it can do: it never uses more than these.
+// Only plain names: letters, digits and - _ . / where no part starts with a dot. That leaves no way
+// out of the directory and hides files like .git. Links placed in the directory are followed.
+fn safe[a](path: [u8]@a) -> bool {
+  if (len(path) == 0) || (path[0] != '/') { return false; }
+  for i in 1..len(path) {
+    let c: i64 = path[i];
+    let word: bool = (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || ((c >= '0') && (c <= '9'));
+    if (word == false) && (((c == '-') || (c == '_')) == false) {
+      if ((c == '.') || (c == '/')) == false { return false; }
+      if path[i - 1] == '/' { return false; }
+    }
+  }
+  return true;
+}
+fn kind[a](path: [u8]@a) -> [u8]@static {
+  if ends(path, ".html") { return "text/html; charset=utf-8"; }
+  if ends(path, ".txt") { return "text/plain; charset=utf-8"; }
+  if ends(path, ".css") { return "text/css"; }
+  if ends(path, ".js") { return "text/javascript"; }
+  if ends(path, ".png") { return "image/png"; }
+  if ends(path, ".svg") { return "image/svg+xml"; }
+  return "application/octet-stream";
+}
+fn plain[s](r: region, to: stream@s, status: i64, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, status, "text/plain", status_text(status), keep);
+  return send_all(to, o) == 0;
+}
+fn answer[s, q, d](r: region, to: stream@s, q: Request@q, dir: [u8]@d) -> bool uses file, clock {
+  let head: bool = equal(q.method, "HEAD");
+  if !head && !equal(q.method, "GET") { return plain(r, to, 405, q.keep); }
+  if !safe(q.path) { return plain(r, to, 400, q.keep); }
+  let full: list [u8]@r = new(r, list [u8]);
+  append(full, dir);
+  append(full, q.path);
+  if ends(q.path, "/") { append(full, "index.html"); }
+  let start: i64 = clock();
+  var good: bool = true;
+  let f: own stream = open_read(full);
+  borrow s: stream@b = f {
+    let size: i64 = file_size(s);
+    let buf: [u8]@r = new(r, [u8], 65536);
+    var k: i64 = recv(s, buf);             // fails for a directory
+    if (size < 0) || (k < 0) { good = plain(r, to, 404, q.keep); }
+    else {
+      let o: list [u8]@r = new(r, list [u8]);
+      add_head(o, 200, kind(full), size, q.keep);
+      good = send_all(to, o) == 0;
+      var left: i64 = size;                // never more than promised, even if the file grows
+      while good && (!head && ((k > 0) && (left > 0))) {
+        // a client has 60 seconds to take the answer
+        good = (send_all(to, sub(buf, 0, min(k, left))) == 0) && ((clock() - start) < 60000000000);
+        left = left - k;
+        k = recv(s, buf);
+      }
+      if !head && (left > 0) { good = false; }
+    }
+  }
+  drop(f);
+  return good;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if (arg_count() < 3) || (arg_count() > 4) { print("usage: http PORT DIRECTORY [KEY.pem]\n"); return 2; }
+    let port: i64 = int_or(arg(r, 1), -1);
+    let dir: [u8]@r = arg(r, 2);
+    if (port < 0) || (port > 65535) { print("bad port\n"); return 2; }
+    let safe_too: bool = arg_count() == 4;
+    var key: TlsKey@r = tls_key(r, "");
+    if safe_too { key = tls_key_file(r, arg(r, 3)); if len(key.bad) > 0 { print(key.bad); print("\n"); return 2; } }
+    let l: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow s: stream@b = l {
+      bad = stream_error(s);
+      if bad == 0 {
+        // whatever a request may lead to, only files below the directory can be opened from here on
+        if limit_files(dir, "") != 0 { log("note: this Linux cannot limit the program to the directory\n"); }
+        print("http"); if safe_too { print("s"); } print("://127.0.0.1:"); print_int(local_port(s)); print("/\n");
+        // each core answers one connection at a time; a client has 5 seconds to ask
+        parallel w in 0..128 {
+          while true {
+            let c: own stream = accept(s, 5000);
+            borrow p: stream@q = c {
+              var good: bool = true;
+              if safe_too { good = secure(p, key, 5000) == 0; }
+              if good { serve_requests(p, 65536, 5, dir, answer); }
+              let _: i64 = finish(p, 1000);
+            }
+            drop(c);
+          }
+        }
+      }
+    }
+    drop(l);
+    print("cannot listen: error "); print_int(bad); print("\n");
+    return 1;
+  }
+}

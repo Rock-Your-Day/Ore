@@ -1,0 +1,4 @@
+//@tests/bad/trap_sub.ore
+fn cut[r](a: [i64]@r, s: i64, n: i64) -> i64 { return len(sub(a, s, n)); }
+fn main() -> i64 { region r { return cut(new(r, [i64], 4), 9223372036854775807, 9223372036854775807); } }
+//! trap: index out of bounds in cut line 2

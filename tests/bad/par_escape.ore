@@ -1,0 +1,4 @@
+//! E7
+global G: [i64: 64];
+global N: i64;
+fn main() -> i64 { var q: [i64]@static = flat(G); parallel i in 0..4 split c: [i64]@p = flat(G) step 16 { } let z: [i64]@p = q; return 0; }

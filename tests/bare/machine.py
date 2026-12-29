@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Programs on machines without an operating system: faults, sizes of machines, clock, disks, calls to
+other machines, idle time, encryption. Usage: machine.py [x86|arm ...]"""
+import concurrent.futures as cf, ctypes, os, random, re, socket, ssl, subprocess, sys, tempfile, threading, time
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp()
+Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1",
+     "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}
+END = " -display none -serial stdio -no-reboot -global virtio-mmio.force-legacy=false"
+NET = " -netdev user,id=n0{} -device virtio-net-device,netdev=n0"; IP = "ip=10.0.2.15::10.0.2.2:255.255.255.0 -- "
+bad = checks = 0; lock = threading.Lock()
+def check(what, ok, seen=""):
+    global bad, checks
+    with lock:
+        checks += 1
+        if not ok: bad += 1; print("FAIL", what, repr(seen)[:400], flush=True)
+def build(a, name):
+    subprocess.run([root + "/tools/ore", "build", "-t", "x86_avx2 bare" if a == "x86" else "arm64 bare", "-o", f"{t}/{name}-{a}", f"{root}/tests/{'tls' if name == 'echo' else 'net'}/{name}.ore"], check=True)
+def boot(a, name, line, more="-m 256 -smp 4"):
+    try: r = subprocess.run((Q[a] + END + " " + more + f" -kernel {t}/{name}-{a}").split() + ["-append", line], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired as e: return f"no end after 30 seconds: {e.stdout}"
+    return (r.stdout + r.stderr).decode(errors="replace").replace("\r", "")
+FAULT = {1: "address 0x0,", 2: "address 0x8,", 3: r"address 0x[1-9a-f]", 4: r"address 0x40\d*000,", 5: "address 0x700000000000,", 6: "stack overflow in deep line", 7: "stack overflow in", 8: "address 0x0,"}
+def fault(a, k): o = boot(a, "faults", f"-- {k}"); check(f"{a} fault {k}", re.search(FAULT[k], o) and "end" not in o, o)
+def size(a, m): o = boot(a, "faults", "-- 9", m); ms = re.search(r"(\d+) ms", o); check(f"{a} {m}", ms and int(ms[1]) == 1500 and "end" in o, o)
+def disk(a):
+    d = random.Random(5).randbytes(20000000); p = f"{t}/image-{a}"; open(p, "wb").write(d + b"x" * 512); w = lambda b: (lambda h: h - 2 ** 64 if h >> 63 else h)(hashed(b))
+    o = boot(a, "disk", "-- ", f"-m 256 -smp 2 -drive file={p},format=raw,if=none,id=d0,readonly=on -device virtio-blk-device,drive=d0")
+    check(f"{a} disk", o == f"20000768\n20000000 {w(d)}\n{w(b''.join(d[k * 40099:k * 40099 + 700] for k in range(200)))}\n-30\n-2\n-2\n", o)
+def hashed(b):
+    h = 0
+    for i in range(0, len(b), 4096):                     # in blocks, to keep the numbers small
+        v = 0
+        for c in b[i:i + 4096]: v = (v * 31 + c) & (2 ** 64 - 1)
+        h = (h * pow(31, len(b[i:i + 4096]), 2 ** 64) + v) & (2 ** 64 - 1)
+    return h
+def echo(l):
+    def one(c):
+        while True:
+            d = c.recv(65536)
+            if not d: break
+            c.sendall(d)
+        c.close()
+    while True: threading.Thread(target=one, args=(l.accept()[0],), daemon=True).start()
+def call(a):
+    l = socket.create_server(("127.0.0.1", 0)); threading.Thread(target=echo, args=(l,), daemon=True).start()
+    o = boot(a, "call", IP + str(l.getsockname()[1]), "-m 256 -smp 2" + NET.format("")); check(f"{a} calls", o == "same\n-111\n-110\n" or o == "same\n-111\n-113\n", o)
+    o = boot(a, "call", "-- 80"); check(f"{a} no network", "error -19" in o, o)
+def idle(a, more=""):
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+    v = subprocess.Popen((Q[a] + END + " -m 256 -smp 4 " + more + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:80") + f" -kernel {t}/web-{a}").split() + ["-append", IP + "80"], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))
+    try:
+        time.sleep(3); used = lambda: sum(map(int, open(f"/proc/{v.pid}/stat").read().split()[13:15])) / os.sysconf("SC_CLK_TCK"); u = used(); time.sleep(4); u = (used() - u) / 4
+        print(f"{a} {more}: an idle server with 4 cores uses {u:.1%} of one core"); check(f"{a} idle", u < 0.25, u)
+        t0 = time.time(); c = socket.create_connection(("127.0.0.1", p), 5); c.sendall(b"GET / HTTP/1.1\r\n\r\n"); d = c.recv(999); check(f"{a} wakes up", b"hello" in d and time.time() - t0 < 0.5, (d, time.time() - t0))
+    finally: v.kill(); v.wait()
+def secret(a, chance=True):
+    # encryption, with the key on a disk; without a generator of random numbers it must refuse, not guess
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); q = Q[a] if chance else Q[a].replace("-cpu max", "-cpu max,-rdrand,-rdseed" if a == "x86" else "-cpu cortex-a57")
+    v = subprocess.Popen((q + END + f" -m 256 -smp 4 -drive file={t}/pem,format=raw,if=none,id=d0,readonly=on -device virtio-blk-device,drive=d0" + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:443") + f" -kernel {t}/echo-{a}").split() + ["-append", IP + "443 /dev/vda 0.0.0.0"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))
+    x = ssl.create_default_context(cafile=t + "/crt"); up = random.Random(a).randbytes(3000000)
+    try:
+        v.stdout.readline(); raw = socket.create_connection(("127.0.0.1", p), 20)
+        try:
+            with x.wrap_socket(raw, server_hostname="localhost") as c:
+                threading.Thread(target=lambda: c.sendall(b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)).start(); d = b""
+                while b := c.recv(1 << 20): d += b
+            check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), len(d))
+        except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError), repr(e))
+    finally: v.kill(); v.wait()
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "30", "-keyout", t + "/key", "-out", t + "/crt"], check=True, capture_output=True)
+open(t + "/pem", "wb").write(open(t + "/key", "rb").read() + open(t + "/crt", "rb").read())
+which = sys.argv[1:] or ["x86", "arm"]
+with cf.ThreadPoolExecutor(4) as ex:
+    list(ex.map(lambda x: build(*x), [(a, n) for a in which for n in ("faults", "disk", "call", "web", "echo")]))
+    jobs = [f for a in which for f in [lambda a=a, k=k: fault(a, k) for k in FAULT] + [lambda a=a, m=m: size(a, m) for m in ("-m 32 -smp 1", "-m 3000 -smp 32") + (("-m 256 -smp 12 -M gic-version=3",) if a == "arm" else ())] + [lambda a=a: disk(a), lambda a=a: call(a)]]
+    for j in [ex.submit(f) for f in jobs]: j.result()
+for a in which: secret(a); secret(a, False); idle(a)
+if "arm" in which: idle("arm", "-M gic-version=3")
+print(f"{checks} checks, {bad} failures"); sys.exit(bad > 0)

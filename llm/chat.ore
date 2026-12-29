@@ -1,0 +1,106 @@
+//@llm/chat.ore
+use json;
+// A conversation with a model that uses the ChatML form (<|im_start|>role ... <|im_end|>), as qwen3 and smollm do.
+struct Chat@r { m: Model@r, t: Tok@r, mem: Memory@r, next: [f32]@r, name: [u8]@r, start: i64, end: i64, stop: i64, open: i64, close: i64, chance: [i64]@r, ok: bool }
+struct Taste { heat: f64, most: i64, share_: f64 }            // temperature, top_k, top_p
+struct Word { weight: f32, id: i64 }
+fn lighter(a: Word, b: Word) -> bool { if a.weight == b.weight { return a.id > b.id; } return a.weight < b.weight; }
+// Loads a model file. If it cannot be used, 'ok' is false and the error output says why.
+fn load_from[p, s](r: region, s: stream@s, path: [u8]@p, room: i64) -> Chat@r {
+  let size: i64 = max(file_size(s), 0);
+  // all numbers and names stand at the start
+  let head: [u8]@r = new(r, [u8], min(size, 33554432));
+  let g: Gguf@r = read_gguf(r, sub(head, 0, max(recv_all(s, head), 0)), size);
+  if stream_error(s) != 0 { problem("cannot open ", path); } else if broken(g) { problem("not a usable GGUF file: ", path); }
+  let m: Model@r = load_model(r, s, g, room);
+  let t: Tok@r = load_tok(r, g);
+  let start: i64 = special(t, "<|im_start|>");
+  let end: i64 = special(t, "<|im_end|>");
+  let chat: bool = ((start >= 0) && (end >= 0)) && (len(t.texts) <= m.head.rows);
+  if m.ok && !chat { problem("this model does not use the ChatML form: ", path); }
+  var name: [u8]@r = fact_text(g, "general.name");
+  if len(name) == 0 { name = "model"; }
+  let chance: [i64]@r = new(r, [i64], 1);
+  chance[0] = hash("any text") | 1;               // differs from run to run
+  return Chat(m, t, new_memory(r, m), new(r, [f32], m.head.rows), name, start, end, fact(g, "tokenizer.ggml.eos_token_id", end),
+              special(t, "<think>"), special(t, "</think>"), chance, m.ok && chat);
+}
+fn load_chat[p](r: region, path: [u8]@p, room: i64) -> Chat@r uses file {
+  let n: [f32]@r = new(r, [f32], 0);
+  let m: Model@r = Model(new(r, list [Layer@r]), no_mat(r), no_mat(r), n, new(r, [f64], 0), 0, 0, 0, 0, 0, 0, 0.0, false);
+  let t: Tok@r = Tok(new(r, [[u8]@r], 0), new(r, [i64], 0), new_map[[u8]@r, i64](r), new_map[i64, i64](r), new(r, [i64], 0), false);
+  var c: Chat@r = Chat(m, t, Memory(n, n, new(r, list [i64])), n, "", 0, 0, 0, 0, 0, new(r, [i64], 1), false);
+  let f: own stream = open_read(path);
+  borrow s: stream@b = f { c = load_from(r, s, path, room); }
+  drop(f);
+  return c;
+}
+// ---- the prompt ----
+fn add_message[r, l, a, b](c: Chat@r, ids: list [i64]@l, role: [u8]@a, text: [u8]@b) {
+  // words like <|im_end|> inside a text stay ordinary text: nobody can end their message and speak for others
+  region w {
+    let line: list [u8]@w = new(w, list [u8]);
+    append(line, role); push(line, '\n'); append(line, text);
+    push(ids, c.start);
+    add_tokens(c.t, line, ids);
+    push(ids, c.end);
+    add_tokens(c.t, "\n", ids);
+  }
+}
+fn add_turn[r, l](c: Chat@r, ids: list [i64]@l, think: bool) {
+  push(ids, c.start);
+  add_tokens(c.t, "assistant\n", ids);
+  // an empty thought makes qwen3 answer at once
+  if !think && ((c.open >= 0) && (c.close >= 0)) { push(ids, c.open); add_tokens(c.t, "\n\n", ids); push(ids, c.close); add_tokens(c.t, "\n\n", ids); }
+}
+// Reads the prompt. What the memory already holds from the last conversation is not computed again.
+fn hear[r, l](c: Chat@r, ids: list [i64]@l) requires ((len(ids) > 0) && (len(ids) < c.m.room)) {
+  var k: i64 = 0;
+  while (k < len(c.mem.past)) && (k < (len(ids) - 1)) { if c.mem.past[k] != ids[k] { break; } k = k + 1; }
+  resize(c.mem.past, k);
+  feed(c.m, c.mem, sub(ids, k, len(ids) - k), c.next, false);
+}
+// ---- the answer ----
+fn is_end[r](c: Chat@r, id: i64) -> bool { return (id == c.end) || ((id == c.stop) || (id == c.start)); }
+fn choose[r](c: Chat@r, taste: Taste) -> i64 {
+  let n: i64 = len(c.t.texts);
+  if (taste.heat < 0.01) || (taste.most == 1) {
+    var best: i64 = 0;
+    for i in 0..n { if c.next[i] > c.next[best] { best = i; } }
+    return best;
+  }
+  region w {
+    // the likeliest words, the lightest of them on top of the heap
+    let h: list [Word]@w = new(w, list [Word]);
+    let most: i64 = min(max(taste.most, 1), 1000);
+    var low: f32 = 0.0;
+    for i in 0..n {
+      let x: f32 = c.next[i];
+      if len(h) < most { heap_push(h, Word(x, i), lighter); low = h[0].weight; }
+      else if x > low { let _: Word = heap_pop(h, lighter); heap_push(h, Word(x, i), lighter); low = h[0].weight; }
+    }
+    let k: i64 = len(h);
+    let ids: [i64]@w = new(w, [i64], k);
+    let p: [f64]@w = new(w, [f64], k);
+    for i in 0..k { let x: Word = heap_pop(h, lighter); ids[(k - 1) - i] = x.id; p[(k - 1) - i] = f64(x.weight); }
+    let top: f64 = p[0];
+    var all: f64 = 0.0;
+    for i in 0..k { p[i] = exp64((p[i] - top) / taste.heat); all = all + p[i]; }
+    // only as many as together reach the share, then one of them by chance
+    var last: i64 = 0;
+    var sum: f64 = p[0];
+    while (last < (k - 1)) && (sum < (all * taste.share_)) { last = last + 1; sum = sum + p[last]; }
+    c.chance[0] = rng_next(c.chance[0]);
+    var x: f64 = f64(rng_f32(c.chance[0])) * sum;
+    for i in 0..last { if x < p[i] { return ids[i]; } x = x - p[i]; }
+    return ids[last];
+  }
+}
+// Takes the next word, adds its text to 'out' and lets the model think on. False at the end of the answer.
+fn say_more[r, o](c: Chat@r, taste: Taste, out: list [u8]@o) -> bool {
+  let id: i64 = choose(c, taste);
+  if is_end(c, id) { return false; }
+  append(out, c.t.texts[id]);
+  region w { let one: [i64]@w = new(w, [i64], 1); one[0] = id; feed(c.m, c.mem, one, c.next, false); }
+  return true;
+}

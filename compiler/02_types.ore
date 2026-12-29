@@ -1,0 +1,714 @@
+//@compiler/02_types.ore
+// Types are interned: two types are equal exactly when their ids are equal.
+const Y_VOID: i64 = 0;
+const Y_I64: i64 = 1;
+const Y_BOOL: i64 = 2;
+const Y_F32: i64 = 3;
+const Y_VF: i64 = 4;
+const Y_U8: i64 = 5;       // element types only: u8 i8 i32 widen to i64 when loaded
+const Y_I8: i64 = 6;
+const Y_I32: i64 = 7;
+const Y_REGION: i64 = 8;
+const Y_SPL: i64 = 9;      // memory access only: load one f32 into every lane
+const Y_SLICE: i64 = 10;   // [T]@r        pointer + length
+const Y_TENSOR: i64 = 11;  // [T: a, b]@r  pointer, shape known at compile time
+const Y_OWN: i64 = 12;     // own [T]      unique heap block, must be consumed
+const Y_RC: i64 = 13;      // rc [T]       counted heap block, must be consumed
+const Y_STRUCT: i64 = 14;  // struct or enum; a value is one register per scalar in it
+const Y_HANDLE: i64 = 15;  // own stream   open file or connection, must be consumed
+const Y_STREAM: i64 = 16;  // stream@r     borrowed view of one
+const Y_F64: i64 = 17;
+const Y_LEN: i64 = 18;     // memory access only: the length of a slice
+const Y_LIST: i64 = 19;    // list [T]@r   address of a header: data, length, room, region handle
+const Y_FNREF: i64 = 20;   // a function passed to a generic function, known at compile time
+const Y_PTR: i64 = 21;     // memory access only: the address in a slice or list
+const Y_VCV: i64 = 22;     // memory access only: VL i32 turned into f32
+const Y_FIXED: i64 = 24;   // ids below this stand for themselves
+global YK: [i64: 60000];    // kind
+global YE: [i64: 60000];    // element type, or struct index
+global YR: [i64: 60000];    // region id (0 = static)
+global YN: [i64: 60000];    // number of dimensions
+global YD: [i64: 240000];   // 4 dimensions per type
+global YH: [i64: 60000];   // next type with the same hash, + 1
+global HY: [i64: 16384];
+global NY: i64;
+global NREG: i64;          // region ids handed out so far
+
+global CN: [i64: 4];       // dimensions being parsed
+
+// target
+global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv
+global OSV: i64;           // 0 linux, 1 bare
+global VLV: i64;           // f32 lanes in vf32
+global AMXV: i64;
+
+// global scope, indexed by name id
+const G_CONST: i64 = 1;
+const G_GLOBAL: i64 = 2;
+const G_FN: i64 = 3;
+const G_STRUCT: i64 = 4;
+global GK: [i64: 16384];
+global GX: [i64: 16384];   // const value / global index / fn index / struct index
+global GT: [i64: 16384];   // const type
+global GL: [i64: 16384];   // length of a constant text
+
+// global variables
+global VT: [i64: 4096];    // type
+global VA: [i64: 4096];    // address, or bss offset until layout is done
+global VS: [i64: 4096];    // storage: 0 bss, 1 data, 2 payload
+global NV: i64;
+global BSSN: i64;
+global PAYN: i64;          // payload bytes
+
+// structs and enums. Leaves are the scalars a value consists of, nested structs taken apart.
+global SNM: [i64: 1024];   // name
+global SFB: [i64: 1024];   // first field
+global SFN: [i64: 1024];   // field count
+global SSZ: [i64: 1024];   // size
+global SRG: [i64: 1024];   // region id that '@r' stands for in its fields, or -1
+global SLF: [i64: 1024];   // first leaf
+global SLN: [i64: 1024];   // leaf count
+global SVF: [i64: 1024];   // enum: first case, or -1
+global SVN: [i64: 1024];
+global SVO: [i64: 1024];   // 1 if it holds a list and so cannot live in memory
+global SGC: [i64: 1024];   // generic: number of type parameters
+global SGT: [i64: 1024];   // made from this generic struct + 1
+global STK: [i64: 1024];   // token after the name
+global SRW: [i64: 1024];   // what '@' calls the region
+global STB: [i64: 1024];   // type parameters: first in TGN, count
+global STC: [i64: 1024];
+global NS: i64;
+global FDN: [i64: 8192];   // field name
+global FDT: [i64: 8192];
+global FDO: [i64: 8192];   // field offset
+global FDL: [i64: 8192];   // first leaf, counted from the struct's first
+global NFD: i64;
+global LFT: [i64: 16384];  // leaf: type in memory, offset
+global LFO: [i64: 16384];
+global NLF: i64;
+global VNM: [i64: 4096];   // case of an enum: name, first payload, count
+global VFB: [i64: 4096];
+global VFN: [i64: 4096];
+global NVN: i64;
+global VPT: [i64: 8192];   // payload: type, first entry in VPX
+global VPB: [i64: 8192];
+global NVP: i64;
+global VPX: [i64: 16384];  // leaves of a payload, counted from the enum's first
+global NVX: i64;
+global SRN: i64;           // region name and id of the struct being declared
+global SRI: i64;
+const RANY: i64 = 1;       // region of a text literal, or a value without references: fits any region
+const RSELF: i64 = 2;      // in the type arguments of a generic struct: the region of the struct
+const RCAN: i64 = 3;       // in the type arguments of a generic function: its region parameter 0, 1, ...
+const NREG0: i64 = 40;     // the first real region
+// type parameters and what they stand for
+global TGN: [i64: 16384];
+global TGT: [i64: 16384];
+global NTG: i64;
+global TB: i64;            // those in scope
+global TC: i64;
+
+// functions
+const MAXP: i64 = 16;
+global FNM: [i64: 4096];   // name
+global FTK: [i64: 4096];   // token of body '{'
+global FRQ: [i64: 4096];   // token of first requires/ensures, or 0
+global FPN: [i64: 4096];   // parameter count
+global FPT: [i64: 65536];  // parameter types, MAXP per function
+global FPM: [i64: 65536];  // parameter names
+global FPR: [i64: 65536];  // region id bound by a 'region' parameter
+global FRT: [i64: 4096];   // return type
+global FEF: [i64: 4096];   // permission bits
+global FRB: [i64: 4096];   // region parameters: first id, count, names
+global FRN: [i64: 4096];
+global FRM: [i64: 65536];
+global FKR: [i64: 4096];   // 1 = kernel fn
+global FGC: [i64: 4096];   // 1 = generic: only its instances are compiled
+global FGT: [i64: 4096];   // made from this generic function + 1
+global FNX: [i64: 4096];   // next instance of the same function, + 1
+global FTB: [i64: 4096];   // type parameters: first in TGN, count
+global FTC: [i64: 4096];
+global FPS: [i64: 4096];   // token after the name
+global FPF: [i64: 65536];  // function standing for a function parameter
+global FAT: [i64: 4096];   // token of the call that made this instance
+global FPX: [i64: 65536];  // generic: first token of the type of each parameter
+global FAD: [i64: 4096];   // code offset
+global FNS: [i64: 4096];   // name bytes in DATA
+global NF: i64;
+global CF: i64;            // function being compiled, or being declared
+global FSZ: [i64: 4096];   // tokens in the body; 100000 if it may not be inlined
+global FLP: [i64: 4096];   // 1 if the body has a loop
+
+const E_READ: i64 = 1;
+const E_WRITE: i64 = 2;
+const E_CLOCK: i64 = 4;
+const E_SYS: i64 = 8;
+const E_FILE: i64 = 16;
+const E_NET: i64 = 32;
+
+// local scope
+global LN: [i64: 2048];    // name
+global LT: [i64: 2048];    // type
+global LR: [i64: 2048];    // vreg
+global LS: [i64: 2048];    // second vreg (length), or region id for regions
+global LM: [i64: 2048];    // 1 = var
+global LV: [i64: 2048];    // owned values: 0 live, 1 consumed
+global LB: [i64: 2048];    // owned values: number of active borrows
+global NL: i64;
+global NLB: i64;           // first local of the function being parsed (not 0 while inlining)
+
+fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
+  var h: i64 = (((k * 31) + e) * 1009) + (r * 7919);
+  if n > 0 { h = h + (CN[0] * 13); }
+  h = h & 16383;
+  var i: i64 = HY[h] - 1;
+  while i >= 0 {
+    if ((YK[i] == k) && (YE[i] == e)) && ((YR[i] == r) && (YN[i] == n)) {
+      var j: i64 = 0;
+      while (j < n) && (YD[(i * 4) + j] == CN[j]) { j = j + 1; }
+      if j == n { return i; }
+    }
+    i = YH[i] - 1;
+  }
+  if NY >= 59990 { fail(22); }
+  YK[NY] = k;
+  YE[NY] = e;
+  YR[NY] = r;
+  YN[NY] = n;
+  i = 0;
+  while i < n { YD[(NY * 4) + i] = CN[i]; i = i + 1; }
+  YH[NY] = HY[h];
+  NY = NY + 1;
+  HY[h] = NY;
+  return NY - 1;
+}
+fn initty() {
+  var i: i64 = 0;
+  while i < Y_FIXED { YK[i] = i; i = i + 1; }
+  NY = Y_FIXED;
+  NREG = NREG0;
+}
+fn esize(t: i64) -> i64 {
+  if ((t == Y_U8) || (t == Y_I8)) || (t == Y_BOOL) { return 1; }
+  if ((t == Y_F32) || (t == Y_I32)) || (t == Y_SPL) { return 4; }
+  if t == Y_VF { return VLV * 4; }
+  if YK[t] == Y_STRUCT { return SSZ[YE[t]]; }
+  if YK[t] == Y_SLICE { return 16; }
+  return 8;
+}
+fn isflt(t: i64) -> bool { return (t == Y_F32) || (t == Y_F64); }
+fn count(t: i64) -> i64 {
+  var n: i64 = 1;
+  var i: i64 = 0;
+  while i < YN[t] { n = n * YD[(t * 4) + i]; i = i + 1; }
+  return n;
+}
+fn isblock(t: i64) -> bool { return (YK[t] == Y_OWN) || (YK[t] == Y_RC); }
+fn isown(t: i64) -> bool { return isblock(t) || (t == Y_HANDLE); }
+fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isblock(t); }   // needs two registers
+fn slots(t: i64) -> i64 {
+  // 8-byte argument slots taken by the first part of a value
+  if t == Y_VF { return VLV / 2; }
+  return 1;
+}
+fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }
+fn isst(t: i64) -> bool { return YK[t] == Y_STRUCT; }
+fn isenum(t: i64) -> bool { if YK[t] == Y_STRUCT { return SVF[YE[t]] >= 0; } return 1 == 0; }
+
+// ---- values as registers ----
+// The operands of a struct value are listed in AG, one per leaf, and the value is the first index.
+// A slice has two operands, everything else one.
+global AG: [i64: 200000];
+global NAG: i64;
+fn leaves(t: i64) -> i64 {
+  if YK[t] == Y_STRUCT { return SLN[YE[t]]; }
+  if two(t) { return 2; }
+  if (t == Y_VOID) || (t == Y_FNREF) { return 0; }
+  return 1;
+}
+fn leafty(t: i64, j: i64) -> i64 {
+  // type of leaf j in memory
+  if t < Y_FIXED { return t; }
+  if YK[t] == Y_STRUCT { return LFT[SLF[YE[t]] + j]; }
+  if j == 1 { return Y_LEN; }
+  if YK[t] == Y_STREAM { return Y_I64; }
+  return Y_PTR;
+}
+fn leafat(t: i64, j: i64) -> i64 {
+  if YK[t] == Y_STRUCT { return LFO[SLF[YE[t]] + j]; }
+  return j * 8;
+}
+fn part(t: i64, r: i64, s: i64, j: i64) -> i64 {
+  if YK[t] == Y_STRUCT { return AG[r + j]; }
+  if j == 0 { return r; }
+  return s;
+}
+fn agnew(n: i64) -> i64 {
+  if (NAG + n) > 199000 { fail(22); }
+  NAG = NAG + n;
+  return NAG - n;
+}
+
+// ---- regions inside types ----
+fn resub(t: i64, from: i64, to: i64) -> i64 {
+  // t with region 'from' replaced
+  let k: i64 = YK[t];
+  if t < Y_FIXED { return t; }
+  if k == Y_STRUCT { if SRG[YE[t]] < 0 { return t; } }
+  var r: i64 = YR[t];
+  if r == from { r = to; }
+  var e: i64 = YE[t];
+  if (k != Y_STRUCT) && (k != Y_STREAM) { e = resub(e, from, to); }
+  if (r == YR[t]) && (e == YE[t]) { return t; }
+  var i: i64 = 0;
+  while i < YN[t] { CN[i] = YD[(t * 4) + i]; i = i + 1; }
+  return mkty(k, e, r, YN[t]);
+}
+fn fieldty(t: i64, i: i64) -> i64 {
+  // type of field i of struct type t
+  if SRG[YE[t]] < 0 { return FDT[i]; }
+  return resub(FDT[i], SRG[YE[t]], YR[t]);
+}
+// ---- what may share memory ----
+fn plain(t: i64) -> bool {
+  // only numbers: any bytes are a valid value
+  if YK[t] == Y_STRUCT {
+    let s: i64 = YE[t];
+    if SVF[s] >= 0 { return 1 == 0; }
+    var i: i64 = SFB[s];
+    while i < (SFB[s] + SFN[s]) { if no(plain(FDT[i])) { return 1 == 0; } i = i + 1; }
+    return 1 == 1;
+  }
+  return (t < Y_FIXED) && (t != Y_BOOL);
+}
+fn like(a: i64, b: i64) -> bool {
+  // equal apart from regions
+  if a == b { return 1 == 1; }
+  if (a < Y_FIXED) || ((b < Y_FIXED) || (YK[a] != YK[b])) { return 1 == 0; }
+  if YK[a] == Y_STRUCT { return YE[a] == YE[b]; }
+  return like(YE[a], YE[b]);
+}
+fn alias(a: i64, b: i64) -> bool {
+  // may two region names stand for the same region? A caller can pass one region for two parameters.
+  if a == b { return 1 == 1; }
+  let x: bool = (a >= FRB[CF]) && (a < (FRB[CF] + FRN[CF]));
+  let y: bool = (b >= FRB[CF]) && (b < (FRB[CF] + FRN[CF]));
+  return x && y;
+}
+global YV: [i64: 60000];   // types already looked at in this search
+global YVN: i64;
+global CLST: i64;          // set by clash: only a view of static memory could overlap
+fn clash(t: i64, r: i64, e: i64, depth: i64) -> bool {
+  // may a view of elements like e in region r be reached through memory, starting at a value of type t?
+  // depth 0: the value itself, whose own views are compared when the program runs
+  let k: i64 = YK[t];
+  if t < Y_FIXED { return 1 == 0; }
+  if depth > 0 {
+    if YV[t] == YVN { return 1 == 0; }
+    YV[t] = YVN;
+  }
+  if ((k == Y_SLICE) || (k == Y_TENSOR)) || (k == Y_LIST) {
+    if (depth > 0) || (k == Y_LIST) {
+      if like(YE[t], e) || (plain(YE[t]) && plain(e)) {
+        if (YR[t] != 0) && alias(YR[t], r) { return 1 == 1; }
+        CLST = 1;
+      }
+    }
+    return clash(YE[t], r, e, 1);
+  }
+  if k == Y_STRUCT {
+    let s: i64 = YE[t];
+    var i: i64 = SFB[s];
+    while i < (SFB[s] + SFN[s]) { if clash(fieldty(t, i), r, e, depth) { return 1 == 1; } i = i + 1; }
+    if SVF[s] >= 0 {
+      i = VFB[SVF[s]];
+      let z: i64 = (SVF[s] + SVN[s]) - 1;
+      while i < (VFB[z] + VFN[z]) {
+        if clash(resub(VPT[i], SRG[s], YR[t]), r, e, 1) { return 1 == 1; }
+        i = i + 1;
+      }
+    }
+  }
+  return 1 == 0;
+}
+fn nested(t: i64) -> bool {
+  // does a value of type t lead to memory that holds references? Then its region cannot be widened.
+  let k: i64 = YK[t];
+  if t < Y_FIXED { return 1 == 0; }
+  if k == Y_LIST { return 1 == 1; }
+  if (k == Y_SLICE) || (k == Y_TENSOR) { return hasref(YE[t]); }
+  if k == Y_STRUCT {
+    let s: i64 = YE[t];
+    var i: i64 = SFB[s];
+    while i < (SFB[s] + SFN[s]) { if nested(FDT[i]) { return 1 == 1; } i = i + 1; }
+    if SVF[s] >= 0 {
+      i = VFB[SVF[s]];
+      let z: i64 = (SVF[s] + SVN[s]) - 1;
+      while i < (VFB[z] + VFN[z]) { if nested(VPT[i]) { return 1 == 1; } i = i + 1; }
+    }
+  }
+  return 1 == 0;
+}
+fn hasref(t: i64) -> bool {
+  if YK[t] == Y_STRUCT { return SRG[YE[t]] >= 0; }
+  return t >= Y_FIXED;
+}
+
+fn local(n: i64) -> i64 {
+  var i: i64 = NL - 1;
+  while i >= NLB { if LN[i] == n { return i; } i = i - 1; }
+  return 0 - 1;
+}
+fn bind(n: i64, t: i64, r: i64, s: i64, m: i64) {
+  if n != K_UNDER {
+    if local(n) >= 0 { P = P - 1; fail(3); }
+  }
+  if NL >= 2040 { fail(22); }
+  LN[NL] = n;
+  LT[NL] = t;
+  LR[NL] = r;
+  LS[NL] = s;
+  LM[NL] = m;
+  LV[NL] = 0;
+  LB[NL] = 0;
+  NL = NL + 1;
+}
+
+// Type of an array element.
+fn elemty() -> i64 {
+  let p: i64 = P;
+  let t: i64 = memty();
+  if YK[t] == Y_LIST { P = p; fail(36); }
+  if YK[t] == Y_STRUCT { if SVO[YE[t]] == 1 { P = p; fail(36); } }
+  return t;
+}
+// Type of a field: also a list, which makes the whole struct one that cannot be stored.
+fn memty() -> i64 {
+  if is('[') || isk(K_LIST) {
+    let p: i64 = P;
+    let t: i64 = ptype(0);
+    if YK[t] == Y_TENSOR { P = p; fail(4); }
+    return t;
+  }
+  if TK[P] != T_NAME { fail(1); }
+  let v: i64 = TV[P];
+  P = P + 1;
+  if v == K_I64 { return Y_I64; }
+  if v == K_F32 { return Y_F32; }
+  if v == K_F64 { return Y_F64; }
+  if v == K_U8 { return Y_U8; }
+  if v == K_I8 { return Y_I8; }
+  if v == K_I32 { return Y_I32; }
+  if v == K_BOOL { return Y_BOOL; }
+  let t: i64 = named(v);
+  if t == 0 { P = P - 1; if v < K_TYPE { fail(4); } fail(2); }
+  return t;
+}
+fn named(v0: i64) -> i64 {
+  // struct, enum or type parameter v0, or 0
+  var i: i64 = TB;
+  while i < (TB + TC) { if TGN[i] == v0 { return TGT[i]; } i = i + 1; }
+  let v: i64 = gl(v0);
+  if GK[v] != G_STRUCT { return 0; }
+  var s: i64 = GX[v];
+  var a: i64 = 0;
+  var b: i64 = 0;
+  if SGC[s] > 0 {
+    eat('[');
+    a = elemty();
+    if SGC[s] == 2 { eat(','); b = elemty(); }
+    eat(']');
+  }
+  var r: i64 = 0;
+  if (SRG[s] >= 0) && (is('@') || (SGC[s] == 0)) { eat('@'); r = regname(); }
+  if SGC[s] > 0 {
+    s = instance(s, a, b, r);
+    // with types that refer to no memory it needs no region: Option[i64]
+    if SRG[s] < 0 { r = 0; } else if TK[P - 2] != '@' { eat('@'); }
+  }
+  return mkty(Y_STRUCT, s, r, 0);
+}
+fn stray(t: i64) -> bool {
+  // a region other than static and the one of the struct
+  if t < Y_FIXED { return 1 == 0; }
+  if (YR[t] != 0) && (YR[t] != RSELF) { return 1 == 1; }
+  if YK[t] == Y_STRUCT { return 1 == 0; }
+  return stray(YE[t]);
+}
+// The struct that generic struct s stands for with these types, when it lives in region r.
+fn instance(s: i64, a0: i64, b0: i64, r: i64) -> i64 {
+  let a: i64 = resub(a0, r, RSELF);
+  let b: i64 = resub(b0, r, RSELF);
+  if stray(a) || stray(b) { P = P - 1; fail(7); }
+  if (SRG[s] < 0) && (hasref(a) || hasref(b)) { P = P - 1; fail(7); }
+  var i: i64 = 0;
+  while i < NS {
+    if (SGT[i] == (s + 1)) && (TGT[STB[i]] == a) { if TGT[STB[i] + 1] == b { return i; } }
+    i = i + 1;
+  }
+  // read the declaration again with the types in place
+  let p: i64 = P;
+  let tb: i64 = TB; let tc: i64 = TC; let sn: i64 = SRN; let si: i64 = SRI;
+  i = newstruct(SNM[s]);
+  SGT[i] = s + 1;
+  STB[i] = NTG;
+  STC[i] = SGC[s];
+  if NTG > 16000 { fail(22); }
+  TGT[NTG] = a;
+  TGT[NTG + 1] = b;
+  P = STK[s];
+  skip('[', ']');
+  sregion(i);
+  TB = NTG + 2;
+  TC = SGC[s];
+  TGN[TB] = TV[STK[s] + 1];
+  TGT[TB] = resub(a, RSELF, SRG[i]);
+  TGN[TB + 1] = TV[STK[s] + 5];
+  TGT[TB + 1] = resub(b, RSELF, SRG[i]);
+  NTG = NTG + 4;
+  members(i, SVF[s] >= 0);
+  let t: i64 = mkty(Y_STRUCT, i, 0, 0);
+  var j: i64 = 0;
+  while (j < leaves(t)) && (leafty(t, j) != Y_PTR) { j = j + 1; }
+  if j == leaves(t) { SRG[i] = 0 - 1; }
+  P = p;
+  TB = tb; TC = tc; SRN = sn; SRI = si;
+  return i;
+}
+fn newstruct(n: i64) -> i64 {
+  if NS > 1020 { fail(22); }
+  SNM[NS] = n;
+  SFB[NS] = NFD; SFN[NS] = 0; SSZ[NS] = 0; SRG[NS] = 0 - 1; SLF[NS] = NLF; SLN[NS] = 0;
+  SVF[NS] = 0 - 1; SVN[NS] = 0; SVO[NS] = 0; SGC[NS] = 0; SGT[NS] = 0; STK[NS] = P;
+  NS = NS + 1;
+  return NS - 1;
+}
+fn sregion(s: i64) {
+  // the '@r' after the name of a struct
+  SRI = 0 - 1;
+  if is('@') {
+    P = P + 1;
+    SRN = name();
+    SRI = NREG;
+    SRG[s] = NREG;
+    NREG = NREG + 1;
+  }
+}
+fn addleaf(y: i64, off: i64) {
+  if NLF > 16380 { fail(22); }
+  LFT[NLF] = y;
+  LFO[NLF] = off;
+  NLF = NLF + 1;
+}
+fn alignof(t: i64) -> i64 {
+  var a: i64 = 1;
+  var j: i64 = 0;
+  while j < leaves(t) { if esize(leafty(t, j)) > a { a = esize(leafty(t, j)); } j = j + 1; }
+  return a;
+}
+fn anyname() -> i64 {
+  // after '.' every word is a name
+  if TK[P] != T_NAME { fail(1); }
+  P = P + 1;
+  return TV[P - 1];
+}
+fn comma(close: i64) { if no(is(close)) { eat(','); } }
+global EUS: [i64: 256];    // enum being declared: last case that uses a leaf
+fn members(s: i64, enum0: bool) {
+  // Twice: the first time only so that every generic struct named here exists, because the tables
+  // for one struct are filled without gaps.
+  let p: i64 = P;
+  eat('{');
+  while no(is('}')) {
+    let _: i64 = anyname();
+    if enum0 { if is('(') { P = P + 1; while no(is(')')) { let _: i64 = memty(); comma(')'); } P = P + 1; } }
+    else { eat(':'); let _: i64 = memty(); }
+    comma('}');
+  }
+  P = p + 1;
+  SFB[s] = NFD;
+  SLF[s] = NLF;
+  var off: i64 = 0;
+  var al: i64 = 1;
+  if enum0 { SVF[s] = NVN; addleaf(Y_U8, 0); off = 1; }
+  while no(is('}')) {
+    let f: i64 = anyname();
+    P = P - 1;
+    var i: i64 = SFB[s];
+    while i < NFD { if FDN[i] == f { fail(3); } i = i + 1; }
+    i = NVN;
+    if enum0 { i = SVF[s]; }
+    while i < NVN { if VNM[i] == f { fail(3); } i = i + 1; }
+    P = P + 1;
+    if enum0 {
+      if (NVN > 4090) || ((NVN - SVF[s]) > 250) { fail(22); }
+      VNM[NVN] = f;
+      VFB[NVN] = NVP;
+      VFN[NVN] = 0;
+      if is('(') {
+        P = P + 1;
+        while no(is(')')) {
+          let t: i64 = field(s);
+          if (NVP > 8180) || (NVX > 16300) { fail(22); }
+          VPT[NVP] = t;
+          VPB[NVP] = NVX;
+          var j: i64 = 0;
+          while j < leaves(t) {
+            // cases share leaves of the same type
+            let y: i64 = leafty(t, j);
+            var k: i64 = 1;
+            while (k < (NLF - SLF[s])) && ((LFT[SLF[s] + k] != y) || (EUS[k] == NVN)) { k = k + 1; }
+            if k == (NLF - SLF[s]) {
+              if k > 250 { fail(22); }
+              if esize(y) > al { al = esize(y); }
+              off = align(off, esize(y));
+              addleaf(y, off);
+              off = off + esize(y);
+            }
+            EUS[k] = NVN;
+            VPX[NVX] = k;
+            NVX = NVX + 1;
+            j = j + 1;
+          }
+          NVP = NVP + 1;
+          VFN[NVN] = VFN[NVN] + 1;
+          comma(')');
+        }
+        P = P + 1;
+      }
+      NVN = NVN + 1;
+    }
+    else {
+      eat(':');
+      let t: i64 = field(s);
+      if NFD > 8180 { fail(22); }
+      if alignof(t) > al { al = alignof(t); }
+      off = align(off, alignof(t));
+      FDN[NFD] = f;
+      FDT[NFD] = t;
+      FDO[NFD] = off;
+      FDL[NFD] = NLF - SLF[s];
+      var j: i64 = 0;
+      while j < leaves(t) { addleaf(leafty(t, j), off + leafat(t, j)); j = j + 1; }
+      off = off + esize(t);
+      NFD = NFD + 1;
+    }
+    comma('}');
+  }
+  if off == 0 { fail(1); }
+  if enum0 { SVN[s] = NVN - SVF[s]; if SVN[s] == 0 { fail(1); } }
+  P = P + 1;
+  SFN[s] = NFD - SFB[s];
+  SLN[s] = NLF - SLF[s];
+  SSZ[s] = align(off, al);
+}
+fn field(s: i64) -> i64 {
+  let t: i64 = memty();
+  if YK[t] == Y_LIST { SVO[s] = 1; }
+  if YK[t] == Y_STRUCT {
+    if SSZ[YE[t]] == 0 { P = P - 1; fail(38); }
+    if SVO[YE[t]] == 1 { SVO[s] = 1; }
+  }
+  return t;
+}
+fn regname() -> i64 {
+  if isk(K_STATIC) { P = P + 1; return 0; }
+  let n: i64 = name();
+  if SRI != 0 {
+    if (SRI > 0) && (n == SRN) { return SRI; }
+    P = P - 1;
+    fail(7);
+  }
+  let l: i64 = local(n);
+  if l >= 0 { if LT[l] == Y_REGION { return LS[l]; } }
+  // region parameters of the function being declared or compiled
+  var i: i64 = 0;
+  while i < FRN[CF] {
+    if FRM[(CF * MAXP) + i] == n { return FRB[CF] + i; }
+    i = i + 1;
+  }
+  P = P - 1;
+  fail(7);
+  return 0;
+}
+// mode 0: normal type. mode 1: memory shape without region, as in new(r, [f32], n).
+// Shape-only slices/tensors get region 0.
+fn ptype(mode: i64) -> i64 {
+  if is('[') {
+    P = P + 1;
+    let e: i64 = elemty();
+    var n: i64 = 0;
+    var all: i64 = 1;
+    var d0: i64 = 0;
+    var d1: i64 = 0;
+    var d2: i64 = 0;
+    var d3: i64 = 0;
+    if is(':') {
+      P = P + 1;
+      while n < 5 {
+        let v: i64 = cexpr();
+        if v < 1 { P = P - 1; fail(5); }
+        // the element count must not overflow: 2^40 is the limit for any array
+        if (v > 1099511627776) || (all > (1099511627776 / v)) { P = P - 1; fail(22); }
+        all = all * v;
+        if n == 0 { d0 = v; }
+        else if n == 1 { d1 = v; }
+        else if n == 2 { d2 = v; }
+        else if n == 3 { d3 = v; }
+        else { fail(22); }
+        n = n + 1;
+        if is(',') { P = P + 1; }
+        else { eat(']'); CN[0] = d0; CN[1] = d1; CN[2] = d2; CN[3] = d3; n = n + 8; }
+      }
+      n = n - 8;
+    }
+    else { eat(']'); }
+    var r: i64 = 0;
+    if mode == 0 {
+      eat('@');
+      r = regname();
+      CN[0] = d0; CN[1] = d1; CN[2] = d2; CN[3] = d3;
+    }
+    if n == 0 { return mkty(Y_SLICE, e, r, 0); }
+    return mkty(Y_TENSOR, e, r, n);
+  }
+  if TK[P] != T_NAME { fail(1); }
+  let v: i64 = TV[P];
+  P = P + 1;
+  if v == K_I64 { return Y_I64; }
+  if v == K_BOOL { return Y_BOOL; }
+  if v == K_F32 { return Y_F32; }
+  if v == K_F64 { return Y_F64; }
+  if v == K_VF32 { return Y_VF; }
+  if v == K_REGION { return Y_REGION; }
+  if v == K_LIST {
+    eat('[');
+    let e: i64 = elemty();
+    eat(']');
+    if mode == 1 { return mkty(Y_LIST, e, 0, 0); }
+    eat('@');
+    return mkty(Y_LIST, e, regname(), 0);
+  }
+  if v == K_FN {
+    // the type of a function parameter; what is passed is checked where it is called
+    skip('(', ')');
+    if is(11582) { P = P + 1; let _: i64 = ptype(0); }
+    return Y_FNREF;
+  }
+  if (v == K_STREAM) && is('@') { eat('@'); return mkty(Y_STREAM, 0, regname(), 0); }
+  if (v == K_OWN) && isk(K_STREAM) { P = P + 1; return Y_HANDLE; }
+  if (v == K_OWN) || (v == K_RC) {
+    eat('[');
+    let e: i64 = elemty();
+    eat(']');
+    if v == K_OWN { return mkty(Y_OWN, e, 0, 0); }
+    return mkty(Y_RC, e, 0, 0);
+  }
+  let t: i64 = named(v);
+  if t > 0 { return valty(t); }
+  P = P - 1;
+  if ((v == K_U8) || (v == K_I8)) || (v == K_I32) { fail(37); }
+  if v < K_TYPE { fail(1); }
+  fail(2);
+  return 0;
+}

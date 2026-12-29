@@ -1,0 +1,4 @@
+//@stream_leak.ore
+//! E10
+//+ lib/io.ore
+fn main() -> i64 uses file { let f: own stream = open_read("x"); return 0; }

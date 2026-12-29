@@ -1,0 +1,345 @@
+//@compiler/05_parallel.ore
+// parallel i in 0..n split c: [T]@p = view step w ... { body }
+// The body becomes a function of its own, called once per item on any core. What it uses from
+// outside is copied into a context block; item i also gets elements i*w .. i*w+w of each split view.
+//
+// Why no data race is possible: a body can only write to its own pieces and to memory it allocates
+// itself (anything else is error 34, also through calls), pieces of one view never overlap, and
+// each split view is checked at run time to be apart from every other split view, every outside
+// view the body names, every global the body or its callees name, and all text literals.
+global CPB: [i64: 4096];     // per body: first captured name, number of them
+global CPC: [i64: 4096];
+global CPN: [i64: 32768];    // name
+global CPK: [i64: 32768];    // 0 value, followed by an entry of kind 4 for each part; 1 region name only;
+                             // 2 piece of a split view; 3 the item number; 5 function
+global CPT: [i64: 32768];    // type
+global CPO: [i64: 32768];    // offset in the context block, or -1 for a constant
+global CPV: [i64: 32768];    // constant value; region id
+global CPR: [i64: 32768];    // piece: region name
+global CPL: [i64: 32768];    // known range of an integer
+global CPH: [i64: 32768];
+global NCP: i64;
+global LITN: i64;            // end of the text literals, which come first in the data segment
+global PSP: [i64: 16];       // split views being parsed: address, bytes, source name
+global PSQ: [i64: 16];
+global PSN: [i64: 16];
+global PSR: [i64: 16];       // its region and element type; 1 if it must not be static memory
+global PSE: [i64: 16];
+global PSS: [i64: 16];
+
+fn bodyfn(at: i64) -> i64 {
+  // the function made from the block whose '{' is token 'at' in the function being compiled
+  var i: i64 = 0;
+  while i < NF { if (FPAR[i] == (CF + 1)) && (FTK[i] == at) { return i; } i = i + 1; }
+  if NF > 4080 { fail(22); }
+  NF = NF + 1;
+  return i;
+}
+fn capture(n: i64, k: i64, t: i64) -> i64 {
+  if NCP > 32700 { fail(22); }
+  CPN[NCP] = n; CPK[NCP] = k; CPT[NCP] = t;
+  CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0;
+  CPL[NCP] = 0 - INF; CPH[NCP] = INF;
+  NCP = NCP + 1;
+  return NCP - 1;
+}
+fn ctxst(p: i64, off: i64, t: i64, v: i64) {
+  // context[off] = v
+  var y: i64 = Y_I64;
+  if cls(t) > 0 { y = t; }
+  emit(O_ST, y, 0 - 1, p, 0 - 1, v, (off * 16) + 1);
+}
+fn ctxld(p: i64, off: i64, t: i64) -> i64 {
+  var y: i64 = Y_I64;
+  if cls(t) > 0 { y = t; }
+  let r: i64 = nv(cls(t));
+  VPIN[r] = 1;
+  emit(O_LD, y, r, p, 0 - 1, 0 - 1, (off * 16) + 1);
+  return r;
+}
+fn apart(p: i64, n: i64, q: i64, m: i64) {
+  // stop unless the n bytes at p and the m bytes at q are disjoint
+  rtarg(0, p); rtarg(1, n); rtarg(2, q); rtarg(3, m);
+  rtcall(K_RT_APART);
+  emit(O_TRC, Y_I64, C_EQ, getr(Y_I64, 0), kc(0), 0 - 1, R_SHARED);
+}
+fn apartall(t: i64, r: i64, s: i64, ns: i64) {
+  // every view that is part of this value must be apart from the split views
+  if isst(t) {
+    if isenum(t) { return; }          // looked at as if it were in memory
+    var i: i64 = SFB[YE[t]];
+    while i < (SFB[YE[t]] + SFN[YE[t]]) {
+      let y: i64 = FDT[i];
+      let at: i64 = r + FDL[i];
+      if isst(y) { apartall(y, at, 0 - 1, ns); } else if ismem(y) { apartall(y, AG[at], AG[at + 1], ns); }
+      i = i + 1;
+    }
+    return;
+  }
+  if no(ismem(t)) { return; }
+  var m: i64 = 0;
+  if YK[t] == Y_TENSOR { m = kc(count(t) * esize(YE[t])); } else { m = ibin(O_MUL, s, kc(esize(YE[t]))); }
+  var i: i64 = 0;
+  while i < ns { apart(PSP[i], PSQ[i], r, m); i = i + 1; }
+}
+fn unreached(t: i64, depth: i64, ns: i64) {
+  // no split view may be reachable through references in memory, starting at a value of type t
+  var i: i64 = 0;
+  while i < ns {
+    YVN = YVN + 1;
+    CLST = 0;
+    if clash(t, PSR[i], PSE[i], depth) { fail(34); }
+    if (CLST == 1) && (PSS[i] == 0) {
+      // only references to static memory are left, and those cannot be told apart by their type
+      PSS[i] = 1;
+      apart(PSP[i], PSQ[i], kc(DBASE), kc(staticlen()));
+    }
+    i = i + 1;
+  }
+}
+fn s_parallel() {
+  let line: i64 = P;
+  if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P]; }
+  P = P + 1;
+  let item: i64 = name();
+  P = P - 1;
+  if local(item) >= 0 { fail(3); }
+  P = P + 1;
+  eatk(K_IN);
+  if no(is(T_INT) && (TV[P] == 0)) { fail(1); }
+  P = P + 1;
+  eat(11822);
+  let cnt0: i64 = iexpr();
+  let cnt: i64 = nv(0);
+  mov(cnt, cnt0, Y_I64);
+  VPIN[cnt] = 1;
+  VLO[cnt] = VLO[cnt0];
+  VHI[cnt] = VHI[cnt0];
+
+  // the context block starts with the split views, three words each
+  let first: i64 = NCP;
+  let priv: i64 = NREG;
+  rtarg(0, kc(4096));
+  rtcall(K_RT_TAKE);
+  let ctx: i64 = getr(Y_I64, 0);
+  VPIN[ctx] = 1;
+  var off: i64 = 0;
+  var ns: i64 = 0;
+  while isk(K_SPLIT) {
+    if ns > 15 { fail(22); }
+    P = P + 1;
+    let n: i64 = name();
+    eat(':'); eat('[');
+    let e: i64 = elemty();
+    eat(']'); eat('@');
+    let rn: i64 = name();
+    eat('=');
+    PSN[ns] = 0 - 1;
+    if (TK[P] == T_NAME) && ((TK[P + 1] == T_NAME) && (TV[P + 1] == K_STEP)) { PSN[ns] = TV[P]; }
+    expr();
+    if YK[ET] != Y_SLICE { P = P - 1; fail(4); }
+    if YE[ET] != e { P = P - 1; fail(4); }
+    wrote(YR[ET]);
+    PSR[ns] = YR[ET];
+    PSE[ns] = e;
+    PSS[ns] = 0;
+    let p: i64 = nv(0);
+    mov(p, ER, Y_I64);
+    VPIN[p] = 1;
+    let l: i64 = nv(0);
+    mov(l, ES, Y_I64);
+    VPIN[l] = 1;
+    eatk(K_STEP);
+    let w: i64 = iexpr();
+    ctxst(ctx, off, Y_I64, p);
+    ctxst(ctx, off + 8, Y_I64, l);
+    ctxst(ctx, off + 16, Y_I64, w);
+    rtarg(0, cnt); rtarg(1, w); rtarg(2, l);
+    rtcall(K_RT_SPLIT);
+    emit(O_TRC, Y_I64, C_EQ, getr(Y_I64, 0), kc(0), 0 - 1, R_SPLIT);
+    let by: i64 = nv(0);
+    mov(by, ibin(O_MUL, l, kc(esize(e))), Y_I64);
+    VPIN[by] = 1;
+    var i: i64 = 0;
+    while i < ns { apart(p, by, PSP[i], PSQ[i]); i = i + 1; }
+    PSP[ns] = p;
+    PSQ[ns] = by;
+    ns = ns + 1;
+    let c: i64 = capture(n, 2, mkty(Y_SLICE, e, NREG, 0));
+    CPR[c] = rn;
+    CPV[c] = NREG;
+    CPO[c] = off;
+    NREG = NREG + 1;
+    off = off + 24;
+  }
+  if no(is('{')) { fail(1); }
+  let body: i64 = P;
+  skip('{', '}');
+  let end: i64 = P;
+  P = body;
+  var pc: i64 = 0;
+  while pc < ns { unreached(PSE[pc], 1, ns); pc = pc + 1; }
+
+  // everything visible that the body names
+  var l: i64 = 0;
+  while l < NL {
+    let t: i64 = LT[l];
+    let n: i64 = LN[l];
+    if t == Y_REGION {
+      // usable in types; without its handle nothing can be allocated in it
+      let c: i64 = capture(n, 1, t);
+      CPV[c] = LS[l];
+    }
+    else if n != K_UNDER {
+      var used: i64 = 0 - 1;
+      P = body;
+      while (P < end) && (used < 0) {
+        if (TK[P] == T_NAME) && (TV[P] == n) { if (TK[P - 1] != '.') && (TK[P - 1] != '@') { used = P; } }
+        P = P + 1;
+      }
+      if used >= 0 {
+        P = used;
+        if isown(t) { fail(34); }
+        var i: i64 = 0;
+        while i < ns { if PSN[i] == n { fail(34); } i = i + 1; }
+        if t == Y_FNREF { let c: i64 = capture(n, 5, t); CPV[c] = LR[l]; }
+        else {
+          unreached(t, 0, ns);
+          P = end;
+          let c: i64 = capture(n, 0, t);
+          var j: i64 = 0;
+          while j < leaves(t) {
+            let y: i64 = valty(leafty(t, j));
+            let r: i64 = part(t, LR[l], LS[l], j);
+            let q: i64 = capture(n, 4, y);
+            if VK[r] == 1 { CPV[q] = VLO[r]; }
+            else {
+              if y == Y_VF { off = (off + 63) & (0 - 64); }
+              CPO[q] = off;
+              ctxst(ctx, off, y, r);
+              off = off + max8(esize(y));
+              if (VC[r] == 0) && (VM[r] != 1) { CPL[q] = VLO[r]; CPH[q] = VHI[r]; }
+              if leafty(t, j) == Y_LEN { CPL[q] = 0; if CPH[q] > MAXLEN { CPH[q] = MAXLEN; } }
+            }
+            if off > 3900 { P = line; fail(22); }
+            j = j + 1;
+          }
+          apartall(t, LR[l], LS[l], ns);
+        }
+      }
+    }
+    if off > 3900 { P = line; fail(22); }
+    l = l + 1;
+  }
+  P = body;
+  let f: i64 = bodyfn(body);
+  P = line + 1;
+  FPAR[f] = CF + 1;
+  FPV[f] = priv;
+  FTK[f] = body;
+  FTB[f] = FTB[CF];
+  FTC[f] = FTC[CF];
+  FAT[f] = FAT[CF];
+  FNM[f] = FNM[CF];
+  FNS[f] = FNS[CF];
+  FRQ[f] = 0;
+  FPN[f] = 0;
+  FRT[f] = Y_VOID;
+  FEF[f] = FEF[CF];
+  FRB[f] = FRB[CF];
+  FRN[f] = FRN[CF];
+  var i: i64 = 0;
+  while i < FRN[CF] {
+    FRM[(f * MAXP) + i] = FRM[(CF * MAXP) + i];
+    RSUB[i] = FRB[CF] + i;
+    i = i + 1;
+  }
+  CPB[f] = first;
+  let c: i64 = capture(item, 3, Y_I64);
+  CPH[c] = VHI[cnt] - 1;
+  CPC[f] = NCP - first;
+  if PASS == 1 { fxcall(f); }
+  else {
+    i = 0;
+    while i < ns { apart(PSP[i], PSQ[i], kc(DBASE), kc(LITN)); i = i + 1; }
+    // globals the body or its callees name, now that they are known
+    var g: i64 = 0;
+    while g < NV {
+      if ((FGL[(f * 64) + (g >> 6)] >> (g & 63)) & 1) == 1 {
+        var m: i64 = esize(VT[g]);
+        var d: i64 = 1;
+        if YK[VT[g]] == Y_TENSOR { m = count(VT[g]) * esize(YE[VT[g]]); d = 0; }
+        unreached(VT[g], d, ns);
+        i = 0;
+        while i < ns { apart(PSP[i], PSQ[i], kc(VA[g]), kc(m)); i = i + 1; }
+      }
+      g = g + 1;
+    }
+  }
+  let a: i64 = nv(0);
+  emit(O_FADR, Y_I64, a, 0 - 1, 0 - 1, 0 - 1, f);
+  rtarg(0, a); rtarg(1, ctx); rtarg(2, cnt);
+  rtcall(K_RT_PARALLEL);
+  rtarg(0, ctx);
+  rtcall(K_RT_FREE);
+  P = end;
+}
+fn max8(v: i64) -> i64 { if v < 8 { return 8; } return v; }
+
+// Start of a body function: slot 0 is the context block, slot 1 the item.
+fn enterbody(f: i64) {
+  let ctx: i64 = nv(0);
+  VPIN[ctx] = 1;
+  emit(O_PARAM, Y_I64, ctx, 0 - 1, 0 - 1, 0 - 1, 0);
+  let it: i64 = nv(0);
+  VPIN[it] = 1;
+  emit(O_PARAM, Y_I64, it, 0 - 1, 0 - 1, 0 - 1, 1);
+  VLO[it] = 0;
+  let at: i64 = P;
+  P = at + 1;
+  var i: i64 = CPB[f];
+  while i < (CPB[f] + CPC[f]) {
+    let t: i64 = CPT[i];
+    let k: i64 = CPK[i];
+    if k == 1 { bind(CPN[i], t, 0 - 1, CPV[i], 0); }
+    if k == 3 { if CPH[i] < (INF - 1) { VHI[it] = CPH[i]; } bind(CPN[i], t, it, 0 - 1, 0); }
+    if k == 5 { bind(CPN[i], t, CPV[i], 0 - 1, 0); }
+    if k == 0 {
+      let n: i64 = leaves(t);
+      let b: i64 = agnew(n + 1);
+      var j: i64 = 0;
+      while j < n {
+        i = i + 1;
+        var r: i64 = 0;
+        if CPO[i] < 0 { r = kc(CPV[i]); VC[r] = cls(CPT[i]); }
+        else {
+          r = ctxld(ctx, CPO[i], CPT[i]);
+          if VC[r] == 0 { VLO[r] = CPL[i]; VHI[r] = CPH[i]; }
+        }
+        AG[b + j] = r;
+        j = j + 1;
+      }
+      take(t, b);
+      bind(CPN[i], t, ER, ES, 0);
+    }
+    if k == 2 {
+      // piece: address base + item * step, length min(step, total - item * step)
+      let p: i64 = ctxld(ctx, CPO[i], Y_I64);
+      let l: i64 = ctxld(ctx, CPO[i] + 8, Y_I64);
+      let w: i64 = ctxld(ctx, CPO[i] + 16, Y_I64);
+      let lo: i64 = ibin(O_MUL, it, w);
+      let n: i64 = nv(0);
+      mov(n, ibin(O_MIN, w, ibin(O_SUB, l, lo)), Y_I64);
+      VPIN[n] = 1;
+      VLO[n] = 0;
+      VHI[n] = MAXLEN;
+      let q: i64 = nv(0);
+      mov(q, offset(p, lo, esize(YE[t])), Y_I64);
+      VPIN[q] = 1;
+      bind(CPR[i], Y_REGION, 0 - 1, CPV[i], 0);
+      bind(CPN[i], t, q, n, 0);
+    }
+    i = i + 1;
+  }
+  P = at;
+}

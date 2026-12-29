@@ -1,0 +1,234 @@
+//@lm/train.ore
+// Forward and backward pass by hand, AdamW, and the training loop. The text is the payload,
+// progress goes to stderr and the finished weights to stdout.
+const BATCH: i64 = 16;
+const N: i64 = BATCH * CTX;
+global W: [f32: NPAR];
+global G: [f32: NPAR];
+global M1: [f32: NPAR];
+global M2: [f32: NPAR];
+global TOK: [i64: N];
+global TGT: [i64: N];
+global X0: [f32: LAYERS + 1, N, DIM];         // input of each layer; the last is the output
+global X1: [f32: LAYERS, N, DIM];             // after attention
+global A1: [f32: LAYERS, N, DIM];             // normalized inputs
+global A2: [f32: LAYERS, N, DIM];
+global R1: [f32: LAYERS, N];                  // 1/rms factors
+global R2: [f32: LAYERS, N];
+global QKV: [f32: LAYERS, N, 3 * DIM];
+global ATT: [f32: LAYERS * BATCH, HEADS, CTX, CTX];
+global AO: [f32: LAYERS, N, DIM];
+global HU: [f32: LAYERS, N, HID];             // MLP activations after ReLU, before squaring
+global AF: [f32: N, DIM];
+global RF: [f32: N];
+global LOGIT: [f32: N, VOCAB];
+global DX: [f32: N, DIM];
+global DA: [f32: N, DIM];
+global DQ: [f32: N, 3 * DIM];
+global DH: [f32: N, HID];
+global SQ: [f32: N, HID];
+
+const SEQ: i64 = CTX * DIM;                     // one sequence of the batch in an activation array
+const AS: i64 = (HEADS * CTX) * CTX;
+fn zero[r](a: [f32]@r) {
+  parallel q in 0..((len(a) + 65535) / 65536) split part: [f32]@p = a step 65536 { for i in 0..len(part) { part[i] = 0.0; } }
+}
+fn par(off: i64, n: i64) -> [f32]@static { return sub(W, off, n); }
+fn grad(off: i64, n: i64) -> [f32]@static { return sub(G, off, n); }
+fn lay(l: i64) -> i64 { return O_LAY + (l * L_SIZE); }
+// b x a block of a row-major matrix with 'ld' columns, starting at off, copied out or added back
+fn take[d, s](d: [f32]@d, s: [f32]@s, off: i64, ld: i64, rows: i64) {
+  for t in 0..rows { copy(sub(d, t * HD, HD), sub(s, off + (t * ld), HD)); }
+}
+fn give[d, s](d: [f32]@d, off: i64, ld: i64, s: [f32]@s, rows: i64) {
+  for t in 0..rows { for i in 0..HD { d[(off + (t * ld)) + i] = d[(off + (t * ld)) + i] + s[(t * HD) + i]; } }
+}
+
+// y = normalized rows of x, one per position; r gets the factors
+fn normalize[a, b, c, g](y: [f32]@a, r: [f32]@b, x: [f32]@c, w: [f32]@g) {
+  parallel b in 0..BATCH split ys: [f32]@p = y step SEQ split rs: [f32]@q = r step CTX {
+    for t in 0..CTX { rs[t] = norm(sub(ys, t * DIM, DIM), sub(x, ((b * CTX) + t) * DIM, DIM), w); }
+  }
+}
+// Mean cross entropy of the batch in TOK/TGT; leaves everything backward() needs in the globals.
+fn forward() -> f32 {
+  // Work is shared out by sequence. Sums that cross sequences stay on one core, in a fixed order.
+  parallel b in 0..BATCH split x: [f32]@xs = flat(row(X0, 0)) step SEQ {
+    for t in 0..CTX {
+      let e: [f32]@static = par(O_EMB + (TOK[(b * CTX) + t] * DIM), DIM);
+      let p: [f32]@static = par(O_POS + (t * DIM), DIM);
+      for d in 0..DIM { x[(t * DIM) + d] = e[d] + p[d]; }
+    }
+  }
+  for l in 0..LAYERS {
+    let o: i64 = lay(l);
+    normalize(flat(row(A1, l)), flat(row(R1, l)), flat(row(X0, l)), par(o + L_G1, DIM));
+    zero(flat(row(QKV, l)));
+    gemm(flat(row(QKV, l)), flat(row(A1, l)), par(o + L_QKV, (3 * DIM) * DIM), N, DIM, 3 * DIM);
+    zero(flat(row(AO, l)));
+    parallel b in 0..BATCH split ao: [f32]@as = flat(row(AO, l)) step SEQ
+      split at0: [f32]@ts = sub(ATT, (l * BATCH) * AS, BATCH * AS) step AS {
+      for h in 0..HEADS {
+        region w {
+          let q: [f32]@w = new(w, [f32], CTX * HD);
+          let k: [f32]@w = new(w, [f32], CTX * HD);
+          let v: [f32]@w = new(w, [f32], CTX * HD);
+          let z: [f32]@w = new(w, [f32], CTX * HD);
+          let at: i64 = ((b * CTX) * (3 * DIM)) + (h * HD);
+          take(q, flat(row(QKV, l)), at, 3 * DIM, CTX);
+          take(k, flat(row(QKV, l)), at + DIM, 3 * DIM, CTX);
+          take(v, flat(row(QKV, l)), at + (2 * DIM), 3 * DIM, CTX);
+          let s: [f32: CTX, CTX]@ts = fix(sub(at0, (h * CTX) * CTX, CTX * CTX), [f32: CTX, CTX]);
+          zero(flat(s));
+          gemm_tb(flat(s), q, k, CTX, HD, CTX);
+          for t in 0..CTX {
+            let line: [f32]@ts = flat(row(s, t));
+            for u in 0..(t + 1) { line[u] = line[u] * 0.17677669; }     // 1/sqrt(HD)
+            for u in (t + 1)..CTX { line[u] = 0.0; }
+            softmax(line, t + 1);
+          }
+          gemm(z, flat(s), v, CTX, CTX, HD);
+          give(ao, h * HD, DIM, z, CTX);
+        }
+      }
+    }
+    copy(row(X1, l), row(X0, l));
+    gemm(flat(row(X1, l)), flat(row(AO, l)), par(o + L_OUT, DIM * DIM), N, DIM, DIM);
+    normalize(flat(row(A2, l)), flat(row(R2, l)), flat(row(X1, l)), par(o + L_G2, DIM));
+    zero(flat(row(HU, l)));
+    gemm(flat(row(HU, l)), flat(row(A2, l)), par(o + L_UP, DIM * HID), N, DIM, HID);
+    parallel b in 0..BATCH split hu: [f32]@hs = flat(row(HU, l)) step CTX * HID split sq: [f32]@ss = flat(SQ) step CTX * HID {
+      for j in 0..(CTX * HID) step VL { let x: vf32 = max(vload(hu, j), splat(0.0)); vstore(x, hu, j); vstore(x * x, sq, j); }
+    }
+    copy(row(X0, l + 1), row(X1, l));
+    gemm(flat(row(X0, l + 1)), flat(SQ), par(o + L_DOWN, HID * DIM), N, HID, DIM);
+  }
+  normalize(flat(AF), flat(RF), flat(row(X0, LAYERS)), par(O_GF, DIM));
+  zero(flat(LOGIT));
+  gemm(flat(LOGIT), flat(AF), par(O_HEAD, DIM * VOCAB), N, DIM, VOCAB);
+  parallel b in 0..BATCH split lo: [f32]@ls = flat(LOGIT) step CTX * VOCAB { for t in 0..CTX { softmax(sub(lo, t * VOCAB, VOCAB), VOCAB); } }
+  var loss: f32 = 0.0;
+  for i in 0..N {
+    loss = loss - ln(max(LOGIT[i, TGT[i]], 0.000000000001));
+  }
+  return loss / f32(N);
+}
+// For every position: dx += gradient through y = x * r * g, given dy; dg += the gradient of g
+fn norm_back[d, y, x, s, g, h](dx: [f32]@d, dy: [f32]@y, x: [f32]@x, r: [f32]@s, g: [f32]@g, dg: [f32]@h) {
+  parallel b in 0..BATCH split dxs: [f32]@p = dx step SEQ {
+    for t in 0..CTX {
+      let at: i64 = ((b * CTX) + t) * DIM;
+      let xt: [f32]@x = sub(x, at, DIM);
+      let yt: [f32]@y = sub(dy, at, DIM);
+      let dt: [f32]@p = sub(dxs, t * DIM, DIM);
+      let rt: f32 = r[(b * CTX) + t];
+      var dot: f32 = 0.0;
+      for i in 0..DIM { dot = dot + ((xt[i] * yt[i]) * g[i]); }
+      let c: vf32 = splat(((dot * rt) * rt) / f32(DIM));
+      for i in 0..DIM step VL { vstore(fma(splat(rt), (vload(yt, i) * vload(g, i)) - (vload(xt, i) * c), vload(dt, i)), dt, i); }
+    }
+  }
+  for n in 0..N {
+    let xt: [f32]@x = sub(x, n * DIM, DIM);
+    let yt: [f32]@y = sub(dy, n * DIM, DIM);
+    let vr: vf32 = splat(r[n]);
+    for i in 0..DIM step VL { vstore(fma(vload(yt, i), vload(xt, i) * vr, vload(dg, i)), dg, i); }
+  }
+}
+fn backward() {
+  zero(flat(G));
+  for i in 0..N {
+    LOGIT[i, TGT[i]] = LOGIT[i, TGT[i]] - 1.0;
+    for j in 0..VOCAB step VL { vstore(vload(LOGIT, i, j) * splat(1.0 / f32(N)), LOGIT, i, j); }
+  }
+  gemm_ta(grad(O_HEAD, DIM * VOCAB), flat(AF), flat(LOGIT), DIM, N, VOCAB);
+  zero(flat(DA));
+  gemm_tb(flat(DA), flat(LOGIT), par(O_HEAD, DIM * VOCAB), N, VOCAB, DIM);
+  zero(flat(DX));
+  norm_back(flat(DX), flat(DA), flat(row(X0, LAYERS)), flat(RF), par(O_GF, DIM), grad(O_GF, DIM));
+  for ll in 0..LAYERS {
+    let l: i64 = (LAYERS - 1) - ll;
+    let o: i64 = lay(l);
+    // MLP
+    let hu: [f32: N * HID]@static = fix(flat(row(HU, l)), [f32: N * HID]);
+    parallel b in 0..BATCH split sq: [f32]@ss = flat(SQ) step CTX * HID {
+      for j in 0..(CTX * HID) step VL { let x: vf32 = vload(hu, ((b * CTX) * HID) + j); vstore(x * x, sq, j); }
+    }
+    gemm_ta(grad(o + L_DOWN, HID * DIM), flat(SQ), flat(DX), HID, N, DIM);
+    zero(flat(DH));
+    gemm_tb(flat(DH), flat(DX), par(o + L_DOWN, HID * DIM), N, DIM, HID);
+    parallel b in 0..BATCH split dh: [f32]@ds = flat(DH) step CTX * HID {
+      for j in 0..(CTX * HID) step VL { vstore((vload(dh, j) * vload(hu, ((b * CTX) * HID) + j)) * splat(2.0), dh, j); }
+    }
+    gemm_ta(grad(o + L_UP, DIM * HID), flat(row(A2, l)), flat(DH), DIM, N, HID);
+    zero(flat(DA));
+    gemm_tb(flat(DA), flat(DH), par(o + L_UP, DIM * HID), N, HID, DIM);
+    norm_back(flat(DX), flat(DA), flat(row(X1, l)), flat(row(R2, l)), par(o + L_G2, DIM), grad(o + L_G2, DIM));
+    // attention
+    gemm_ta(grad(o + L_OUT, DIM * DIM), flat(row(AO, l)), flat(DX), DIM, N, DIM);
+    zero(flat(DA));
+    gemm_tb(flat(DA), flat(DX), par(o + L_OUT, DIM * DIM), N, DIM, DIM);
+    zero(flat(DQ));
+    parallel b in 0..BATCH split dqs: [f32]@qs = flat(DQ) step 3 * SEQ {
+      for h in 0..HEADS {
+        region w {
+          let q: [f32]@w = new(w, [f32], CTX * HD);
+          let k: [f32]@w = new(w, [f32], CTX * HD);
+          let v: [f32]@w = new(w, [f32], CTX * HD);
+          let dz: [f32]@w = new(w, [f32], CTX * HD);
+          let at: i64 = ((b * CTX) * (3 * DIM)) + (h * HD);
+          take(q, flat(row(QKV, l)), at, 3 * DIM, CTX);
+          take(k, flat(row(QKV, l)), at + DIM, 3 * DIM, CTX);
+          take(v, flat(row(QKV, l)), at + (2 * DIM), 3 * DIM, CTX);
+          take(dz, flat(DA), ((b * CTX) * DIM) + (h * HD), DIM, CTX);
+          let s: [f32: CTX, CTX]@static = row(row(ATT, (l * BATCH) + b), h);
+          let dv: [f32]@w = new(w, [f32], CTX * HD);
+          gemm_ta(dv, flat(s), dz, CTX, CTX, HD);
+          let ds: [f32: CTX, CTX]@w = new(w, [f32: CTX, CTX]);
+          gemm_tb(flat(ds), dz, v, CTX, HD, CTX);
+          for t in 0..CTX {
+            var m: f32 = 0.0;
+            for u in 0..(t + 1) { m = m + (s[t, u] * ds[t, u]); }
+            for u in 0..CTX step VL { vstore(((vload(ds, t, u) - splat(m)) * vload(s, t, u)) * splat(0.17677669), ds, t, u); }
+          }
+          let dq: [f32]@w = new(w, [f32], CTX * HD);
+          let dk: [f32]@w = new(w, [f32], CTX * HD);
+          gemm(dq, flat(ds), k, CTX, CTX, HD);
+          gemm_ta(dk, flat(ds), q, CTX, CTX, HD);
+          give(dqs, h * HD, 3 * DIM, dq, CTX);
+          give(dqs, (h * HD) + DIM, 3 * DIM, dk, CTX);
+          give(dqs, (h * HD) + (2 * DIM), 3 * DIM, dv, CTX);
+        }
+      }
+    }
+    gemm_ta(grad(o + L_QKV, (3 * DIM) * DIM), flat(row(A1, l)), flat(DQ), DIM, N, 3 * DIM);
+    zero(flat(DA));
+    gemm_tb(flat(DA), flat(DQ), par(o + L_QKV, (3 * DIM) * DIM), N, 3 * DIM, DIM);
+    norm_back(flat(DX), flat(DA), flat(row(X0, l)), flat(row(R1, l)), par(o + L_G1, DIM), grad(o + L_G1, DIM));
+  }
+  for i in 0..N {
+    let e: [f32]@static = grad(O_EMB + (TOK[i] * DIM), DIM);
+    let p: [f32]@static = grad(O_POS + ((i & (CTX - 1)) * DIM), DIM);
+    for d in 0..DIM step VL {
+      vstore(vload(e, d) + vload(DX, i, d), e, d);
+      vstore(vload(p, d) + vload(DX, i, d), p, d);
+    }
+  }
+}
+fn init(seed: i64) {
+  var s: i64 = seed;
+  for i in 0..NPAR {
+    // the sum of 12 uniform numbers is close to a normal distribution
+    var x: f32 = -6.0;
+    for j in 0..12 { s = rng_next(s); x = x + rng_f32(s); }
+    W[i] = x * 0.02;
+  }
+  for l in 0..LAYERS {
+    for d in 0..DIM { W[(lay(l) + L_G1) + d] = 1.0; W[(lay(l) + L_G2) + d] = 1.0; }
+    let a: [f32]@static = par(lay(l) + L_OUT, DIM * DIM);
+    for i in 0..len(a) { a[i] = a[i] * 0.35; }                 // 1/sqrt(2 LAYERS)
+    let b: [f32]@static = par(lay(l) + L_DOWN, HID * DIM);
+    for i in 0..len(b) { b[i] = b[i] * 0.35; }
+  }
+  for d in 0..DIM { W[O_GF + d] = 1.0; }
+}

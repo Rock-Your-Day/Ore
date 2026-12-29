@@ -1,0 +1,79 @@
+//@compiler/08_entry.ore
+// Code that runs before rt_start on x86-64.
+global BINFO: i64;         // code offset of the table of addresses that the code in 08_bare and lib/bare.ore use
+fn b_tables() -> i64 { return BEND - STACK; }
+fn b_info(vec: i64, wake: i64) {
+  // The start of the stack area holds what is needed before there is a heap: 24 KB of first page
+  // tables, the root of the final ones, and a page with a lock. The stack for faults is at its end.
+  let t: i64 = b_tables();
+  BINFO = CN0;
+  e8(CBASE);                            //   0 code
+  e8(0);                                //   8 its end                    (filled in by finish_info)
+  e8(DBASE);                            //  16 text literals, read only
+  e8(DBASE + align(LITN, 4096));        //  24 their end
+  e8(align(PBASE + PAYN, 4096));        //  32 end of the image
+  e8(t + 24576);                        //  40 root of the page tables
+  e8(BEND);                             //  48 top of the stack for faults
+  e8(0);                                //  56 x86: code to copy for the other cores; ARM: where they start
+  e8(vec);                              //  64 x86: 32 entries for faults, 8 bytes each
+  e8(wake);                             //  72 x86: entry for other interrupts; ARM: table of vectors
+  e8(XB_LOW_END - XB_LOW);              //  80 bytes to copy
+  if VLV == 16 { e8(231); } else { e8(7); }   //  88 x86: vector registers
+  e8(t);                                //  96 first page tables
+  e8(BEND - 65536);                     // 104 top of the stack
+  e8(0);                                // 112 rt_start
+  e8(t + 28672);                        // 120 lock: the first fault wins
+  e8(0);                                // 128 rt_trap
+}
+fn finish_info(clen: i64) {
+  patch4(BINFO + 8, CBASE + clen);
+  patch4(BINFO + 112, CBASE + FAD[GX[K_RT_START]]);
+  patch4(BINFO + 128, CBASE + FAD[GX[K_RT_TRAP]]);
+}
+fn x_boot() {
+  while CN0 < 8 { e1(204); }
+  let base: i64 = CN0;
+  x_bare();
+  b_info(((CBASE + CN0) + 136), CBASE + (base + XB_WAKE));
+  patch4(BINFO + 56, CBASE + (base + XB_LOW));
+  ENTRY32 = base;
+  ENTRY = base + XB_START64;
+  SYSAD = base + XB_MACHINE;
+  var i: i64 = 0;
+  while i < 32 {
+    e2(106, i);                         // push number of the exception
+    e1(233); e4((base + XB_FAULT) - (CN0 + 4));
+    e1(204);
+    i = i + 1;
+  }
+}
+fn x_entry() {
+  if OSV == 1 { x_boot(); return; }
+  // Linux: rsp points at argc. Hand that address to rt_start on an aligned stack.
+  ENTRY = CN0;
+  opr(1, 0, 139, 1, 4);                 // mov rcx, rsp
+  opr(1, 0, 131, 4, 4); e1(192);        // and rsp, -64
+  opr(1, 0, 131, 5, 4); e1(64);         // sub rsp, 64
+  callto(GX[K_RT_START]);
+  e2(15, 11);                           // ud2
+  // system-call stub: arguments are the caller's outgoing slots 0..6
+  while (CN0 & 15) != 0 { e1(204); }
+  SYSAD = CN0;
+  var r: i64 = 6;
+  while r < 12 { e1(64 + hi(r)); e1(80 + (r & 7)); r = r + 1; }    // push rsi rdi r8 r9 r10 r11
+  x_sysarg(0, 0);                       // rax = number
+  x_sysarg(7, 1);
+  x_sysarg(6, 2);
+  x_sysarg(2, 3);
+  x_sysarg(10, 4);
+  x_sysarg(8, 5);
+  x_sysarg(9, 6);
+  e2(15, 5);                            // syscall
+  r = 11;
+  while r > 5 { e1(64 + hi(r)); e1(88 + (r & 7)); r = r - 1; }
+  e1(195);
+}
+fn x_sysarg(r: i64, i: i64) {
+  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 56 + (8 * i);
+  opm(1, 0, 139, r);
+}

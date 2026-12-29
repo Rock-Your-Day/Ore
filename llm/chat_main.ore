@@ -1,0 +1,33 @@
+//@llm/chat_main.ore
+// chat MODEL [TOKENS]: talk to a model in the terminal, one line at a time. TOKENS is how much it can remember.
+fn main() -> i64 uses read, write, file, clock {
+  region r {
+    let c: Chat@r = load_chat(r, arg(r, 1), int_or(arg(r, min(2, arg_count() - 1)), 4096));
+    if !c.ok { return 1; }
+    let ids: list [i64]@r = new(r, list [i64]);
+    let line: list [u8]@r = new(r, list [u8]);
+    let one: [u8]@r = new(r, [u8], 1);
+    while true {
+      print("> ");
+      resize(line, 0);
+      while read(0, one) == 1 { if one[0] == '\n' { break; } push(line, one[0]); }
+      if len(line) == 0 { print("\n"); return 0; }
+      add_message(c, ids, "user", line);
+      let turn: i64 = len(ids);
+      add_turn(c, ids, false);
+      if (len(ids) + 16) > c.m.room { print("the conversation is too long for the memory\n"); return 0; }
+      hear(c, ids);
+      let all: list [u8]@r = new(r, list [u8]);
+      let start: i64 = clock();
+      var shown: i64 = 0; var n: i64 = 0;
+      while (len(c.mem.past) < c.m.room) && say_more(c, Taste(0.7, 20, 0.8), all) {
+        let to: i64 = len(all) - char_cut(all);
+        if to > shown { print(sub(all, shown, to - shown)); shown = to; }
+        n = n + 1;
+      }
+      print("\n["); print_int(n); print(" words or parts, "); print_f64((f64(n) * 1e9) / f64(max(clock() - start, 1)), 1); print(" per second]\n");
+      resize(ids, turn);
+      add_message(c, ids, "assistant", all);
+    }
+  }
+}

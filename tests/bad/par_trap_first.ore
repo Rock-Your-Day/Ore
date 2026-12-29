@@ -1,0 +1,9 @@
+//@par_trap_first.ore
+//! trap: index out of bounds in main line 7
+global G: [i64: 64];
+global N: i64;
+fn spin(n: i64) -> i64 { var x: i64 = 1; for k in 0..n { x = (x * 3) + k; } return x; }
+fn main() -> i64 { parallel i in 0..64 split c: [i64]@p = flat(G) step 1 { c[0] = spin((64 - i) * 9000);
+  if i == 21 { c[i] = 1; }
+  if i > 21 { assert(i < 0); }
+} return 0; }

@@ -1,0 +1,215 @@
+//@llm/serve_main.ore
+use net, http, lock, tls;
+// serve MODEL PORT [TOKENS] [ADDRESS] [KEY.pem]: a language model behind the web API that OpenAI made common, and a page to chat.
+//   POST /v1/chat/completions   messages, stream, max_tokens, temperature, top_p, top_k, seed, think
+//   GET  /v1/models   GET /health   GET /
+// TOKENS (4096) is how long a conversation can be. Without ADDRESS only this machine can connect; 0.0.0.0 is
+// every network. With a PEM file that holds a P-256 key and its certificates it speaks HTTPS and nothing else.
+// There is no password: put a server that checks who is asking in front of it if others can reach it.
+// It also runs with no operating system, built for a "bare" target. The model is then a disk:
+//   kernel command line:  ip=ADDRESS::GATEWAY:MASK -- /dev/vda 80 4096 0.0.0.0
+// and the PEM file, for HTTPS, a second one:  ... -- /dev/vda 443 4096 0.0.0.0 /dev/vdb
+// One answer is made at a time, on all cores; others wait in line.
+struct Server@r { c: Chat@r, count: [i64]@r, local: bool }
+fn fail_with[s, m](r: region, to: stream@s, status: i64, why: [u8]@m) -> bool {
+  let j: list [u8]@r = new(r, list [u8]);
+  append(j, "{\"error\":{\"message\":"); add_quoted(j, why); append(j, ",\"type\":\"invalid_request_error\"}}\n");
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, status, "application/json", j, false);
+  let _: i64 = send_all(to, o);
+  return false;
+}
+fn send_text[s, k, t](r: region, to: stream@s, kind: [u8]@k, text: [u8]@t) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, 200, kind, text, false);
+  let _: i64 = send_all(to, o);
+  return false;
+}
+// Another web site open in the user's browser must not get at a server on their own machine under a name of its own.
+fn local_name[a](host: [u8]@a) -> bool {
+  var n: i64 = find_byte(host, ':', 0);
+  if n < 0 { n = len(host); }
+  let name: [u8]@a = part(host, 0, n);
+  return equal(name, "localhost") || (equal(name, "127.0.0.1") || (len(host) == 0));
+}
+// The text of a message: a text, or a list of parts of type text. None if it is anything else.
+fn content(r: region, j: Json@r) -> Option[[u8]@r]@r {
+  match j {
+    Text(t) { return Option.Some(t); }
+    Array(parts) {
+      let all: list [u8]@r = new(r, list [u8]);
+      for i in 0..len(parts) {
+        if !equal(text_of(field(parts[i], "type")), "text") { return Option.None; }
+        append(all, text_of(field(parts[i], "text")));
+      }
+      return Option.Some(flat(all));
+    }
+    else { return Option.None; }
+  }
+}
+// One piece of a streamed answer, or the whole of one that is not.
+fn add_answer[l, n, t, e](o: list [u8]@l, name: [u8]@n, number_: i64, text: [u8]@t, end: [u8]@e, stream_: bool, first: bool, asked: i64, made: i64) {
+  append(o, "{\"id\":\"chatcmpl-"); add_int(o, number_);
+  if stream_ { append(o, "\",\"object\":\"chat.completion.chunk\""); } else { append(o, "\",\"object\":\"chat.completion\""); }
+  append(o, ",\"created\":0,\"model\":"); add_quoted(o, name);
+  append(o, ",\"choices\":[{\"index\":0,");
+  if stream_ { append(o, "\"delta\":{"); } else { append(o, "\"message\":{"); }
+  if first { append(o, "\"role\":\"assistant\""); }
+  if first && (!stream_ || (len(text) > 0)) { push(o, ','); }
+  if !stream_ || (len(text) > 0) { append(o, "\"content\":"); add_quoted(o, text); }
+  append(o, "},\"finish_reason\":");
+  if len(end) > 0 { add_quoted(o, end); } else { append(o, "null"); }
+  append(o, "}]");
+  if !stream_ {
+    append(o, ",\"usage\":{\"prompt_tokens\":"); add_int(o, asked); append(o, ",\"completion_tokens\":"); add_int(o, made);
+    append(o, ",\"total_tokens\":"); add_int(o, asked + made); push(o, '}');
+  }
+  push(o, '}');
+}
+fn send_part[s, n, t, e](to: stream@s, name: [u8]@n, number_: i64, text: [u8]@t, end: [u8]@e, first: bool) -> bool {
+  region w {
+    let line: list [u8]@w = new(w, list [u8]);
+    append(line, "data: ");
+    add_answer(line, name, number_, text, end, true, first, 0, 0);
+    append(line, "\n\n");
+    if len(end) > 0 { append(line, "data: [DONE]\n\n"); }
+    let o: list [u8]@w = new(w, list [u8]);
+    add_chunk(o, line);
+    if len(end) > 0 { add_chunk(o, ""); }
+    return send_all(to, o) == 0;
+  }
+}
+fn complete[s, q, c](r: region, to: stream@s, q: Request@q, me: Server@c) -> bool uses clock, write {
+  let c: Chat@c = me.c;
+  // what a page of another site can send without asking the browser for permission has another type
+  if !starts(header(q.head, "content-type"), "application/json") { return fail_with(r, to, 400, "Content-Type must be application/json"); }
+  let nothing: Json@r = Json.Null;
+  var j: Json@r = nothing;
+  match parse_json(r, copied(r, q.body)) { Some(v) { j = v; } None { return fail_with(r, to, 400, "the body is not valid JSON"); } }
+  // better an error than an answer that quietly ignores part of the request
+  let unknown: list [[u8]@static]@r = new(r, list [[u8]@static]);
+  push(unknown, "tools"); push(unknown, "functions"); push(unknown, "stop"); push(unknown, "logit_bias"); push(unknown, "logprobs"); push(unknown, "response_format");
+  for i in 0..len(unknown) {
+    let v: Json@r = field(j, unknown[i]);
+    if !is_null(v) && ((count_of(v) > 0) || (is_true(v) || (len(text_of(v)) > 0))) {
+      let why: list [u8]@r = new(r, list [u8]); append(why, "not supported: "); append(why, unknown[i]);
+      return fail_with(r, to, 400, why);
+    }
+  }
+  if number_of(field(j, "n"), 1.0) != 1.0 { return fail_with(r, to, 400, "not supported: n other than 1"); }
+  let ids: list [i64]@r = new(r, list [i64]);
+  let messages: Json@r = field(j, "messages");
+  if count_of(messages) == 0 { return fail_with(r, to, 400, "'messages' must be a list with at least one message"); }
+  for i in 0..count_of(messages) {
+    let role: [u8]@r = text_of(field(item(messages, i), "role"));
+    if !(equal(role, "system") || (equal(role, "user") || equal(role, "assistant"))) { return fail_with(r, to, 400, "each role must be system, user or assistant"); }
+    match content(r, field(item(messages, i), "content")) {
+      Some(t) { add_message(c, ids, role, t); }
+      None { return fail_with(r, to, 400, "each content must be text"); }
+    }
+  }
+  add_turn(c, ids, is_true(field(j, "think")));
+  if len(ids) >= c.m.room { return fail_with(r, to, 400, "the conversation is longer than this server remembers"); }
+  let asked: f64 = number_of(field(j, "max_completion_tokens"), number_of(field(j, "max_tokens"), 1e9));
+  let most: i64 = min(c.m.room - len(ids), max(i64(min(asked, 1e9)), 1));
+  let taste: Taste = Taste(number_of(field(j, "temperature"), 0.7), i64(min(max(number_of(field(j, "top_k"), 20.0), 1.0), 1000.0)), number_of(field(j, "top_p"), 0.8));
+  let seed: i64 = i64(min(abs(number_of(field(j, "seed"), 0.0)), 1e15));
+  if seed != 0 { c.chance[0] = (seed * 7046029254386353131) | 1; }
+  let stream_: bool = is_true(field(j, "stream"));
+  me.count[0] = me.count[0] + 1;
+  let nr: i64 = me.count[0];
+
+  let t0: i64 = clock();
+  var good: bool = true;
+  if stream_ {
+    let o: list [u8]@r = new(r, list [u8]);
+    add_head(o, 200, "text/event-stream", -1, false);
+    good = (send_all(to, o) == 0) && send_part(to, c.name, nr, "", "", true);
+  }
+  if good { hear(c, ids); }
+  let t1: i64 = clock();
+  let all: list [u8]@r = new(r, list [u8]);
+  var shown: i64 = 0;
+  var made: i64 = 0;
+  var end: [u8]@static = "length";
+  // a client that is gone ends the work at the next word
+  while good && (made < most) {
+    if !say_more(c, taste, all) { end = "stop"; break; }
+    made = made + 1;
+    if stream_ {
+      let to_: i64 = len(all) - char_cut(all);           // only whole characters
+      if to_ > shown { good = send_part(to, c.name, nr, sub(all, shown, to_ - shown), "", false); shown = to_; }
+    }
+  }
+  if stream_ { if good { good = send_part(to, c.name, nr, "", end, false); } }
+  else {
+    let o: list [u8]@r = new(r, list [u8]);
+    add_answer(o, c.name, nr, sub(all, 0, len(all) - char_cut(all)), end, false, true, len(ids), made);
+    let _: bool = send_text(r, to, "application/json", o);
+  }
+  // numbers only: what people write is not logged
+  let l: list [u8]@r = new(r, list [u8]);
+  append(l, "answer "); add_int(l, nr); append(l, ": read "); add_int(l, len(ids)); append(l, " tokens in "); add_int(l, (t1 - t0) / 1000000);
+  append(l, " ms, wrote "); add_int(l, made); append(l, " at "); add_f64(l, (f64(made) * 1e9) / f64(max(clock() - t1, 1)), 1); append(l, " per second\n");
+  print(l);
+  return false;
+}
+fn answer[s, q, c](r: region, to: stream@s, q: Request@q, me: Server@c) -> bool uses clock, write {
+  if me.local && !local_name(header(q.head, "host")) { return fail_with(r, to, 403, "this server answers only to localhost"); }
+  let get: bool = equal(q.method, "GET");
+  if equal(q.path, "/v1/chat/completions") {
+    if !equal(q.method, "POST") { return fail_with(r, to, 405, "use POST"); }
+    return complete(r, to, q, me);
+  }
+  if !get { return fail_with(r, to, 405, "use GET"); }
+  if equal(q.path, "/") { return send_text(r, to, "text/html; charset=utf-8", PAGE); }
+  if equal(q.path, "/health") { return send_text(r, to, "application/json", "{\"status\":\"ok\"}\n"); }
+  if equal(q.path, "/v1/models") {
+    let o: list [u8]@r = new(r, list [u8]);
+    append(o, "{\"object\":\"list\",\"data\":[{\"id\":"); add_quoted(o, me.c.name); append(o, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"local\"}]}\n");
+    return send_text(r, to, "application/json", o);
+  }
+  return fail_with(r, to, 404, "no such address");
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let n: i64 = arg_count();
+    if (n < 3) || (n > 6) { print("usage: serve MODEL PORT [TOKENS] [ADDRESS] [KEY.pem]\n"); return 2; }
+    let port: i64 = int_or(arg(r, 2), -1);
+    var room: i64 = 4096;
+    if n > 3 { room = int_or(arg(r, 3), -1); }
+    var address: i64 = ip(127, 0, 0, 1);
+    if n > 4 { address = parse_ip(arg(r, 4)); }
+    if (((port < 0) || (port > 65535)) || (room < 64)) || (address < 0) { print("bad port, number of tokens or address\n"); return 2; }
+    let safe: bool = n == 6;
+    var key: TlsKey@r = tls_key(r, "");
+    if safe { key = tls_key_file(r, arg(r, 5)); if len(key.bad) > 0 { print(key.bad); print("\n"); return 2; } }
+    let c: Chat@r = load_chat(r, arg(r, 1), room);
+    if !c.ok { return 1; }
+    let me: Server@r = Server(c, new(r, [i64], 1), address == ip(127, 0, 0, 1));
+    let l: own stream = listen(address, port);
+    var bad: i64 = 0;
+    borrow s: stream@b = l {
+      bad = stream_error(s);
+      if bad == 0 {
+        // the model is in memory: from here on no file can be opened and no other connection made
+        if (limit_files("", "") != 0) || (limit_ports("", "") != 0) { log("note: this system cannot take away the access to files and the network\n"); }
+        print(c.name); print(" at http"); if safe { print("s"); } print("://"); if me.local { print("127.0.0.1"); } else { print(arg(r, 4)); } print(":"); print_int(local_port(s)); print("/\n");
+        while true {
+          // a client has 5 seconds to ask, and 5 to take each piece of the answer
+          let k: own stream = accept(s, 5000);
+          borrow p: stream@q = k {
+            var good: bool = true;
+            if safe { good = secure(p, key, 5000) == 0; }
+            if good { serve_requests(p, 4194304, 5, me, answer); }
+            let _: i64 = finish(p, 1000);
+          }
+          drop(k);
+        }
+      }
+    }
+    drop(l);
+    print("cannot listen: error "); print_int(bad); print("\n");
+    return 1;
+  }
+}

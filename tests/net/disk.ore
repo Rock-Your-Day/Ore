@@ -1,0 +1,24 @@
+//@tests/net/disk.ore
+use io;
+// Reads the first disk whole and in pieces from odd places; tests/bare/machine.py boots it.
+fn main() -> i64 uses read, write, file {
+  region r {
+    let a: [u8]@r = new(r, [u8], 20000000);
+    var h: i64 = 0;
+    let f: own stream = open_read("/dev/vda");
+    borrow s: stream@b = f {
+      print_int(file_size(s)); print("\n");
+      let e: i64 = recv_all(s, a);
+      for i in 0..max(e, 0) { h = (h * 31) + a[i]; }
+      print_int(e); print(" "); print_int(h); print("\n");
+      h = 0;
+      for k in 0..200 { let _: i64 = seek(s, k * 40099); let n: i64 = recv_all(s, sub(a, 0, 700)); for i in 0..n { h = (h * 31) + a[i]; } }
+      print_int(h); print("\n");
+      print_int(send_all(s, "no")); print("\n");              // disks cannot be written
+    }
+    drop(f);
+    let g: own stream = open_read("/dev/vdb"); borrow s: stream@b = g { print_int(stream_error(s)); print("\n"); } drop(g);
+    let k: own stream = open_read("/etc/passwd"); borrow s: stream@b = k { print_int(stream_error(s)); print("\n"); } drop(k);
+  }
+  return 0;
+}

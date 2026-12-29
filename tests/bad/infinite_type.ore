@@ -1,0 +1,4 @@
+//! E22
+struct A[T: type]@r { x: [A[[T]@r]@r]@r }
+fn f[r](a: A[i64]@r) { }
+fn main() -> i64 uses write { return 0; }
