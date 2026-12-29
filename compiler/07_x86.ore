@@ -543,7 +543,7 @@ fn x_ins(i: i64, f: i64) {
     if VLOC[d] >= 0 {
       MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME + 8) + (k * 8);
       if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
-      else { let q: i64 = rfd(d, 0); vm(PSF3, 0, 16, q, 0, 4); fdone(d, q); }
+      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
     }
   }
   else if o == O_ARG {
@@ -554,7 +554,7 @@ fn x_ins(i: i64, f: i64) {
       }
       else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
     }
-    else { let q: i64 = rf(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; vm(PSF3, 0, 17, q, 0, 4); }
+    else { let q: i64 = rf(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
   }
   else if o == O_CALL { callto(k); }
   else if o == O_GETR {

@@ -1,0 +1,24 @@
+//@bench/matmul_i8.ore
+fn run(n: i64, reps: i64) uses write, clock {
+  region r {
+    let a: [i8]@r = new(r, [i8], n * n);
+    let b: [i8]@r = new(r, [i8], n * n);
+    let c: [i32]@r = new(r, [i32], n * n);
+    for i in 0..(n * n) { a[i] = ((i * 37) % 255) - 127; b[i] = ((i * 53) % 251) - 125; }
+    var best: i64 = 9223372036854775807;
+    for q in 0..reps {
+      for i in 0..(n * n) { c[i] = 0; }
+      let t0: i64 = clock();
+      gemm_i8(c, a, b, n, n, n);
+      best = min(best, clock() - t0);
+    }
+    var sum: i64 = 0;
+    for i in 0..(n * n) { sum = ((sum * 31) + c[i]) & 1073741823; }
+    print_int(n); print(" "); print_f32(f32(((2 * n) * n) * n) / f32(best), 1); print(" "); print_int(sum); print("\n");
+  }
+}
+fn main() -> i64 uses write, clock, sys {
+  if amx_on() == false { print("no AMX on this machine\n"); return 0; }
+  run(64, 200); run(100, 100); run(256, 40); run(512, 12); run(1000, 4); run(2000, 2);
+  return 0;
+}

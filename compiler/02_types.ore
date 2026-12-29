@@ -134,6 +134,11 @@ fn count(t: i64) -> i64 {
 }
 fn isown(t: i64) -> bool { return (YK[t] == Y_OWN) || (YK[t] == Y_RC); }
 fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isown(t); }   // needs two registers
+fn slots(t: i64) -> i64 {
+  // 8-byte argument slots taken by the first part of a value
+  if t == Y_VF { return VLV / 2; }
+  return 1;
+}
 fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }
 
 fn local(n: i64) -> i64 {

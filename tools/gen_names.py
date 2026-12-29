@@ -3,11 +3,11 @@
 Development convenience only; the generated file is committed and is what gets built."""
 KW = """target const global fn struct let var if else while for in step return break continue region borrow raw
 uses requires ensures payload kernel own rc static i64 bool f32 vf32 u8 i8 i32 true false result
-len sub row fix flat bytes new drop clone share read write clock log exit bits from_bits sqrt min max abs lshr
+len sub row fix flat bytes copy new drop clone share read write clock log exit bits from_bits sqrt min max abs lshr
 vload vstore splat fma vsum peek poke addr forge syscall outb inb assert
 tcfg tzero tload tstore tdp trel VL ARCH OS AMX
 main rt_start rt_trap rt_read rt_write rt_exit rt_clock rt_alloc rt_free rt_share rt_clone rt_drop
-rt_region rt_region_alloc rt_region_free sys _
+rt_copy rt_region rt_region_alloc rt_region_free sys _
 linux bare x86_avx512 x86_avx2 arm64 spirv stdin""".split()
 with open("compiler/00_names.ore", "w") as f:
     s = " ".join(KW) + " "

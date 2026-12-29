@@ -1,0 +1,121 @@
+//@lib/linalg.ore
+// Dense linear algebra on row-major f32 slices. Portable: VL is the register width of the target.
+const KC: i64 = 256;                               // depth of a packed panel
+const MC: i64 = 240;                               // rows of A packed at once
+const NC: i64 = 2048;                              // columns of B packed at once
+const MR: i64 = 6 - (2 * i64(VL == 8));            // rows per kernel call; AVX2 has half the registers
+const NR: i64 = 2 * VL;                            // columns per kernel call
+
+// c[off + r*ld ..] += pa * pb for an MR x NR tile. Shapes are static, so the loop has no bounds checks.
+fn kernel_f32[a, b, c](depth: i64, pa: [f32: KC, MR]@a, pb: [f32: KC, NR]@b, c: [f32]@c, off: i64, ld: i64) {
+  let n: i64 = min(depth, KC);
+  var x0: vf32 = splat(0.0); var y0: vf32 = splat(0.0);
+  var x1: vf32 = splat(0.0); var y1: vf32 = splat(0.0);
+  var x2: vf32 = splat(0.0); var y2: vf32 = splat(0.0);
+  var x3: vf32 = splat(0.0); var y3: vf32 = splat(0.0);
+  if MR == 6 {
+    var x4: vf32 = splat(0.0); var y4: vf32 = splat(0.0);
+    var x5: vf32 = splat(0.0); var y5: vf32 = splat(0.0);
+    for k in 0..n {
+      let u: vf32 = vload(pb, k, 0);
+      let v: vf32 = vload(pb, k, VL);
+      let a0: vf32 = splat(pa[k, 0]); x0 = fma(a0, u, x0); y0 = fma(a0, v, y0);
+      let a1: vf32 = splat(pa[k, 1]); x1 = fma(a1, u, x1); y1 = fma(a1, v, y1);
+      let a2: vf32 = splat(pa[k, 2]); x2 = fma(a2, u, x2); y2 = fma(a2, v, y2);
+      let a3: vf32 = splat(pa[k, 3]); x3 = fma(a3, u, x3); y3 = fma(a3, v, y3);
+      let a4: vf32 = splat(pa[k, MR - 2]); x4 = fma(a4, u, x4); y4 = fma(a4, v, y4);
+      let a5: vf32 = splat(pa[k, MR - 1]); x5 = fma(a5, u, x5); y5 = fma(a5, v, y5);
+    }
+    let o4: i64 = off + (4 * ld);
+    vstore(vload(c, o4) + x4, c, o4); vstore(vload(c, o4 + VL) + y4, c, o4 + VL);
+    let o5: i64 = off + (5 * ld);
+    vstore(vload(c, o5) + x5, c, o5); vstore(vload(c, o5 + VL) + y5, c, o5 + VL);
+  } else {
+    for k in 0..n {
+      let u: vf32 = vload(pb, k, 0);
+      let v: vf32 = vload(pb, k, VL);
+      let a0: vf32 = splat(pa[k, 0]); x0 = fma(a0, u, x0); y0 = fma(a0, v, y0);
+      let a1: vf32 = splat(pa[k, 1]); x1 = fma(a1, u, x1); y1 = fma(a1, v, y1);
+      let a2: vf32 = splat(pa[k, 2]); x2 = fma(a2, u, x2); y2 = fma(a2, v, y2);
+      let a3: vf32 = splat(pa[k, 3]); x3 = fma(a3, u, x3); y3 = fma(a3, v, y3);
+    }
+  }
+  let o0: i64 = off + (0 * ld);
+  vstore(vload(c, o0) + x0, c, o0); vstore(vload(c, o0 + VL) + y0, c, o0 + VL);
+  let o1: i64 = off + (1 * ld);
+  vstore(vload(c, o1) + x1, c, o1); vstore(vload(c, o1 + VL) + y1, c, o1 + VL);
+  let o2: i64 = off + (2 * ld);
+  vstore(vload(c, o2) + x2, c, o2); vstore(vload(c, o2 + VL) + y2, c, o2 + VL);
+  let o3: i64 = off + (3 * ld);
+  vstore(vload(c, o3) + x3, c, o3); vstore(vload(c, o3 + VL) + y3, c, o3 + VL);
+}
+
+// Copies a block into panels of MR rows (or NR columns), zero padded.
+fn pack_a[a, p](a: [f32]@a, off: i64, ld: i64, m: i64, k: i64, p: [f32]@p) {
+  for i in 0..m step MR {
+    let q: [f32: KC, MR]@p = fix(sub(p, i * KC, KC * MR), [f32: KC, MR]);
+    let kk: i64 = min(k, KC);
+    for r in 0..MR {
+      if (i + r) < m {
+        let src: [f32]@a = sub(a, off + ((i + r) * ld), kk);
+        for j in 0..kk { q[j, r] = src[j]; }
+      }
+      else { for j in 0..kk { q[j, r] = 0.0; } }
+    }
+  }
+}
+fn pack_b[b, p](b: [f32]@b, off: i64, ld: i64, k: i64, n: i64, p: [f32]@p) {
+  let kk: i64 = min(k, KC);
+  for j in 0..n step NR {
+    let q: [f32: KC, NR]@p = fix(sub(p, j * KC, KC * NR), [f32: KC, NR]);
+    if (j + NR) <= n {
+      for l in 0..kk {
+        let o: i64 = (off + (l * ld)) + j;
+        vstore(vload(b, o), q, l, 0);
+        vstore(vload(b, o + VL), q, l, VL);
+      }
+    } else {
+      for l in 0..kk {
+        for c in 0..NR {
+          if (j + c) < n { q[l, c] = b[(off + (l * ld)) + (j + c)]; } else { q[l, c] = 0.0; }
+        }
+      }
+    }
+  }
+}
+// C (m x n) += A (m x k) * B (k x n); row-major, contiguous.
+fn gemm[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64)
+  requires ((((m > 0) && (k > 0)) && (n > 0)) && ((len(c) >= (m * n)) && ((len(a) >= (m * k)) && (len(b) >= (k * n)))))
+{
+  region w {
+    let pa: [f32]@w = new(w, [f32], (min(m, MC) + MR) * KC);
+    let pb: [f32]@w = new(w, [f32], (min(n, NC) + NR) * KC);
+    let edge: [f32]@w = new(w, [f32], MR * NR);
+    for jc in 0..n step NC {
+      let nc: i64 = min(n - jc, NC);
+      for pc in 0..k step KC {
+        let kc: i64 = min(k - pc, KC);
+        pack_b(b, (pc * n) + jc, n, kc, nc, pb);
+        for ic in 0..m step MC {
+          let mc: i64 = min(m - ic, MC);
+          pack_a(a, (ic * k) + pc, k, mc, kc, pa);
+          for jr in 0..nc step NR {
+            let qb: [f32: KC, NR]@w = fix(sub(pb, jr * KC, KC * NR), [f32: KC, NR]);
+            for ir in 0..mc step MR {
+              let qa: [f32: KC, MR]@w = fix(sub(pa, ir * KC, KC * MR), [f32: KC, MR]);
+              let at: i64 = (((ic + ir) * n) + jc) + jr;
+              if ((ir + MR) <= mc) && ((jr + NR) <= nc) { kernel_f32(kc, qa, qb, c, at, n); }
+              else {
+                for i in 0..(MR * NR) { edge[i] = 0.0; }
+                kernel_f32(kc, qa, qb, edge, 0, NR);
+                for i in 0..min(MR, mc - ir) {
+                  for j in 0..min(NR, nc - jr) { c[(at + (i * n)) + j] = c[(at + (i * n)) + j] + edge[(i * NR) + j]; }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

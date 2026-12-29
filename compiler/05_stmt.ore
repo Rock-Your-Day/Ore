@@ -469,7 +469,7 @@ fn compilefn(f: i64) {
     let r: i64 = nv(cls(pt));
     VPIN[r] = 1;
     emit(O_PARAM, pt, r, 0 - 1, 0 - 1, 0 - 1, slot);
-    slot = slot + 1;
+    slot = slot + slots(pt);
     var s: i64 = 0 - 1;
     if two(pt) {
       s = lenreg();

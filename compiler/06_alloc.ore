@@ -67,6 +67,7 @@ fn place(v: i64, hint: i64) {
   RFREE[best] = v;
   VLOC[v] = best;
 }
+fn maxi(a: i64, b: i64) -> i64 { if a > b { return a; } return b; }
 fn allocate() {
   var v: i64 = 0;
   while v < NVR { VUSE[v] = 0; VS0[v] = 0 - 1; VE0[v] = 0 - 1; VLOC[v] = 0 - 1; v = v + 1; }
@@ -110,7 +111,7 @@ fn allocate() {
       touch(IB[i], i, w);
       touch(IC[i], i, w);
       if hasd(o) { touch(ID[i], i, w); }
-      if o == O_ARG { if IK[i] >= NOUT { NOUT = IK[i] + 1; } }
+      if o == O_ARG { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
     }
     i = i + 1;
   }

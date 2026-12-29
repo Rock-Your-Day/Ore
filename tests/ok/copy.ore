@@ -1,0 +1,23 @@
+//@tests/ok/copy.ore
+fn vecs(a: vf32, k: f32, b: vf32) -> vf32 { return (a * splat(k)) - b; }
+fn main() -> i64 uses write {
+  region r {
+    let a: [u8]@r = new(r, [u8], 300);
+    let b: [u8]@r = new(r, [u8], 300);
+    for i in 0..300 { a[i] = i; }
+    copy(b, a);
+    copy(sub(a, 1, 200), sub(a, 0, 200));
+    copy(sub(b, 0, 200), sub(b, 1, 200));
+    copy(sub(b, 210, 80), sub(b, 213, 80));
+    var bad: i64 = 0;
+    for i in 1..201 { if a[i] != ((i - 1) & 255) { bad = bad + 1; } }
+    for i in 0..200 { if b[i] != ((i + 1) & 255) { bad = bad + 1; } }
+    for i in 210..290 { if b[i] != ((i + 3) & 255) { bad = bad + 1; } }
+    print_int(bad); print("\n");
+  }
+  let v: vf32 = vecs(splat(3.0), 2.0, splat(1.5));
+  print_f32(vsum(v) / f32(VL), 2); print("\n");
+  return 0;
+}
+//= 0
+//= 4.50

@@ -145,7 +145,31 @@ fn rt_take(n: i64) -> i64 {
   }
 }
 fn rt_zero(p: i64, n: i64) {
-  raw { for i in 0..((n + 7) >> 3) { poke(i64, p + (i * 8), 0); } }
+  // n is rounded up to 8 bytes; every block has room for that
+  raw {
+    let v: [f32]@static = forge([f32]@static, p, ((n + 7) >> 3) * 2);
+    let z: vf32 = splat(0.0);
+    var i: i64 = 0;
+    while (i + VL) <= len(v) { vstore(z, v, i); i = i + VL; }
+    while i < len(v) { v[i] = 0.0; i = i + 1; }
+  }
+}
+fn rt_copy(d: i64, s: i64, n: i64) {
+  // like memmove
+  let w: i64 = VL * 4;
+  raw {
+    if (d <= s) || (d >= (s + n)) {
+      var i: i64 = 0;
+      if ((d + w) <= s) || (d >= (s + n)) {
+        while (i + w) <= n { poke(vf32, d + i, peek(vf32, s + i)); i = i + w; }
+      }
+      while i < n { poke(u8, d + i, peek(u8, s + i)); i = i + 1; }
+    }
+    else {
+      var i: i64 = n;
+      while i > 0 { i = i - 1; poke(u8, d + i, peek(u8, s + i)); }
+    }
+  }
 }
 fn rt_alloc(n: i64) -> i64 {
   let p: i64 = rt_take(n);
