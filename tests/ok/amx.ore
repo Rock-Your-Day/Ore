@@ -20,7 +20,7 @@ fn try(m: i64, k: i64, n: i64) -> i64 {
   }
   return d;
 }
-fn main() -> i64 uses write, sys {
+fn main() -> i64 uses write {
   if amx_on() { print_int((try(1, 1, 1) + try(33, 65, 17)) + (try(32, 64, 32) + try(5, 1030, 40))); print("\n"); }
   else { print("0\n"); }
   return 0;

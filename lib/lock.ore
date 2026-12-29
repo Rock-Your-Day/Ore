@@ -1,0 +1,98 @@
+//@lib/lock.ore
+use io, text;
+// Every program gives up what 'main' does not declare before it starts. These functions give up more:
+// which directories and TCP ports can still be used (Linux "Landlock"). Limits hold for good, for the
+// whole program, and a second call can only add limits. Call them before the first 'parallel' block.
+// They return 0, or an error and nothing was limited: -38 or -95 if this Linux is too old, -16 too late.
+
+// True if the kernel enforces the permissions of main. False on old systems, in emulators, without an
+// operating system, and if main uses 'sys'.
+fn locked() -> bool { raw { return RT_LOCKED == 1; } }
+
+fn limit_open(files: i64, ports: i64) -> own stream {
+  raw {
+    if OS == 1 { return to_stream(-38); }
+    if RT_JOB[1] > 1 { return to_stream(-16); }
+    region r {
+      let v: i64 = syscall(444, 0, 0, 1);              // how much this Linux can limit
+      if v < 0 { return to_stream(v); }
+      if (ports != 0) && (v < 4) { return to_stream(-95); }
+      let a: [i64]@r = new(r, [i64], 2);
+      var f: i64 = 8191;
+      if v >= 2 { f = f | 8192; }
+      if v >= 3 { f = f | 16384; }
+      if v >= 5 { f = f | 32768; }
+      a[0] = f * files;
+      a[1] = 3 * ports;
+      return to_stream(syscall(444, addr(a), 8 + (8 * ports), 0));
+    }
+  }
+}
+fn limit_now[s](set: stream@s) -> i64 { raw { return syscall(446, stream_id(set), 0); } }
+
+// From now on files can be opened only inside the directories named; both are lists separated by ':'
+// and may be empty. Files that are already open stay usable.
+fn limit_files[a, b](readable: [u8]@a, writable: [u8]@b) -> i64 uses file {
+  let set: own stream = limit_open(1, 0);
+  var e: i64 = 0;
+  borrow s: stream@q = set {
+    e = stream_error(s);
+    if e == 0 { e = limit_paths(s, readable, 12); }
+    if e == 0 { e = limit_paths(s, writable, 25022); }       // also write, create, remove, rename
+    if e == 0 { e = limit_now(s); }
+  }
+  drop(set);
+  return e;
+}
+fn limit_paths[s, a](set: stream@s, paths: [u8]@a, rights: i64) -> i64 uses file {
+  if len(paths) == 0 { return 0; }
+  var e: i64 = 0;
+  region r {
+    let l: list [[u8]@a]@r = split(r, paths, ':');
+    let x: [i64]@r = new(r, [i64], 2);
+    for i in 0..len(l) {
+      let f: own stream = open_with(l[i], 2097152);          // names the place without opening it
+      borrow p: stream@q = f {
+        if e == 0 { e = stream_error(p); }
+        if e == 0 {
+          raw {
+            x[0] = rights;
+            x[1] = stream_id(p);
+            e = syscall(445, stream_id(set), 1, addr(x), 0);
+            if e == -22 { x[0] = rights & 16390; e = syscall(445, stream_id(set), 1, addr(x), 0); }     // a file
+          }
+        }
+      }
+      drop(f);
+    }
+  }
+  return e;
+}
+// From now on the program can listen only on the TCP ports in 'listening' and connect only to those in
+// 'calling', such as "80:443"; both may be empty. Name lookup over UDP is not limited by this.
+fn limit_ports[a, b](listening: [u8]@a, calling: [u8]@b) -> i64 uses net {
+  let set: own stream = limit_open(0, 1);
+  var e: i64 = 0;
+  borrow s: stream@q = set {
+    e = stream_error(s);
+    if e == 0 { e = limit_numbers(s, listening, 1); }
+    if e == 0 { e = limit_numbers(s, calling, 2); }
+    if e == 0 { e = limit_now(s); }
+  }
+  drop(set);
+  return e;
+}
+fn limit_numbers[s, a](set: stream@s, ports: [u8]@a, right: i64) -> i64 {
+  if len(ports) == 0 { return 0; }
+  region r {
+    let l: list [[u8]@a]@r = split(r, ports, ':');
+    let x: [i64]@r = new(r, [i64], 2);
+    for i in 0..len(l) {
+      x[0] = right;
+      x[1] = int_or(l[i], -1);
+      if (x[1] < 0) || (x[1] > 65535) { return -22; }
+      raw { let e: i64 = syscall(445, stream_id(set), 2, addr(x), 0); if e < 0 { return e; } }
+    }
+  }
+  return 0;
+}

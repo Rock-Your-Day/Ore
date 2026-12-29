@@ -1,13 +1,8 @@
 //@lib/amx.ore
 // 8-bit integer matrix multiply on Intel AMX: C (i32) += A (i8) * B (i8).
 const AK: i64 = 1024;            // depth packed at once, a multiple of 64
-// Asks Linux for the tile registers. Returns false where AMX is missing.
-fn amx_on() -> bool uses sys {
-  if (AMX == 1) && (OS == 0) {
-    raw { return syscall(158, 4131, 18) == 0; }      // arch_prctl(ARCH_REQ_XCOMP_PERM, XTILEDATA)
-  }
-  return false;
-}
+// False where AMX is missing.
+fn amx_on() -> bool { raw { return RT_AMX == 1; } }
 // out[32 x 32] = pa[32 x depth] * pb[depth x 32]; both packed in tile order
 fn kernel_i8[a, b, o](depth: i64, pa: [i8]@a, pb: [i8]@b, out: [i32: 32, 32]@o) {
   if AMX == 1 {

@@ -6,7 +6,7 @@ uses own rc static i64 bool f32 f64 vf32 u8 i8 i32 true false
 type list package use target step split requires ensures payload kernel stream file net result
 len sub row fix flat bytes copy new push pop append resize drop clone share read write clock log exit bits from_bits from_bits64 sqrt min max abs lshr equal hash
 vload vstore splat fma vsum peek poke addr addr_ro forge syscall outb inb entry invoke atomic_add atomic_swap pause stack_top to_stream stream_id assert
-tcfg tzero tload tstore tdp trel VL ARCH OS AMX
+tcfg tzero tload tstore tdp trel VL ARCH OS AMX PERMS
 main rt_start rt_trap rt_read rt_write rt_exit rt_clock rt_alloc rt_free rt_share rt_clone rt_drop
 rt_copy rt_region rt_region_alloc rt_region_free rt_take rt_parallel rt_split rt_apart rt_close rt_list rt_grow rt_append rt_resize rt_equal rt_hash RT_SEED sys _
 linux bare x86_avx512 x86_avx2 arm64 spirv stdin""".split()
@@ -16,5 +16,5 @@ with open("compiler/00_names.ore", "w") as f:
     f.write(f"const KWLEN: i64 = {len(s)};\nconst NKW: i64 = {len(KW)};\n")
     f.write(f'global KW: [u8: {len(s)}] = "{s}";\n')
     for i, k in enumerate(KW):
-        n = {"VL": "VLANES", "ARCH": "ARCHC", "OS": "OSC", "AMX": "AMXC", "_": "UNDER"}.get(k, k.upper())
+        n = {"VL": "VLANES", "ARCH": "ARCHC", "OS": "OSC", "AMX": "AMXC", "PERMS": "PERMSC", "_": "UNDER"}.get(k, k.upper())
         f.write(f"const K_{n}: i64 = {i};\n")

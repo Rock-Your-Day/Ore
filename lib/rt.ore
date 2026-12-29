@@ -17,9 +17,111 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
       while peek(i64, p) != 0 { p = p + 8; }
       p = p + 8;
       while peek(i64, p) != 0 { if peek(i64, p) == 25 { RT_SEED = peek(i64, peek(i64, p + 8)); } p = p + 16; }
+      if AMX == 1 { RT_AMX = i64(syscall(158, 4131, 18) == 0); }       // may use the tile registers
+      if (PERMS & 8) == 0 { rt_lock_down(); }
     }
   }
   exit(main());
+}
+
+// ---- lock-down ----
+// Before main starts the process gives up, for good, every system call that the permissions of main do
+// not need. The compiler already refuses code that would make them; this also holds if a mistake in
+// 'raw' code or in the compiler lets an attacker run code of their own. A forbidden call ends the
+// process at once. The kernel runs the list below for every call: "BPF" instructions of 8 bytes,
+// code | (steps if true << 16) | (steps if false << 24) | (value << 32).
+global RT_AMX: i64;              // 1 if the tile registers can be used
+global RT_LOCKED: i64;           // 1 once the kernel enforces the list
+global RT_BPF: [i64: 256];
+global RT_BPFN: i64;
+fn rt_bpf(code: i64, yes: i64, no: i64, value: i64) {
+  raw { RT_BPF[RT_BPFN] = ((code | (yes << 16)) | (no << 24)) | (value << 32); RT_BPFN = RT_BPFN + 1; }
+}
+fn rt_allow(nr: i64) { raw { rt_bpf(21, 0, 1, nr); rt_bpf(6, 0, 0, 2147418112); } }
+// Allows call nr if the lowest 32 bits of argument i, limited to 'mask', equal 'value'.
+fn rt_allow_if(nr: i64, i: i64, mask: i64, value: i64) { raw { rt_allow_if2(nr, i, mask, value, i, mask, value); } }
+fn rt_allow_if2(nr: i64, i: i64, mask: i64, value: i64, j: i64, mask2: i64, value2: i64) {
+  raw {
+    rt_bpf(21, 0, 7, nr);
+    rt_bpf(32, 0, 0, 16 + (8 * i));
+    rt_bpf(84, 0, 0, mask);
+    rt_bpf(21, 0, 4, value);
+    rt_bpf(32, 0, 0, 16 + (8 * j));
+    rt_bpf(84, 0, 0, mask2);
+    rt_bpf(21, 0, 1, value2);
+    rt_bpf(6, 0, 0, 2147418112);
+    rt_bpf(32, 0, 0, 0);               // look at the number again
+  }
+}
+fn rt_rules(perms: i64) {
+  raw {
+    let all: i64 = 4294967295;
+    let stream_: i64 = perms & 48;                 // file or net
+    rt_bpf(32, 0, 0, 4);
+    if ARCH == 0 { rt_bpf(21, 1, 0, 3221225534); } else { rt_bpf(21, 1, 0, 3221225655); }
+    rt_bpf(6, 0, 0, 2147483648);                   // calls made in the manner of another processor
+    rt_bpf(32, 0, 0, 0);
+    // most frequent first
+    rt_allow(rt_nr(202, 98));                                             // futex
+    if stream_ != 0 {
+      if (perms & 1) == 0 { rt_bpf(21, 0, 4, rt_nr(0, 63)); rt_bpf(32, 0, 0, 16); rt_bpf(21, 0, 1, 0); rt_bpf(6, 0, 0, 2147483648); rt_bpf(32, 0, 0, 0); }
+      if (perms & 2) == 0 { rt_bpf(21, 0, 4, rt_nr(1, 64)); rt_bpf(32, 0, 0, 16); rt_bpf(21, 0, 1, 1); rt_bpf(6, 0, 0, 2147483648); rt_bpf(32, 0, 0, 0); }
+      rt_allow(rt_nr(0, 63));                                             // read
+      rt_allow(rt_nr(1, 64));                                             // write
+      rt_allow(rt_nr(3, 57));                                             // close
+    } else {
+      if (perms & 1) != 0 { rt_allow_if(rt_nr(0, 63), 0, all, 0); }       // standard input only
+      if (perms & 2) != 0 { rt_allow_if(rt_nr(1, 64), 0, all, 1); }       // standard output only
+      rt_allow_if(rt_nr(1, 64), 0, all, 2);                               // messages of traps
+    }
+    if (perms & 4) != 0 { rt_allow(rt_nr(228, 113)); }                    // clock_gettime
+    if (perms & 32) != 0 {
+      rt_allow(rt_nr(44, 206));                                           // sendto
+      rt_allow(rt_nr(288, 242));                                          // accept4
+      rt_allow_if2(rt_nr(41, 198), 0, all, 2, 1, 4294443007, 1);          // socket: IPv4, TCP
+      rt_allow_if2(rt_nr(41, 198), 0, all, 2, 1, 4294443007, 2);          // and UDP
+      rt_allow(rt_nr(42, 203));                                           // connect
+      rt_allow(rt_nr(49, 200));                                           // bind
+      rt_allow(rt_nr(50, 201));                                           // listen
+      rt_allow(rt_nr(48, 210));                                           // shutdown
+      rt_allow(rt_nr(51, 204));                                           // getsockname
+      rt_allow_if(rt_nr(54, 208), 1, all, 1);                             // setsockopt: of the socket
+      rt_allow_if(rt_nr(54, 208), 1, all, 6);                             // and of TCP
+      rt_allow(rt_nr(318, 278));                                          // getrandom
+    }
+    if (perms & 16) != 0 {
+      rt_allow(rt_nr(257, 56));                                           // openat
+      rt_allow(rt_nr(5, 80));                                             // fstat
+      rt_allow(rt_nr(8, 62));                                             // lseek
+      rt_allow(rt_nr(74, 82));                                            // fsync
+      rt_allow(rt_nr(263, 35));                                           // unlinkat
+      rt_allow(rt_nr(258, 34));                                           // mkdirat
+      rt_allow(rt_nr(264, 38));                                           // renameat
+    }
+    rt_allow(444); rt_allow(445); rt_allow(446);                          // Landlock: gives up even more
+    // threads: a stack that cannot hold code, its guard, and clone with exactly these flags
+    rt_allow_if2(rt_nr(9, 222), 2, all, 3, 3, all, 16418);
+    rt_allow_if(rt_nr(10, 226), 2, all, 0);
+    rt_allow_if(rt_nr(56, 220), 0, all, 331520);
+    rt_allow(rt_nr(204, 123));                                            // sched_getaffinity
+    rt_allow(rt_nr(24, 124));                                             // sched_yield
+    rt_allow(rt_nr(60, 93));                                              // exit
+    rt_allow(rt_nr(231, 94));                                             // exit_group
+    rt_bpf(6, 0, 0, 2147483648);
+  }
+}
+fn rt_lock_down() uses sys {
+  raw {
+    rt_rules(PERMS);
+    region r {
+      let prog: [i64]@r = new(r, [i64], 2);
+      prog[0] = RT_BPFN;
+      prog[1] = addr(RT_BPF);
+      // no new privileges, then the list; 4: no need to slow this process down against Spectre 4,
+      // it does not run anybody else's code
+      if syscall(rt_nr(157, 167), 38, 1, 0, 0, 0) == 0 { RT_LOCKED = i64(syscall(rt_nr(317, 277), 1, 4, addr(prog)) == 0); }
+    }
+  }
 }
 
 // ---- operating system or bare hardware ----

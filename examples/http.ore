@@ -1,5 +1,5 @@
 //@examples/http.ore
-use net, http;
+use net, http, lock;
 // A web server for the files of one directory, using every core.
 //   tools/ore build -o http examples/http.ore && ./http 8080 public
 // Listens on this machine only; serves GET and HEAD.
@@ -76,6 +76,8 @@ fn main() -> i64 uses read, write, file, net, clock {
     borrow s: stream@b = l {
       bad = stream_error(s);
       if bad == 0 {
+        // whatever a request may lead to, only files below the directory can be opened from here on
+        if limit_files(dir, "") != 0 { log("note: this Linux cannot limit the program to the directory\n"); }
         print("http://127.0.0.1:"); print_int(local_port(s)); print("/\n");
         // each core answers one connection at a time; a client has 5 seconds to ask
         parallel w in 0..128 {

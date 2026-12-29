@@ -609,6 +609,7 @@ fn b_vload() {
 fn syscallok() {
   // the first line of the function must show it: 'sys', 'file', 'net' or a stream parameter
   if (FEF[CF] & (E_SYS | E_FILE | E_NET)) != 0 { return; }
+  if (TK[P] == T_INT) && ((TV[P] >= 444) && (TV[P] <= 446)) { return; }      // these can only give rights up
   var i: i64 = 0;
   while i < FPN[CF] { if (YK[FPT[(CF * MAXP) + i]] == Y_STREAM) || (FPT[(CF * MAXP) + i] == Y_HANDLE) { return; } i = i + 1; }
   P = P - 1;
@@ -873,6 +874,7 @@ fn builtin(k: i64) {
   if k == K_ARCHC { setv(Y_I64, kc(ARCHV)); return; }
   if k == K_OSC { setv(Y_I64, kc(OSV)); return; }
   if k == K_AMXC { setv(Y_I64, kc(AMXV)); return; }
+  if k == K_PERMSC { setv(Y_I64, kc(FEF[GX[K_MAIN]])); return; }      // what main says it uses
   if k == K_RESULT {
     if RESR < 0 { P = P - 1; fail(2); }
     ET = FRT[CF]; ER = RESR; ES = RESS;

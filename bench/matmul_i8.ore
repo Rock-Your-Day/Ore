@@ -17,7 +17,7 @@ fn run(n: i64, reps: i64) uses write, clock {
     print_int(n); print(" "); print_f32(f32(((2 * n) * n) * n) / f32(best), 1); print(" "); print_int(sum); print("\n");
   }
 }
-fn main() -> i64 uses write, clock, sys {
+fn main() -> i64 uses write, clock {
   if amx_on() == false { print("no AMX on this machine\n"); return 0; }
   run(64, 200); run(100, 100); run(256, 40); run(512, 12); run(1000, 4); run(2000, 2);
   return 0;
