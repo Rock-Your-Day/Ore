@@ -293,17 +293,41 @@ fn rt_take(n: i64) -> i64 uses sys {
         p = start + RT_TOP;
         RT_TOP = RT_TOP + size;
         if busy { rt_unlock(addr(RT_JOB) + 640); }
-        if (OS == 0) && (size >= 4194304) {
-          // large blocks in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
-          let from: i64 = (p + 2097151) & -2097152;
-          let _: i64 = syscall(rt_nr(28, 233), from, ((p + size) - from) & -2097152, 14);
-        }
+        if (OS == 0) && (size >= 4194304) { rt_large(p, p + size); }
         poke(i64, p + 24, 1);
       }
     }
     poke(i64, p, c);
     poke(i64, p + 8, 1);
     return p + 64;
+  }
+}
+fn rt_extend(h: i64, n: i64) -> bool uses sys {
+  // makes the block with header h at least n bytes long without moving it, if it has the room or nothing follows it
+  raw {
+    let old: i64 = peek(i64, h);
+    if n <= (64 << old) { return true; }
+    if (64 << old) < 4194304 { return false; }           // better moved to where large pages begin
+    var c: i64 = old;
+    while (64 << c) < n { c = c + 1; }
+    let busy: bool = RT_JOB[0] != 0;
+    if busy { rt_lock(addr(RT_JOB) + 640); }
+    var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
+    if OS == 1 { start = RT_FROM; room = RT_ROOM; }
+    let top: i64 = start + RT_TOP;
+    let by: i64 = (64 << c) - (64 << old);
+    let ok: bool = (((h + 64) + (64 << old)) == top) && ((RT_TOP + by) <= room);
+    if ok { RT_TOP = RT_TOP + by; poke(i64, h, c); }
+    if busy { rt_unlock(addr(RT_JOB) + 640); }
+    if ok && (OS == 0) { rt_large(top, top + by); }
+    return ok;
+  }
+}
+fn rt_large(from: i64, to: i64) uses sys {
+  // memory in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
+  raw {
+    let a: i64 = max((addr(RT_HEAP) + 2097151) & -2097152, from & -2097152);
+    let _: i64 = syscall(rt_nr(28, 233), a, (to - a) & -2097152, 14);
   }
 }
 fn rt_zero(p: i64, n: i64) {
@@ -318,23 +342,33 @@ fn rt_zero(p: i64, n: i64) {
 }
 fn rt_equal(p: i64, n: i64, q: i64, m: i64) -> bool {
   if n != m { return false; }
-  var i: i64 = 0;
   raw {
-    while (i + 8) <= n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; }
-    while i < n { if peek(u8, p + i) != peek(u8, q + i) { return false; } i = i + 1; }
+    // the last 8 bytes may be compared twice; shorter texts as two halves that overlap
+    if n >= 8 {
+      var i: i64 = 0;
+      while (i + 8) < n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; }
+      return peek(i64, (p + n) - 8) == peek(i64, (q + n) - 8);
+    }
+    return rt_short(p, n) == rt_short(q, n);
   }
-  return true;
 }
+fn rt_short(p: i64, n: i64) -> i64 {
+  // the bytes of a text with less than 8 in one number, which differs for different texts of the same length
+  raw {
+    if n >= 4 { return peek(u32, p) | (peek(u32, (p + n) - 4) << 32); }
+    if n == 0 { return 0; }
+    return (peek(u8, p) | (peek(u8, p + (n >> 1)) << 8)) | (peek(u8, (p + n) - 1) << 16);
+  }
+}
+fn rt_mix(x: i64) -> i64 { return (x * 7046029254386353131) ^ mulhi(x, 7046029254386353131); }     // every bit changes all others
 fn rt_hash(h: i64, p: i64, n: i64) -> i64 {
   var x: i64 = h ^ (n * 7046029254386353131);
-  var i: i64 = 0;
   raw {
-    while (i + 8) <= n { x = (x ^ peek(i64, p + i)) * 7046029254386353131; x = x ^ lshr(x, 32); i = i + 8; }
-    var t: i64 = 0;
-    while i < n { t = (t << 8) | peek(u8, p + i); i = i + 1; }
-    x = (x ^ t) * 7046029254386353131;
+    if n < 8 { return rt_mix(x ^ rt_short(p, n)); }
+    var i: i64 = 0;
+    while (i + 8) < n { x = rt_mix(x ^ peek(i64, p + i)); i = i + 8; }
+    return rt_mix(x ^ peek(i64, (p + n) - 8));
   }
-  return x ^ lshr(x, 29);
 }
 fn rt_copy(d: i64, s: i64, n: i64) {
   // like memmove
@@ -450,6 +484,8 @@ fn rt_room(l: i64, n: i64, by: i64) uses sys {
     let cap: i64 = peek(i64, l + 16);
     if n > cap {
       let more: i64 = max(n, max(cap * 2, (64 / by) + 1));
+      // a large list has a block to itself, which may be able to grow
+      if (cap * by) >= 65536 { if rt_extend(peek(i64, l) - 128, (more * by) + 64) { poke(i64, l + 16, more); return; } }
       let q: i64 = rt_region_alloc(peek(i64, l + 24), more * by);
       rt_copy(q, peek(i64, l), peek(i64, l + 8) * by);
       poke(i64, l, q);
@@ -473,7 +509,8 @@ fn rt_resize(l: i64, n: i64, by: i64) uses sys {
     rt_room(l, n, by);
     var p: i64 = peek(i64, l) + (len0 * by);
     let end: i64 = peek(i64, l) + (n * by);
-    while (p + 8) <= end { poke(i64, p, 0); p = p + 8; }
+    while ((p & 7) != 0) && (p < end) { poke(u8, p, 0); p = p + 1; }
+    if p < end { rt_zero(p, (end - p) & -8); p = p + ((end - p) & -8); }
     while p < end { poke(u8, p, 0); p = p + 1; }
     poke(i64, l + 8, n);
   }
