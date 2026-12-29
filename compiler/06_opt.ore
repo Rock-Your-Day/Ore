@@ -365,9 +365,121 @@ fn hoist() {
   }
   jdone();
 }
+// ---- arithmetic on 32 bits ----
+const LOW: i64 = 4294967295;
+global U32: [i64: 40000];  // 1 = the upper half of the vreg is always 0
+fn short(v: i64) -> bool { if VK[v] == 1 { return (VLO[v] >= 0) && (VLO[v] <= LOW); } return U32[v] == 1; }
+fn half(i: i64) -> bool {
+  // is the upper half of what instruction i makes 0?
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  if (VLO[d] >= 0) && (VHI[d] <= LOW) { return 1 == 1; }
+  if o == O_LD { return ((IT[i] == Y_U8) || (IT[i] == Y_BOOL)) || (IT[i] == Y_U32); }
+  if o == O_SET { return 1 == 1; }
+  if (o == O_MOV) || ((o == O_SHR) || (o == O_LSHR)) { return short(IA[i]); }
+  if o == O_AND { return short(IA[i]) || short(IB[i]); }
+  if ((o == O_OR) || (o == O_XOR)) || ((o == O_MIN) || (o == O_MAX)) { return short(IA[i]) && short(IB[i]); }
+  return 1 == 0;
+}
+fn unchanged(v: i64, from: i64, to: i64) -> bool {
+  // does v have the same value at both instructions, whenever 'to' runs after 'from'?
+  if VK[v] == 1 { return 1 == 1; }
+  if DCT[v] == 1 { return 1 == 1; }
+  if (to - from) > 80 { return 1 == 0; }
+  var i: i64 = from;
+  while i < to {
+    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { return 1 == 0; }
+    if hasd(IO[i]) { if ID[i] == v { return 1 == 0; } }
+    i = i + 1;
+  }
+  return 1 == 1;
+}
+fn only(v: i64) -> i64 {
+  // the only definition of v, or -1
+  if (v < 0) || (VK[v] == 1) { return 0 - 1; }
+  if DCT[v] != 1 { return 0 - 1; }
+  return DPO[v];
+}
+global TUA: i64;
+fn turned(j: i64, to: i64, w: i64) -> i64 {
+  // instruction j joins two shifts of TUA that together turn it right by the result, in w bits; 0 if not
+  if IO[j] != O_OR { return 0; }
+  var p: i64 = only(IA[j]);
+  var q: i64 = only(IB[j]);
+  if (p < 0) || (q < 0) { return 0; }
+  if IO[p] == O_SHL { let x: i64 = p; p = q; q = x; }
+  if (IO[q] != O_SHL) || no((IO[p] == O_LSHR) || ((IO[p] == O_SHR) && (w == 32))) { return 0; }
+  if (IK[p] != 0) || ((VK[IB[p]] == 0) || (VK[IB[q]] == 0)) { return 0; }
+  let n: i64 = VLO[IB[p]];
+  TUA = IA[p];
+  if ((TUA != IA[q]) || (VK[TUA] == 1)) || (((n < 1) || (n >= w)) || ((n + VLO[IB[q]]) != w)) { return 0; }
+  if (w == 32) && no(short(TUA)) { return 0; }
+  var first: i64 = p;
+  if q < p { first = q; }
+  if no(unchanged(TUA, first, to)) { return 0; }
+  return n;
+}
+fn halves() {
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { U32[i] = 1; UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  // assumed of all until proven wrong
+  var more: bool = 1 == 1;
+  while more {
+    more = 1 == 0;
+    i = 0;
+    while i < NI {
+      if hasd(IO[i]) { if U32[ID[i]] == 1 { if (VC[ID[i]] != 0) || no(half(i)) { U32[ID[i]] = 0; more = 1 == 1; } } }
+      i = i + 1;
+    }
+  }
+  i = 0;
+  while i < NI {
+    if IO[i] == O_OR {
+      let n: i64 = turned(i, i, 64);
+      if n > 0 { IO[i] = O_LSHR; IA[i] = TUA; IB[i] = kc(n); IK[i] = 2; }
+    }
+    if (IO[i] == O_AND) && (IK[i] == 0) {
+      let x: i64 = IA[i];
+      let b: i64 = IB[i];
+      let j: i64 = only(x);
+      if (VK[b] == 1) && (VLO[b] == LOW) {
+        if short(x) { IO[i] = O_MOV; IB[i] = 0 - 1; }
+        else if j >= 0 {
+          let o: i64 = IO[j];
+          let n: i64 = turned(j, i, 32);
+          if n > 0 { IO[i] = O_LSHR; IA[i] = TUA; IB[i] = kc(n); IK[i] = 1; }
+          else if ((UCT[x] == 1) && ((IK[j] == 0) && (IT[j] == Y_I64))) && ((((o >= O_ADD) && (o <= O_MUL)) || (o == O_OR)) || (o == O_XOR)) {
+            IT[j] = Y_U32;
+            U32[x] = 1;
+            IO[i] = O_MOV;
+            IB[i] = 0 - 1;
+          }
+        }
+      }
+      else if VK[b] == 0 {
+        // (not x) and b
+        let y: i64 = only(b);
+        if nots(j, b) { if unchanged(IA[j], j, i) { IA[i] = IA[j]; IK[i] = 1; } }
+        else if nots(y, x) { if unchanged(IA[y], y, i) { IB[i] = x; IA[i] = IA[y]; IK[i] = 1; } }
+      }
+    }
+    i = i + 1;
+  }
+}
+fn nots(j: i64, with: i64) -> bool {
+  // does instruction j turn over all bits that count when its result is combined with 'with'?
+  if j < 0 { return 1 == 0; }
+  if IO[j] != O_XOR { return 1 == 0; }
+  if VK[IB[j]] == 0 { return 1 == 0; }
+  return (VLO[IB[j]] == (0 - 1)) || ((VLO[IB[j]] == LOW) && short(with));
+}
 fn optimize() {
   jumps();
   vectorize();
+  halves();
   rotate();
   hoist();
 }

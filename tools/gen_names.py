@@ -2,7 +2,7 @@
 """Regenerates compiler/00_names.ore: the keyword list and its numbering.
 Development convenience only; the generated file is committed and is what gets built."""
 KW = """const global fn struct enum let var if else match while for in return break continue region borrow raw parallel
-uses static i64 bool f32 f64 vf32 u8 i8 i32 true false
+uses static i64 bool f32 f64 vf32 u8 i8 i32 u32 true false
 type own rc list package use target step split requires ensures payload kernel stream file net result
 len sub row fix flat bytes copy new push pop append resize drop clone share read write clock log exit bits from_bits from_bits64 sqrt min max abs lshr mulhi equal hash
 vload vstore splat fma vsum vdot vaddi vxor vrotl peek poke addr addr_ro forge syscall rt_machine outb inb entry invoke atomic_add atomic_swap pause stack_top to_stream stream_id assert

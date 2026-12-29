@@ -140,11 +140,29 @@ fn a_patchcall(at: i64, to: i64) {
   patch4(at, 2483027968 + (((to - at) >> 2) & 67108863));
 }
 
-fn a_int(o: i64, d: i64, a: i64, b: i64) {
+fn a_idone(d: i64, q: i64, t: i64) {
+  if t == Y_U32 { a3(704644064, q, 0, q); }              // mov w, w: the upper half becomes 0
+  a_done(d, q);
+}
+fn a_int(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let t: i64 = IT[i];
   var q: i64 = VLOC[d];
   if q >= 100 { q = S0; }
   if o == O_ADD {
-    if VK[b] == 1 { a_addi(q, a_ri(a, S0), VLO[b], S1); a_done(d, q); return; }
+    if VK[b] == 1 { a_addi(q, a_ri(a, S0), VLO[b], S1); a_idone(d, q, t); return; }
+  }
+  if (IK[i] > 0) && ((o == O_LSHR) || (o == O_AND)) {
+    // turned right by b, in 32 or 64 bits; or b without a
+    let x: i64 = a_ri(a, S0);
+    if o == O_AND { a3(2317352960, q, a_ri(b, S1), x); }
+    else if IK[i] == 1 { a3(327155712 + (VLO[b] * 1024), q, x, x); }
+    else { a3(2478833664 + (VLO[b] * 1024), q, x, x); }
+    a_done(d, q);
+    return;
   }
   if ((o >= O_SHL) && (o <= O_LSHR)) && (VK[b] == 1) {
     let s: i64 = VLO[b] & 63;
@@ -175,7 +193,7 @@ fn a_int(o: i64, d: i64, a: i64, b: i64) {
     a3(3942645791, 0, x, y);
     if o == O_MIN { a3(2592079872 + (11 * 4096), q, x, y); } else { a3(2592079872 + (12 * 4096), q, x, y); }
   }
-  a_done(d, q);
+  a_idone(d, q, t);
 }
 fn a_float(i: i64) {
   let o: i64 = IO[i];
@@ -277,6 +295,7 @@ fn a_load(i: i64) {
   if (t == Y_U8) || (t == Y_BOOL) { a_ls(960495616, q, 1); }
   else if t == Y_I8 { a_ls(964689920, q, 1); }
   else if t == Y_I32 { a_ls(3112173568, q, 4); }
+  else if t == Y_U32 { a_ls(3107979264, q, 4); }
   else { a_ls(4181721088, q, 8); }
   a_done(d, q);
 }
@@ -292,7 +311,7 @@ fn a_store(i: i64) {
   let q: i64 = a_ri(v, S2);
   a_mem(IA[i], IB[i], IK[i]);
   if esize(t) == 1 { a_ls(956301312, q, 1); }
-  else if t == Y_I32 { a_ls(3103784960, q, 4); }
+  else if esize(t) == 4 { a_ls(3103784960, q, 4); }
   else { a_ls(4177526784, q, 8); }
 }
 fn a_epilogue() {
@@ -445,7 +464,7 @@ fn a_ins(i: i64) {
     a_mov(q, a_ri(a, q));
     a_done(d, q);
   }
-  else if o <= O_MAX { a_int(o, d, a, b); }
+  else if o <= O_MAX { a_int(i); }
   else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
   else if o == O_BR { if no(nextis(i, k)) { a_jump(k); } }
   else if o == O_BRC {

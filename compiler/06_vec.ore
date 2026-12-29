@@ -381,7 +381,7 @@ fn wops() {
         if o != O_LD { wsteps(IA[i]); if IB[i] >= 0 { wsteps(IB[i]); } if IC[i] >= 0 { wsteps(IC[i]); } }
         if o == O_LD {
           wtype(t, 1);
-          if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { if (ARCHV == 1) || (t == Y_I32) { bad(); } }
+          if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { if (ARCHV == 1) || (esize(t) == 4) { bad(); } }
         }
         else if o == O_MOV { wtype(t, 0); }
         else if (o == O_I2F) || (o == O_F2I) { if (t == Y_F32) || no(wmasks() || (ARCHV == 1)) { bad(); } if (VC[d] == 1) || (VC[IA[i]] == 1) { bad(); } wtype(Y_I64, 0); }
@@ -410,6 +410,7 @@ fn extent(i: i64) -> bool {
   if IB[i] < 0 { return 1 == 1; }
   return bounded(IB[i], 8);
 }
+fn samebase(a: i64, b: i64) -> bool { return (a == b) || ((VK[a] == 1) && (VK[b] == 1)); }
 fn wmemory() {
   // what a round writes must not be read or written by other rounds in another order than before
   NMA = 0;
@@ -427,10 +428,11 @@ fn wmemory() {
       while x < NMA {
         let q: i64 = MAC[x];
         if (x != s) && ((IO[q] == O_LD) || (x > s)) {
-          if ((IA[p] == IA[q]) && (IB[p] == IB[q])) && (moves(p) && moves(q)) {
+          if (samebase(IA[p], IA[q]) && (IB[p] == IB[q])) && (moves(p) && moves(q)) {
             // the same memory at a fixed distance
-            let dp: i64 = IK[p] >> 4;
-            let dq: i64 = IK[q] >> 4;
+            var dp: i64 = IK[p] >> 4;
+            var dq: i64 = IK[q] >> 4;
+            if VK[IA[p]] == 1 { dp = dp + VLO[IA[p]]; dq = dq + VLO[IA[q]]; }
             var far: i64 = dp - dq;
             if far < 0 { far = 0 - far; }
             if (IT[p] != IT[q]) && (esize(IT[p]) != esize(IT[q])) { bad(); }

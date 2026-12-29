@@ -181,6 +181,7 @@ fn mem(a: i64, b: i64, k: i64) {
   MDP = d;
 }
 
+global OPW: i64;           // 0 = only the lower 32 bits count, the upper ones become 0
 fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
   // d = a op b; opc is the "op rm, reg" form, ext the /digit of the immediate form
   let q: i64 = rd(d, 0);
@@ -188,24 +189,25 @@ fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
     if small(VLO[b]) {
       rto(q, a);
       let k: i64 = VLO[b];
-      if (k >= (0 - 128)) && (k < 128) { opr(1, 0, 131, ext, q); e1(k & 255); }
-      else { opr(1, 0, 129, ext, q); e4(k); }
+      if (k >= (0 - 128)) && (k < 128) { opr(OPW, 0, 131, ext, q); e1(k & 255); }
+      else { opr(OPW, 0, 129, ext, q); e4(k); }
       done(d, q);
       return;
     }
   }
+  if VK[b] == 0 { if VLOC[b] >= 100 { rto(q, a); slot(b); opm(OPW, 0, opc + 2, q); done(d, q); return; } }
   let y: i64 = ri(b, 1);
   let x: i64 = ri(a, 0);
   if q == y {
-    if comm { opr(1, 0, opc, x, q); done(d, q); return; }
+    if comm { opr(OPW, 0, opc, x, q); done(d, q); return; }
     movr(0, x);
-    opr(1, 0, opc, y, 0);
+    opr(OPW, 0, opc, y, 0);
     movr(q, 0);
     done(d, q);
     return;
   }
   movr(q, x);
-  opr(1, 0, opc, y, q);
+  opr(OPW, 0, opc, y, q);
   done(d, q);
 }
 fn addop(d: i64, a: i64, b: i64) {
@@ -213,7 +215,7 @@ fn addop(d: i64, a: i64, b: i64) {
   if VK[b] == 1 {
     if small(VLO[b]) && (VLOC[a] != VLOC[d]) {
       MBR = ri(a, 0); MXR = 0 - 1; MSC = 0; MDP = VLO[b];
-      opm(1, 0, 141, q);
+      opm(OPW, 0, 141, q);
       done(d, q);
       return;
     }
@@ -223,7 +225,7 @@ fn addop(d: i64, a: i64, b: i64) {
     let x: i64 = MXR;
     let y: i64 = ri(a, 0);
     MBR = y; MXR = x; MSC = 0; MDP = 0;
-    opm(1, 0, 141, q);
+    opm(OPW, 0, 141, q);
     done(d, q);
     return;
   }
@@ -232,12 +234,12 @@ fn addop(d: i64, a: i64, b: i64) {
 fn mulop(d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
   if VK[b] == 1 {
-    if small(VLO[b]) { let x: i64 = ri(a, 0); opr(1, 0, 105, q, x); e4(VLO[b]); done(d, q); return; }
+    if small(VLO[b]) { let x: i64 = ri(a, 0); opr(OPW, 0, 105, q, x); e4(VLO[b]); done(d, q); return; }
   }
   let y: i64 = ri(b, 1);
   let x: i64 = ri(a, 0);
-  if q == y { opr(1, 1, 175, q, x); }
-  else { movr(q, x); opr(1, 1, 175, q, y); }
+  if q == y { opr(OPW, 1, 175, q, x); }
+  else { movr(q, x); opr(OPW, 1, 175, q, y); }
   done(d, q);
 }
 fn shift(o: i64, d: i64, a: i64, b: i64) {
@@ -424,6 +426,7 @@ fn x_load(i: i64) {
   if (t == Y_U8) || (t == Y_BOOL) { opm(0, 1, 182, q); }
   else if t == Y_I8 { opm(1, 1, 190, q); }
   else if t == Y_I32 { opm(1, 0, 99, q); }
+  else if t == Y_U32 { opm(0, 0, 139, q); }
   else { opm(1, 0, 139, q); }
   done(d, q);
 }
@@ -440,7 +443,7 @@ fn x_store(i: i64) {
   let q: i64 = ri(v, 2);
   mem(IA[i], IB[i], IK[i]);
   if esize(t) == 1 { opm(0, 0, 136, q); }
-  else if t == Y_I32 { opm(0, 0, 137, q); }
+  else if esize(t) == 4 { opm(0, 0, 137, q); }
   else { opm(1, 0, 137, q); }
 }
 fn x_vsum(i: i64) {
@@ -621,7 +624,7 @@ fn x_wmem(i: i64) {
   if IO[i] == O_WST {
     if t == Y_F32 { vm(PS0, l, 17, q, 0, VLV * 4); }
     else if esize(t) == 8 { vm(PS66 + 8, l, 17, q, 0, VLV * 4); }
-    else if t == Y_I32 { vm(34, l, 53, q, 0, VLV * 2); }
+    else if esize(t) == 4 { vm(34, l, 53, q, 0, VLV * 2); }
     else { vm(34, l, 50, q, 0, VLV / 2); }
     EVM = 0;
     return;
@@ -629,6 +632,7 @@ fn x_wmem(i: i64) {
   if t == Y_F32 { vm(PS0, l, 16, q, 0, VLV * 4); }
   else if esize(t) == 8 { vm(PS66 + 8, l, 16, q, 0, VLV * 4); }
   else if t == Y_I32 { vm(PS38, l, 37, q, 0, VLV * 2); }
+  else if t == Y_U32 { vm(PS38, l, 53, q, 0, VLV * 2); }
   else if t == Y_I8 { vm(PS38, l, 34, q, 0, VLV / 2); }
   else { vm(PS38, l, 50, q, 0, VLV / 2); }
   EVM = 0;
@@ -690,6 +694,8 @@ fn x_branch(i: i64) {
   else { cmp(IA[i], IB[i]); jcc(ccx(c), IK[i]); }
 }
 fn x_ins(i: i64, f: i64) {
+  OPW = 1;
+  if (IT[i] == Y_U32) && (IO[i] <= O_XOR) { OPW = 0; }
   let o: i64 = IO[i];
   let d: i64 = ID[i];
   let a: i64 = IA[i];
@@ -769,6 +775,13 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_LEA { mem(a, b, k); let q: i64 = rd(d, 0); opm(1, 0, 141, q); done(d, q); }
   else if (o <= O_FMA) && (VC[d] > 0) { x_float(i); }
   else if o == O_MOV { let q: i64 = rd(d, 0); rto(q, a); done(d, q); }
+  else if ((o == O_LSHR) || (o == O_AND)) && (k > 0) {
+    // turned right by b, in 32 or 64 bits; or b without a
+    let q: i64 = rd(d, 0);
+    if o == O_LSHR { vr(43 + (k * 8), 0, 240, q, 0, ri(a, 1)); e1(VLO[b]); }
+    else { let y: i64 = ri(b, 0); vr(40, 0, 242, q, ri(a, 1), y); }
+    done(d, q);
+  }
   else if o == O_ADD { addop(d, a, b); }
   else if o == O_SUB { alu(41, 5, d, a, b, 1 == 0); }
   else if o == O_AND { alu(33, 4, d, a, b, 1 == 1); }

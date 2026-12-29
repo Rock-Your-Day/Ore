@@ -66,6 +66,10 @@ fn slotfor(v: i64) {
   while k < n { SEND[s + k] = VE0[v]; k = k + 1; }
   VLOC[v] = 100 + s;
 }
+fn worth(v: i64) -> i64 {
+  // what keeping v in a register saves, for each instruction it stays there
+  return (VUSE[v] * 4096) / ((VE0[v] - VS0[v]) + 1);
+}
 fn place(v: i64, hint: i64) {
   // give v a register, or evict the cheapest interval
   if hint >= 0 {
@@ -79,12 +83,12 @@ fn place(v: i64, hint: i64) {
   }
   r = 0;
   var best: i64 = 0 - 1;
-  var cost: i64 = VUSE[v];
+  var cost: i64 = worth(v);
   while r < 64 {
     if canhold(v, r) {
       if RFREE[r] < 0 { VLOC[v] = r; RFREE[r] = v; return; }
       let q: i64 = RFREE[r];
-      if VUSE[q] < cost { cost = VUSE[q]; best = r; }
+      if worth(q) < cost { cost = worth(q); best = r; }
     }
     r = r + 1;
   }

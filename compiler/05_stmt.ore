@@ -823,7 +823,7 @@ fn d_global() {
   if is('[') { t = ptype(1); if YK[t] != Y_TENSOR { if no(is('@')) { fail(5); } P = p; } }
   if YK[t] != Y_TENSOR {
     t = memty();
-    if ((t == Y_U8) || (t == Y_I8)) || (t == Y_I32) { P = P - 1; fail(37); }
+    if ((t == Y_U8) || (t == Y_I8)) || ((t == Y_I32) || (t == Y_U32)) { P = P - 1; fail(37); }
     if YK[t] == Y_LIST { P = p; fail(36); }
     if isst(t) { if SVO[YE[t]] == 1 { P = p; fail(36); } }
   }

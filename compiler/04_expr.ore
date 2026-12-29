@@ -89,6 +89,7 @@ fn leafreg(y: i64) -> i64 {
   if y == Y_BOOL { VLO[r] = 0; VHI[r] = 1; }
   if y == Y_I8 { VLO[r] = 0 - 128; VHI[r] = 127; }
   if y == Y_I32 { VLO[r] = 0 - 2147483647; VHI[r] = 2147483647; VLO[r] = VLO[r] - 1; }
+  if y == Y_U32 { VLO[r] = 0; VHI[r] = 4294967295; }
   if y == Y_LEN { VLO[r] = 0; VHI[r] = MAXLEN; }
   return r;
 }
@@ -110,6 +111,7 @@ fn blank(t: i64, m: i64) {
 fn narrow(y: i64, v: i64) -> i64 {
   // what v becomes in a field of type y
   if y == Y_U8 { if (VLO[v] >= 0) && (VHI[v] <= 255) { return v; } return ibin(O_AND, v, kc(255)); }
+  if y == Y_U32 { if (VLO[v] >= 0) && (VHI[v] <= 4294967295) { return v; } return ibin(O_AND, v, kc(4294967295)); }
   var s: i64 = 0;
   if y == Y_I8 { if (VLO[v] < (0 - 128)) || (VHI[v] > 127) { s = 56; } }
   if y == Y_I32 { if (VLO[v] < (0 - 2147483648)) || (VHI[v] > 2147483647) { s = 32; } }
@@ -167,7 +169,7 @@ fn setvar(t: i64, d: i64, e: i64) {
   assign(d, ER, t);
 }
 fn valty(t: i64) -> i64 {
-  if (((t == Y_U8) || (t == Y_I8)) || (t == Y_I32)) || ((t == Y_PTR) || (t == Y_LEN)) { return Y_I64; }
+  if (((t == Y_U8) || (t == Y_I8)) || ((t == Y_I32) || (t == Y_U32))) || ((t == Y_PTR) || (t == Y_LEN)) { return Y_I64; }
   return t;
 }
 
