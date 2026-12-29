@@ -873,9 +873,8 @@ fn d_global() {
     }
   }
   else {
-    BSSN = align(BSSN, 64);
-    VA[NV] = BSSN;
-    BSSN = BSSN + sz;
+    VA[NV] = sz;                             // its place comes later
+    BSSN = BSSN + align(sz, 64);
   }
   NV = NV + 1;
   eat(';');

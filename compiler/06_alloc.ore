@@ -32,9 +32,17 @@ fn isreg(v: i64) -> bool {
 global MASKI: i64;
 global MASKF: i64;
 global MASKS: i64;
+global RSOME: i64;         // one more register, which some instructions overwrite; -1 if there is none
 global CNC: [i64: 60000];  // calls up to this instruction
-global VX: [i64: 40000];   // 1 = alive across a call
+global CNS: [i64: 60000];  // and instructions that overwrite RSOME
+global VX: [i64: 40000];   // 1 = alive across a call, 2 = where RSOME is overwritten
 
+fn takes(i: i64) -> bool {
+  // does instruction i overwrite RSOME (rdx)?
+  let o: i64 = IO[i];
+  if ((o == O_DIV) || (o == O_REM)) || (o == O_MULHI) { return VC[ID[i]] == 0; }
+  return ((o >= O_PARAM) && (o <= O_INB)) || (o == O_CALLI);
+}
 fn touch(v: i64, i: i64, w: i64) {
   if isreg(v) {
     if VS0[v] < 0 { VS0[v] = i; }
@@ -44,6 +52,7 @@ fn touch(v: i64, i: i64, w: i64) {
 }
 fn canhold(v: i64, r: i64) -> bool {
   if VC[v] == 0 {
+    if r == RSOME { return VX[v] == 0; }
     if VX[v] == 1 { return (r < 32) && (((MASKS >> r) & 1) == 1); }
     return (r < 32) && (((MASKI >> r) & 1) == 1);
   }
@@ -78,7 +87,7 @@ fn place(v: i64, hint: i64) {
   var r: i64 = 0;
   // registers that need no saving first
   while r < 32 {
-    if (canhold(v, r) && (RFREE[r] < 0)) && (((MASKS >> r) & 1) == 0) { VLOC[v] = r; RFREE[r] = v; return; }
+    if ((canhold(v, r) && (RFREE[r] < 0)) && (((MASKS >> r) & 1) == 0)) && (r != RSOME) { VLOC[v] = r; RFREE[r] = v; return; }
     r = r + 1;
   }
   r = 0;
@@ -110,6 +119,7 @@ fn allocate() {
       if IA[i] >= 0 { VUSE[IA[i]] = 1; }
       if IB[i] >= 0 { if o != O_LOOP { VUSE[IB[i]] = 1; } }
       if IC[i] >= 0 { VUSE[IC[i]] = 1; }
+      if IX[i] > (0 - 2) { VUSE[IX[i]] = 1; if IY[i] >= 0 { VUSE[IY[i]] = 1; } }
     }
     i = i - 1;
   }
@@ -121,6 +131,7 @@ fn allocate() {
   LPN = 0;
   NOUT = 0;
   var nc: i64 = 0;
+  var ns: i64 = 0;
   i = 0;
   while i < NI {
     let o: i64 = IO[i];
@@ -141,6 +152,7 @@ fn allocate() {
       touch(IA[i], i, w);
       touch(IB[i], i, w);
       touch(IC[i], i, w);
+      if IX[i] > (0 - 2) { touch(IX[i], i, w); touch(IY[i], i, w); }
       if hasd(o) { touch(ID[i], i, w); }
       // the first two argument slots travel in registers
       if (o == O_ARG) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
@@ -149,6 +161,8 @@ fn allocate() {
       if (o == O_CALL) || (o == O_CALLI) { nc = nc + 1; }
     }
     CNC[i] = nc;
+    if takes(i) { ns = ns + 1; }
+    CNS[i] = ns;
     i = i + 1;
   }
   // a value that enters a loop stays alive until the loop ends
@@ -166,7 +180,11 @@ fn allocate() {
   v = 0;
   while v < NVR {
     VX[v] = 0;
-    if VE0[v] > VS0[v] { if CNC[VE0[v] - 1] > CNC[VS0[v]] { VX[v] = 1; } }
+    if VE0[v] > VS0[v] {
+      if CNS[VE0[v]] > CNS[VS0[v]] { VX[v] = 2; }
+      if takes(VS0[v]) { VX[v] = 2; }
+      if CNC[VE0[v] - 1] > CNC[VS0[v]] { VX[v] = 1; }
+    }
     v = v + 1;
   }
   // linear scan

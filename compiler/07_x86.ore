@@ -181,6 +181,47 @@ fn mem(a: i64, b: i64, k: i64) {
   MDP = d;
 }
 
+fn needs(a: i64, b: i64, k: i64) -> i64 {
+  // the registers that mem may change: 1 = rax, 2 = rcx, 3 = both
+  let d: i64 = k >> 4;
+  var n: i64 = 0;
+  if VK[a] == 1 { if no(small(VLO[a] + d)) || ((VLO[a] + d) < 0) { n = 1; } }
+  else { if no(small(d)) { n = 3; } else if VLOC[a] >= 100 { n = 1; } }
+  if b >= 0 { if (VK[b] == 1) || (VLOC[b] >= 100) { n = n | 2; } }
+  return n;
+}
+fn operand(i: i64, q: i64, a: i64) -> bool {
+  // Instruction i reads its second operand from memory: puts operand a into q and sets up the address, or, if q is part
+  // of the address, puts the second operand into rcx and returns false.
+  mem(IX[i], IY[i], IZ[i]);
+  if (q == MBR) || (q == MXR) { opm(OPW, 0, 139, 1); return 1 == 0; }
+  if VK[a] == 0 { if VLOC[a] < 100 { movr(q, VLOC[a]); return 1 == 1; } }
+  let b: i64 = MBR; let x: i64 = MXR; let c: i64 = MSC; let d: i64 = MDP;
+  rto(q, a);
+  MBR = b; MXR = x; MSC = c; MDP = d;
+  return 1 == 1;
+}
+fn frommem(i: i64, d: i64, a: i64) {
+  // d = a op memory
+  let o: i64 = IO[i];
+  let q: i64 = rd(d, 0);
+  var c: i64 = 3;
+  if o == O_SUB { c = 43; }
+  if o == O_AND { c = 35; }
+  if o == O_OR { c = 11; }
+  if o == O_XOR { c = 51; }
+  if operand(i, q, a) { if o == O_MUL { opm(OPW, 1, 175, q); } else { opm(OPW, 0, c, q); } }
+  else {
+    let x: i64 = ri(a, 0);
+    if q == x { if o == O_MUL { opr(OPW, 1, 175, q, 1); } else { opr(OPW, 0, c, q, 1); } }
+    else {
+      // q is free once the address has been used
+      movr(q, x);
+      if o == O_MUL { opr(OPW, 1, 175, q, 1); } else { opr(OPW, 0, c, q, 1); }
+    }
+  }
+  done(d, q);
+}
 global OPW: i64;           // 0 = only the lower 32 bits count, the upper ones become 0
 fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
   // d = a op b; opc is the "op rm, reg" form, ext the /digit of the immediate form
@@ -281,6 +322,15 @@ fn divop(o: i64, d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
   if o == O_DIV { movr(q, 0); } else { movr(q, 2); }
   done(d, q);
+}
+fn cmpof(i: i64) {
+  // compares the operands of instruction i
+  if IX[i] == (0 - 2) { cmp(IA[i], IB[i]); return; }
+  let a: i64 = IA[i];
+  if VK[a] == 0 { if VLOC[a] < 100 { mem(IX[i], IY[i], IZ[i]); opm(1, 0, 59, VLOC[a]); return; } }
+  mem(IX[i], IY[i], IZ[i]);
+  opm(1, 0, 139, 1);
+  opr(1, 0, 57, 1, ri(a, 0));
 }
 fn cmp(a: i64, b: i64) {
   let x: i64 = ri(a, 0);
@@ -404,8 +454,8 @@ fn x_float(i: i64) {
     if o == O_DIV { opc = 94; }
     if o == O_MAX { opc = 95; }
     let a: i64 = rf(IA[i], 1);
-    let b: i64 = rf(IB[i], 2);
-    vr(ps, l, opc, q, a, b);
+    if IX[i] > (0 - 2) { mem(IX[i], IY[i], IZ[i]); vm(ps, l, opc, q, a, esize0(c)); }
+    else { vr(ps, l, opc, q, a, rf(IB[i], 2)); }
   }
   fdone(d, q);
 }
@@ -440,8 +490,24 @@ fn x_store(i: i64) {
     vm(fps(c), vl(c), 17, q, 0, esize0(c));
     return;
   }
-  let q: i64 = ri(v, 2);
-  mem(IA[i], IB[i], IK[i]);
+  if VK[v] == 1 {
+    let n: i64 = VLO[v];
+    if small(n) || (esize(t) < 8) {
+      mem(IA[i], IB[i], IK[i]);
+      if esize(t) == 1 { opm(0, 0, 198, 0); e1(n & 255); }
+      else if esize(t) == 4 { opm(0, 0, 199, 0); e4(n & 4294967295); }
+      else { opm(1, 0, 199, 0); e4(n); }
+      return;
+    }
+  }
+  // rax and rcx are all there is for what has no register
+  var q: i64 = 0;
+  if (VK[v] == 1) || (VLOC[v] >= 100) {
+    let n: i64 = needs(IA[i], IB[i], IK[i]);
+    if n == 3 { mem(IA[i], IB[i], IK[i]); opm(1, 0, 141, 0); q = ri(v, 1); MBR = 0; MXR = 0 - 1; MSC = 0; MDP = 0; }
+    else { if n == 1 { q = 1; } q = ri(v, q); mem(IA[i], IB[i], IK[i]); }
+  }
+  else { q = VLOC[v]; mem(IA[i], IB[i], IK[i]); }
   if esize(t) == 1 { opm(0, 0, 136, q); }
   else if esize(t) == 4 { opm(0, 0, 137, q); }
   else { opm(1, 0, 137, q); }
@@ -691,7 +757,7 @@ fn x_branch(i: i64) {
     if c >= 8 { x = x ^ 1; }
     jcc(x, IK[i]);
   }
-  else { cmp(IA[i], IB[i]); jcc(ccx(c), IK[i]); }
+  else { cmpof(i); jcc(ccx(c), IK[i]); }
 }
 fn x_ins(i: i64, f: i64) {
   OPW = 1;
@@ -766,7 +832,7 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_SET {
     var c: i64 = 0;
-    if isflt(IT[i]) { c = fcmp(k, a, b); } else { cmp(a, b); c = ccx(k); }
+    if isflt(IT[i]) { c = fcmp(k, a, b); } else { cmpof(i); c = ccx(k); }
     let q: i64 = rd(d, 0);
     opr(0, 1, 144 + c, 0, 0);
     opr(0, 1, 182, q, 0);
@@ -775,6 +841,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_LEA { mem(a, b, k); let q: i64 = rd(d, 0); opm(1, 0, 141, q); done(d, q); }
   else if (o <= O_FMA) && (VC[d] > 0) { x_float(i); }
   else if o == O_MOV { let q: i64 = rd(d, 0); rto(q, a); done(d, q); }
+  else if (IX[i] > (0 - 2)) && ((o >= O_ADD) && (o <= O_XOR)) { frommem(i, d, a); }
   else if ((o == O_LSHR) || (o == O_AND)) && (k > 0) {
     // turned right by b, in 32 or 64 bits; or b without a
     let q: i64 = rd(d, 0);
@@ -802,7 +869,7 @@ fn x_ins(i: i64, f: i64) {
   else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
   else if o == O_BR { if no(nextis(i, k)) { e1(233); fixup(k); } }
   else if o == O_BRC { x_branch(i); }
-  else if o == O_TRC { cmp(a, b); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
+  else if o == O_TRC { cmpof(i); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
   else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i], IF[i])); }
   else if o == O_PARAM {
     if (VLOC[d] >= 0) && (k < 2) {

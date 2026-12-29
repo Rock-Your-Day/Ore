@@ -448,6 +448,7 @@ fn s_module() uses write {
   MASKI = 65512;
   MASKS = 61480;
   MASKF = 65528;
+  RSOME = 0 - 1;
   // bodies first, so that ids and constants are known; the sections are put in order at the end
   CN0 = 512;
   var i: i64 = 0;
@@ -460,6 +461,7 @@ fn s_module() uses write {
   while i < NW {
     let c0: i64 = NCX;
     compilefn(WORK[i]);
+    sources();
     allocate();
     s_fn(WORK[i]);
     var j: i64 = c0;

@@ -476,10 +476,101 @@ fn nots(j: i64, with: i64) -> bool {
   if VK[IB[j]] == 0 { return 1 == 0; }
   return (VLO[IB[j]] == (0 - 1)) || ((VLO[IB[j]] == LOW) && short(with));
 }
+// ---- fewer instructions ----
+fn reads(i: i64, v: i64) -> bool { return ((IA[i] == v) || (IC[i] == v)) || ((IB[i] == v) && (IO[i] != O_LOOP)); }
+fn into() {
+  // "t = a op b; v = t" becomes "v = a op b"
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  i = 1;
+  while i < NI {
+    if IO[i] == O_MOV {
+      let t: i64 = IA[i];
+      let v: i64 = ID[i];
+      let j: i64 = only(t);
+      if ((j >= 0) && (j < i)) && (((i - j) < 40) && (UCT[t] == 1)) {
+        let o: i64 = IO[j];
+        var ok: bool = ((o > O_MOV) && (o <= O_LASTPURE)) && (VC[t] == VC[v]);
+        var k: i64 = j + 1;
+        while (k < i) && ok {
+          if no(isplain(IO[k])) || reads(k, v) { ok = 1 == 0; }
+          else if hasd(IO[k]) { if ID[k] == v { ok = 1 == 0; } }
+          k = k + 1;
+        }
+        if ok { ID[j] = v; IO[i] = O_NOP; }
+      }
+    }
+    i = i + 1;
+  }
+}
+// The second operand of an instruction may stay in memory. Then IX is its address like IA of a load, or -2 if there is
+// none, IY like IB, IZ like IK and IW like IT.
+global IX: [i64: 60000];
+global IY: [i64: 60000];
+global IZ: [i64: 60000];
+global IW: [i64: 60000];
+fn mayread(i: i64, t: i64) -> bool {
+  // can instruction i take its operand b, an element of type t, from memory?
+  let o: i64 = IO[i];
+  if (o == O_BRC) || ((o == O_TRC) || (o == O_SET)) { return no(isflt(IT[i])) && (t == Y_I64); }
+  if (o < O_ADD) || (o > O_FMA) { return 1 == 0; }
+  let c: i64 = VC[ID[i]];
+  if c == 0 {
+    if (IK[i] != 0) || no((o <= O_MUL) || ((o == O_AND) || ((o == O_OR) || (o == O_XOR)))) { return 1 == 0; }
+    return (t == Y_I64) || ((IT[i] == Y_U32) && ((t == Y_U32) || (t == Y_I32)));
+  }
+  return (cls(t) == c) && ((o <= O_DIV) || ((o == O_MIN) || (o == O_MAX)));
+}
+fn source(v: i64, i: i64) -> i64 {
+  // the load that makes v only for instruction i and may as well happen there, or -1
+  let j: i64 = only(v);
+  if ((j < 0) || (j >= i)) || ((i - j) > 60) { return 0 - 1; }
+  if (IO[j] != O_LD) || (UCT[v] != 1) { return 0 - 1; }
+  if no(mayread(i, IT[j])) { return 0 - 1; }
+  var k: i64 = j + 1;
+  while k < i {
+    let o: i64 = IO[k];
+    if no(((o <= O_LASTPURE) || (o == O_TRC)) || (o == O_BRC)) { return 0 - 1; }
+    k = k + 1;
+  }
+  if no(unchanged(IA[j], j, i)) { return 0 - 1; }
+  if IB[j] >= 0 { if no(unchanged(IB[j], j, i)) { return 0 - 1; } }
+  return j;
+}
+fn sources() {
+  var i: i64 = 0;
+  while i < NI { IX[i] = 0 - 2; i = i + 1; }
+  if ARCHV != 0 { return; }
+  definitions();
+  i = 0;
+  while i < NVR { UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  i = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if (IA[i] >= 0) && (IB[i] >= 0) {
+      if ((o >= O_ADD) && (o <= O_SET)) || ((o == O_BRC) || (o == O_TRC)) {
+        var j: i64 = source(IB[i], i);
+        if (j < 0) && (((o == O_ADD) || (o == O_MUL)) || (((o == O_AND) || (o == O_OR)) || (o == O_XOR))) {
+          j = source(IA[i], i);
+          if j >= 0 { IA[i] = IB[i]; }
+        }
+        if j >= 0 { IX[i] = IA[j]; IY[i] = IB[j]; IZ[i] = IK[j]; IW[i] = IT[j]; IB[i] = 0 - 1; IO[j] = O_NOP; }
+      }
+    }
+    i = i + 1;
+  }
+}
 fn optimize() {
   jumps();
   vectorize();
   halves();
+  into();
   rotate();
   hoist();
+  sources();
 }

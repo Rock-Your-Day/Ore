@@ -258,7 +258,7 @@ fn a_vx(i: i64) {
   }
   else {
     let x: i64 = a_rf(a, F1);
-    if k == X_SHL { a3(1325421568, q, x, m + 32); }
+    if k == X_SHL { a3(1325421568, q, x, m + 64); }
     else if k == X_SHR { a3(1325401088, q, x, 128 - m); }
     else if k == X_LSHR { a3(1862272000, q, x, 128 - m); }
     else if k == X_I2F { a3(1315035136, q, x, 0); }
