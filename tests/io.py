@@ -10,7 +10,7 @@ def ok(good, what, got=""):
     print(("ok  " if good else "BAD ") + what + ("" if good else f"\n{got}")); fails += not good
 def build(t, name, where="tests/io"):
     out = f"{tmp}/{name}-{t.replace(' ', '-')}"
-    subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, root + "/lib/io.ore", root + "/lib/net.ore", f"{root}/{where}/{name}.ore"], check=True)
+    subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, f"{root}/{where}/{name}.ore"], check=True)
     return T[t] + [out]
 def run(cmd, *a, cwd=None):
     r = subprocess.run(cmd + list(a), capture_output=True, timeout=60, cwd=cwd); return r.returncode, r.stdout.decode(errors="replace") + r.stderr.decode(errors="replace")
@@ -118,20 +118,34 @@ def target(t):
             while x := s.recv(65536): r += x
         except ConnectionError: pass
         s.close(); return r
-    get = lambda path: raw(b"GET " + path + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+    get = lambda path: raw(b"GET " + path + b" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     r = get(b"/"); ok(r.startswith(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 11\r\n") and r.endswith(b"\r\n\r\n<h1>hi</h1>"), f"{t}: web page", r)
-    ok(get(b"/big.bin").split(b"\r\n\r\n", 1)[1] == big and raw(b"HEAD /big.bin HTTP/1.1\r\n\r\n").endswith(b"Connection: close\r\n\r\n"), f"{t}: large file, HEAD")
+    ok(get(b"/big.bin").split(b"\r\n\r\n", 1)[1] == big and raw(b"HEAD /big.bin HTTP/1.1\r\nConnection: close\r\n\r\n").endswith(b"Connection: close\r\n\r\n"), f"{t}: large file, HEAD")
     # answers must arrive whole even if the server is done before the client has finished sending
     late = []
     for i in range(20):
         s = socket.create_connection(("127.0.0.1", port), 20); r = b""
         try:
-            s.sendall(b"GET / HTTP/1.1\r\n"); time.sleep(.05); s.sendall(b"Host: x\r\n"); s.sendall(b"Cookie: y\r\n\r\n"); time.sleep(.02)
+            s.sendall(b"GET / HTTP/1.1\r\n"); time.sleep(.05); s.sendall(b"Host: x\r\n"); s.sendall(b"Connection: close\r\n\r\n"); time.sleep(.02)
             while x := s.recv(5): r += x
         except ConnectionError as e: r += str(e).encode()
         s.close(); late.append(r)
     ok(all(r.endswith(b"<h1>hi</h1>") for r in late), f"{t}: slow request gets a whole answer", late[0])
-    r = raw(b"POST / HTTP/1.1\r\n\r\n" + bytes(1000000)); ok(r.startswith(b"HTTP/1.1 405 ") and r.endswith(b"\r\n\r\n"), f"{t}: answer to a large upload", r)
+    r = raw(b"POST / HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n" + bytes(1000000)); ok(r.startswith(b"HTTP/1.1 413 ") and r.endswith(b"413 Content Too Large") and r.count(b"HTTP/1.1") == 1, f"{t}: answer to a large upload", r)
+    r = raw(b"POST / HTTP/1.1\r\n\r\n" + bytes(1000000)); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"405", b"431"] and r.endswith(b"431 Request Header Fields Too Large"), f"{t}: bytes after a request without a length are the next request", r)
+    # several requests on one connection, cut into pieces anywhere; requests that two servers could read differently
+    seq = b"".join(b"GET " + x + b" HTTP/1.1\r\nHost: x\r\n" + y + b"\r\n" for x, y in [(b"/", b""), (b"/none", b""), (b"/sub/", b"Content-Length: 0\r\n"), (b"/", b"connection: Close\r\n"), (b"/sub/", b"")])
+    for cut in (len(seq), 1, 7, 90):
+        s = socket.create_connection(("127.0.0.1", port), 20); r = b""
+        for i in range(0, len(seq), cut):
+            try: s.sendall(seq[i:i + cut])
+            except ConnectionError: break
+        try:
+            while x := s.recv(65536): r += x
+        except ConnectionError: pass
+        s.close(); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"200", b"404", b"200", b"200"], f"{t}: four requests on one connection, {cut} bytes at a time", r)
+    two = [b"Content-Length: 5\r\nContent-Length: 6\r\n", b"Transfer-Encoding: chunked\r\n", b"Content-Length : 5\r\n", b" Content-Length: 5\r\n", b"Content-Length: +5\r\n", b"Content-Length: 5, 5\r\n", b"Content-Length:\r\n", b"Content-Length: 99999999999999999999\r\n", b"Content-Length: 70000\r\n", b"no colon\r\n"]
+    got = [raw(b"GET / HTTP/1.1\r\n" + h + b"\r\n" + b"12345") for h in two]; ok(all(g[9:10] in b"45" and g.count(b"HTTP/1.1") == 1 for g in got), f"{t}: {len(two)} unclear requests refused", got)
     evil = [b"/../secret.txt", b"/sub/../../secret.txt", b"/..%2fsecret.txt", b"/%2e%2e/secret.txt", b"/.git/config", b"//etc/passwd", b"/sub/..\0", b"secret.txt", b"/./../secret.txt", b"/..\\secret.txt", d.encode() + b"/secret.txt", b""]
     got = [get(e) for e in evil]; ok(all(g.startswith(b"HTTP/1.1 4") and b"secret" not in g for g in got), f"{t}: {len(evil)} ways out of the directory refused", got)
     rnd = random.Random(2); junk = [rnd.randbytes(rnd.randrange(1, 6000)) + b"\n" for _ in range(200)]

@@ -1,5 +1,6 @@
 //@lib/net.ore
-// TCP over IPv4, and name lookup. Needs lib/io.ore. Addresses are integers: ip(127, 0, 0, 1).
+use io, text;
+// TCP over IPv4, and name lookup. Addresses are integers: ip(127, 0, 0, 1).
 // Every connection has a time limit, so a silent peer cannot hold the program forever: when it is
 // over, recv and send return -11.
 const SOCK: i64 = 4294967296;             // marks a stream as a socket
@@ -194,11 +195,6 @@ fn resolve[n](name: [u8]@n) -> i64 uses file, net {
     }
     return e;
   }
-}
-fn starts[a, b](t: [u8]@a, with: [u8]@b) -> bool {
-  if len(t) < len(with) { return false; }
-  for i in 0..len(with) { if t[i] != with[i] { return false; } }
-  return true;
 }
 // Asks one name server (DNS over UDP). The answer comes from outside, so nothing in it is trusted.
 fn resolve_at[n](server: i64, port: i64, name: [u8]@n) -> i64 uses net {

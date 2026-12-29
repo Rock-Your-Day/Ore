@@ -1,5 +1,6 @@
 //@tests/io/files.ore
 // Run by tests/io.py in an empty directory.
+use io;
 fn show[a](what: [u8]@a, v: i64) uses write { print(what); print(" "); print_int(v); print("\n"); }
 fn check[p](path: [u8]@p) uses write, file {
   let f: own stream = open_read(path);

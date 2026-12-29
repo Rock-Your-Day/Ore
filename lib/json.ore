@@ -24,8 +24,9 @@ fn json_word[r, s](t: [u8]@r, at: [i64]@r, w: [u8]@s) -> bool {
 fn json_value(r: region, t: [u8]@r, at: [i64]@r, depth: i64) -> Option[Json@r]@r {
   let none: Option[Json@r]@r = Option[Json@r].None;
   json_space(t, at);
-  if (at[0] >= len(t)) || (depth > 500) { return none; }
+  if at[0] >= len(t) { return none; }
   let c: i64 = t[at[0]];
+  if ((c == '[') || (c == '{')) && (depth >= 500) { return none; }
   if c == '"' { match json_string(r, t, at) { Some(s) { return Option.Some(Json.Text(s)); } None { return none; } } }
   if c == '[' {
     let l: list [Json@r]@r = new(r, list [Json@r]);

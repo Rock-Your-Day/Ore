@@ -1,5 +1,6 @@
 //@tests/io/net.ore
 // Run by tests/io.py: first argument picks the test, the second is a port.
+use net;
 fn number[a](t: [u8]@a) -> i64 { var v: i64 = 0; for i in 0..len(t) { v = (v * 10) + (t[i] - '0'); } return v; }
 fn show[a](what: [u8]@a, v: i64) uses write { print(what); print(" "); print_int(v); print("\n"); }
 // sends back what it gets, four connections per core slot

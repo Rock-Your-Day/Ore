@@ -1,6 +1,7 @@
 //@examples/fetch.ore
 // Fetches a page over plain HTTP and writes the reply to standard output.
-//   tools/ore build -o fetch lib/io.ore lib/net.ore examples/fetch.ore && ./fetch localhost 8080 /
+//   tools/ore build -o fetch examples/fetch.ore && ./fetch localhost 8080 /
+use net;
 fn fail[a](what: [u8]@a, e: i64) -> i64 { log(what); log(": error "); log_int(e); log("\n"); return 1; }
 fn main() -> i64 uses read, write, file, net {
   region r {

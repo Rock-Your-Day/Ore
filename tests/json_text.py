@@ -49,8 +49,11 @@ subprocess.run([root + "/tools/ore", "build", "-o", t + "/j", t + "/j.ore"], che
 p = subprocess.run([t + "/j"], input="".join(x + "\n" for x in xs).encode("utf8", "surrogatepass"), capture_output=True)
 out = p.stdout.decode("utf8", "surrogatepass").split("\n")[:-1]; bad = refused = 0
 for x, g in zip(xs, out):
+    if x.startswith("[" * 400):      # too deep for Python; Ore's limit is 500
+        ok = g == (x if len(x) == 800 else "bad")
+        if not ok: bad += 1; print("BAD", len(x), "deep brackets", g[:40])
+        continue
     try: v = norm(fix(json.loads(x, parse_constant=no))); ok = g != "bad" and (norm(json.loads(g)) == v)
-    except (ValueError, RecursionError): ok = g == "bad"; refused += 1
-    if x.startswith("[" * 501): ok = g == "bad"
+    except ValueError: ok = g == "bad"; refused += 1
     if not ok: bad += 1; print("BAD", repr(x)[:300], repr(g)[:300]) if bad < 6 else None
 print(f"{len(xs)} texts, {refused} refused by both, {bad} wrong", p.stderr.decode()); sys.exit(bad > 0 or len(out) != len(xs))
