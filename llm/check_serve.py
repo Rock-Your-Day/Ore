@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Checks the web API of llm/serve_main.ore from outside: check_serve.py PROGRAM MODEL
+"""Checks the web API of llm/serve_main.ore from outside: check_serve.py PROGRAM MODEL [KEY.pem]
+With the key file everything goes over HTTPS, and the certificate must be the one in that file.
 Uses only the Python standard library. The model should be a small one (about 135M) so that it ends in a minute."""
-import http.client, json, re, socket, subprocess, sys, threading, time
+import http.client, json, re, socket, ssl, subprocess, sys, threading, time
 prog, model = sys.argv[1:3]
-p = subprocess.Popen([prog, model, "0", "1024"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+pem = sys.argv[3:4]; tls = ssl.create_default_context(cafile=pem[0]) if pem else None
+if pem: tls.check_hostname = False
+p = subprocess.Popen([prog, model, "0", "1024"] + (["127.0.0.1", *pem] if pem else []), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 port = int(re.search(r":(\d+)/$", p.stdout.readline().strip()).group(1))
 bad = 0; count = 0
 def check(name, ok, seen=""):
     global bad, count
     count += 1
     if not ok: bad += 1; print("FAIL", name, str(seen)[:300])
+def link():
+    c = socket.create_connection(("127.0.0.1", port)); return tls.wrap_socket(c) if pem else c
 def ask(method, path, body=None, headers=None):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c = http.client.HTTPSConnection("127.0.0.1", port, timeout=60, context=tls) if pem else http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     h = {"Content-Type": "application/json"} if body is not None else {}
     h.update(headers or {})
     c.request(method, path, body=body if body is None or isinstance(body, (bytes, str)) else json.dumps(body), headers=h)
@@ -68,11 +73,11 @@ for name, k in {"odd numbers": dict(temperature=-5, top_k=-3, top_p=-1, max_toke
     check(name, chat(**k)[0] == 200)
 check("body too large", ask("POST", URL, b" " * 5000000)[0] == 413)
 # a client that leaves in the middle ends the work; one that says nothing only costs its time limit
-c = socket.create_connection(("127.0.0.1", port)); b = json.dumps({"messages": [{"role": "user", "content": "Tell a long story."}], "stream": True, "max_tokens": 900}).encode()
+c = link(); b = json.dumps({"messages": [{"role": "user", "content": "Tell a long story."}], "stream": True, "max_tokens": 900}).encode()
 c.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(b) + b); c.recv(400)
 c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0"); c.close()
 t = time.time(); check("after a client left", ask("GET", "/health")[0] == 200 and time.time() - t < 3, time.time() - t)
-c = socket.create_connection(("127.0.0.1", port)); c.sendall(b"GET / HT"); t = time.time(); check("after a silent client", ask("GET", "/health")[0] == 200 and time.time() - t < 8, time.time() - t); c.close()
+c = link(); c.sendall(b"GET / HT"); t = time.time(); check("after a silent client", ask("GET", "/health")[0] == 200 and time.time() - t < 8, time.time() - t); c.close()
 # eight at once wait in line
 out = []; ts = [threading.Thread(target=lambda: out.append(json.loads(chat()[2])["choices"][0]["message"]["content"])) for _ in range(8)]
 [t.start() for t in ts]; [t.join() for t in ts]; check("eight at once", out == [text] * 8, out)

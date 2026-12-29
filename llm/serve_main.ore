@@ -1,12 +1,14 @@
 //@llm/serve_main.ore
-use net, http, lock;
-// serve MODEL PORT [TOKENS] [ADDRESS]: a language model behind the web API that OpenAI made common, and a page to chat.
+use net, http, lock, tls;
+// serve MODEL PORT [TOKENS] [ADDRESS] [KEY.pem]: a language model behind the web API that OpenAI made common, and a page to chat.
 //   POST /v1/chat/completions   messages, stream, max_tokens, temperature, top_p, top_k, seed, think
 //   GET  /v1/models   GET /health   GET /
 // TOKENS (4096) is how long a conversation can be. Without ADDRESS only this machine can connect; 0.0.0.0 is
-// every network. There is no password: put a server that checks who is asking in front of it if others can reach it.
+// every network. With a PEM file that holds a P-256 key and its certificates it speaks HTTPS and nothing else.
+// There is no password: put a server that checks who is asking in front of it if others can reach it.
 // It also runs with no operating system, built for a "bare" target. The model is then a disk:
 //   kernel command line:  ip=ADDRESS::GATEWAY:MASK -- /dev/vda 80 4096 0.0.0.0
+// and the PEM file, for HTTPS, a second one:  ... -- /dev/vda 443 4096 0.0.0.0 /dev/vdb
 // One answer is made at a time, on all cores; others wait in line.
 struct Server@r { c: Chat@r, count: [i64]@r, local: bool }
 fn fail_with[s, m](r: region, to: stream@s, status: i64, why: [u8]@m) -> bool {
@@ -172,13 +174,16 @@ fn answer[s, q, c](r: region, to: stream@s, q: Request@q, me: Server@c) -> bool 
 fn main() -> i64 uses read, write, file, net, clock {
   region r {
     let n: i64 = arg_count();
-    if (n < 3) || (n > 5) { print("usage: serve MODEL PORT [TOKENS] [ADDRESS]\n"); return 2; }
+    if (n < 3) || (n > 6) { print("usage: serve MODEL PORT [TOKENS] [ADDRESS] [KEY.pem]\n"); return 2; }
     let port: i64 = int_or(arg(r, 2), -1);
     var room: i64 = 4096;
     if n > 3 { room = int_or(arg(r, 3), -1); }
     var address: i64 = ip(127, 0, 0, 1);
     if n > 4 { address = parse_ip(arg(r, 4)); }
     if (((port < 0) || (port > 65535)) || (room < 64)) || (address < 0) { print("bad port, number of tokens or address\n"); return 2; }
+    let safe: bool = n == 6;
+    var key: TlsKey@r = tls_key(r, "");
+    if safe { key = tls_key_file(r, arg(r, 5)); if len(key.bad) > 0 { print(key.bad); print("\n"); return 2; } }
     let c: Chat@r = load_chat(r, arg(r, 1), room);
     if !c.ok { return 1; }
     let me: Server@r = Server(c, new(r, [i64], 1), address == ip(127, 0, 0, 1));
@@ -189,11 +194,16 @@ fn main() -> i64 uses read, write, file, net, clock {
       if bad == 0 {
         // the model is in memory: from here on no file can be opened and no other connection made
         if (limit_files("", "") != 0) || (limit_ports("", "") != 0) { log("note: this system cannot take away the access to files and the network\n"); }
-        print(c.name); print(" at http://"); if me.local { print("127.0.0.1"); } else { print(arg(r, 4)); } print(":"); print_int(local_port(s)); print("/\n");
+        print(c.name); print(" at http"); if safe { print("s"); } print("://"); if me.local { print("127.0.0.1"); } else { print(arg(r, 4)); } print(":"); print_int(local_port(s)); print("/\n");
         while true {
           // a client has 5 seconds to ask, and 5 to take each piece of the answer
           let k: own stream = accept(s, 5000);
-          borrow p: stream@q = k { serve_requests(p, 4194304, 5, me, answer); let _: i64 = finish(p, 1000); }
+          borrow p: stream@q = k {
+            var good: bool = true;
+            if safe { good = secure(p, key, 5000) == 0; }
+            if good { serve_requests(p, 4194304, 5, me, answer); }
+            let _: i64 = finish(p, 1000);
+          }
           drop(k);
         }
       }

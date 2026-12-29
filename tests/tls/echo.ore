@@ -1,6 +1,6 @@
 //@tests/tls/echo.ore
 use io, net, text, tls, http;
-// echo PORT KEY.pem: encrypted web server for the tests; /N gives N bytes, anything else the body back.
+// echo PORT KEY.pem [ADDRESS]: encrypted web server for the tests; /N gives N bytes, anything else the body back.
 fn answer[s, q](r: region, to: stream@s, q: Request@q, with: i64) -> bool {
   let o: list [u8]@r = new(r, list [u8]);
   let n: i64 = int_or(part(q.path, 1, len(q.path)), -1);
@@ -12,7 +12,9 @@ fn main() -> i64 uses read, write, file, net, clock {
   region r {
     let key: TlsKey@r = tls_key_file(r, arg(r, 2));
     if len(key.bad) > 0 { print(key.bad); print("\n"); return 1; }
-    let l: own stream = listen(ip(127, 0, 0, 1), int_or(arg(r, 1), 0));
+    var address: i64 = ip(127, 0, 0, 1);
+    if arg_count() > 3 { address = parse_ip(arg(r, 3)); }
+    let l: own stream = listen(address, int_or(arg(r, 1), 0));
     borrow s: stream@b = l {
       print("port "); print_int(local_port(s)); print(" pin "); print(key.pin); print("\n");
       parallel w in 0..64 {

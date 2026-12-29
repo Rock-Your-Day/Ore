@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Programs on machines without an operating system: faults, sizes of machines, clock, disks, calls to
-other machines, idle time. Usage: machine.py [x86|arm ...]"""
-import concurrent.futures as cf, ctypes, os, random, re, socket, subprocess, sys, tempfile, threading, time
+other machines, idle time, encryption. Usage: machine.py [x86|arm ...]"""
+import concurrent.futures as cf, ctypes, os, random, re, socket, ssl, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp()
 Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1",
      "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}
@@ -14,7 +14,7 @@ def check(what, ok, seen=""):
         checks += 1
         if not ok: bad += 1; print("FAIL", what, repr(seen)[:400], flush=True)
 def build(a, name):
-    subprocess.run([root + "/tools/ore", "build", "-t", "x86_avx2 bare" if a == "x86" else "arm64 bare", "-o", f"{t}/{name}-{a}", f"{root}/tests/net/{name}.ore"], check=True)
+    subprocess.run([root + "/tools/ore", "build", "-t", "x86_avx2 bare" if a == "x86" else "arm64 bare", "-o", f"{t}/{name}-{a}", f"{root}/tests/{'tls' if name == 'echo' else 'net'}/{name}.ore"], check=True)
 def boot(a, name, line, more="-m 256 -smp 4"):
     try: r = subprocess.run((Q[a] + END + " " + more + f" -kernel {t}/{name}-{a}").split() + ["-append", line], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired as e: return f"no end after 30 seconds: {e.stdout}"
@@ -53,11 +53,27 @@ def idle(a, more=""):
         print(f"{a} {more}: an idle server with 4 cores uses {u:.1%} of one core"); check(f"{a} idle", u < 0.25, u)
         t0 = time.time(); c = socket.create_connection(("127.0.0.1", p), 5); c.sendall(b"GET / HTTP/1.1\r\n\r\n"); d = c.recv(999); check(f"{a} wakes up", b"hello" in d and time.time() - t0 < 0.5, (d, time.time() - t0))
     finally: v.kill(); v.wait()
+def secret(a, chance=True):
+    # encryption, with the key on a disk; without a generator of random numbers it must refuse, not guess
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); q = Q[a] if chance else Q[a].replace("-cpu max", "-cpu max,-rdrand,-rdseed" if a == "x86" else "-cpu cortex-a57")
+    v = subprocess.Popen((q + END + f" -m 256 -smp 4 -drive file={t}/pem,format=raw,if=none,id=d0,readonly=on -device virtio-blk-device,drive=d0" + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:443") + f" -kernel {t}/echo-{a}").split() + ["-append", IP + "443 /dev/vda 0.0.0.0"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))
+    x = ssl.create_default_context(cafile=t + "/crt"); up = random.Random(a).randbytes(3000000)
+    try:
+        v.stdout.readline(); raw = socket.create_connection(("127.0.0.1", p), 20)
+        try:
+            with x.wrap_socket(raw, server_hostname="localhost") as c:
+                threading.Thread(target=lambda: c.sendall(b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)).start(); d = b""
+                while b := c.recv(1 << 20): d += b
+            check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), len(d))
+        except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError), repr(e))
+    finally: v.kill(); v.wait()
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "30", "-keyout", t + "/key", "-out", t + "/crt"], check=True, capture_output=True)
+open(t + "/pem", "wb").write(open(t + "/key", "rb").read() + open(t + "/crt", "rb").read())
 which = sys.argv[1:] or ["x86", "arm"]
 with cf.ThreadPoolExecutor(4) as ex:
-    list(ex.map(lambda x: build(*x), [(a, n) for a in which for n in ("faults", "disk", "call", "web")]))
+    list(ex.map(lambda x: build(*x), [(a, n) for a in which for n in ("faults", "disk", "call", "web", "echo")]))
     jobs = [f for a in which for f in [lambda a=a, k=k: fault(a, k) for k in FAULT] + [lambda a=a, m=m: size(a, m) for m in ("-m 32 -smp 1", "-m 3000 -smp 32") + (("-m 256 -smp 12 -M gic-version=3",) if a == "arm" else ())] + [lambda a=a: disk(a), lambda a=a: call(a)]]
     for j in [ex.submit(f) for f in jobs]: j.result()
-for a in which: idle(a)
+for a in which: secret(a); secret(a, False); idle(a)
 if "arm" in which: idle("arm", "-M gic-version=3")
 print(f"{checks} checks, {bad} failures"); sys.exit(bad > 0)
