@@ -27,7 +27,8 @@ const O_FBITS: i64 = 22;   // raw bits -> f32
 const O_SPLAT: i64 = 23;
 const O_VSUM: i64 = 24;
 const O_FMA: i64 = 25;     // d = a*b + c
-const O_LASTPURE: i64 = 25;
+const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
+const O_LASTPURE: i64 = 26;
 const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
 const O_LABEL: i64 = 31;   // K = label
 const O_BR: i64 = 32;      // K = label
@@ -92,12 +93,15 @@ global IF: [i64: 60000];   // function it was written in
 global NI: i64;
 
 const INF: i64 = 4611686018427387904;
-global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32
+global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64
 global VK: [i64: 40000];   // 1 = constant (value in VLO)
 global VLO: [i64: 40000];  // proven range, inclusive
 global VHI: [i64: 40000];
 global VHS: [i64: 40000];  // proven < this vreg, or -1
 global VM: [i64: 40000];   // 0 single definition, 1 var, 2 loop counter
+global VLT: [i64: 40000];  // number written in the source, f32 or f64 as needed: token + 1, minus for a
+                           // negative one; LITOP for a calculation with only such numbers
+const LITOP: i64 = 1000000000;
 global VPIN: [i64: 40000]; // result is named or shared; its defining instruction is fixed
 global VDEF: [i64: 40000]; // defining instruction, or -1
 global NVR: i64;
@@ -114,6 +118,8 @@ fn nv(c: i64) -> i64 {
   VHI[NVR] = INF;
   VHS[NVR] = 0 - 1;
   VM[NVR] = 0;
+  VLT[NVR] = 0;
+  if ((c == 3) && (ARCHV == 2)) && ((NOEMIT == 0) && (UNSUP == 0)) { UNSUP = TL[P]; }
   VPIN[NVR] = 0;
   VDEF[NVR] = 0 - 1;
   NVR = NVR + 1;
@@ -129,6 +135,7 @@ fn lenreg() -> i64 {
 fn cls(t: i64) -> i64 {
   if t == Y_F32 { return 1; }
   if t == Y_VF { return 2; }
+  if t == Y_F64 { return 3; }
   return 0;
 }
 fn kc(v: i64) -> i64 {
@@ -143,6 +150,23 @@ fn fkc(b: i64) -> i64 {
   VK[r] = 1;
   VLO[r] = b;
   return r;
+}
+fn dkc(b: i64) -> i64 { let r: i64 = fkc(b); VC[r] = 3; return r; }
+fn lit64(r: i64) -> i64 {
+  // the same number or calculation as f64; the f32 version is then unused and disappears
+  let k: i64 = VLT[r];
+  if k == LITOP {
+    let i: i64 = VDEF[r];
+    let o: i64 = IO[i];
+    let b: i64 = IB[i];
+    let x: i64 = lit64(IA[i]);
+    var y: i64 = 0 - 1;
+    if b >= 0 { y = lit64(b); }
+    let q: i64 = pure(o, Y_F64, 3, x, y, 0 - 1, 0);
+    return q;
+  }
+  if k > 0 { return dkc(dec2f(TV[k - 1], TX[k - 1], 53)); }
+  return dkc(dec2f(TV[(0 - k) - 1], TX[(0 - k) - 1], 53) ^ (1 << 63));
 }
 fn label() -> i64 {
   NLAB = NLAB + 1;

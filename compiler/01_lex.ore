@@ -5,8 +5,8 @@ const MAXTOK: i64 = 600000;
 const MAXNAME: i64 = 16384;
 global SRC: [u8: 4000000];
 global TK: [i64: 600000];      // token kind: T_* or punctuation code
-global TV: [i64: 600000];      // name id / integer value / f32 bits / data offset
-global TX: [i64: 600000];      // string length
+global TV: [i64: 600000];      // name id / integer value / digits of a float / data offset
+global TX: [i64: 600000];      // string length / power of ten of a float
 global TP: [i64: 600000];      // source offset
 global TL: [i64: 600000];      // file index * 1048576 + line
 global NT: i64;                // number of tokens
@@ -94,22 +94,23 @@ fn intern(p: i64, n: i64) -> i64 {
   return NN - 1;
 }
 
-// Exact decimal -> f32 conversion using small big integers (base 65536, little endian).
-global BA: [i64: 64];
-global BB: [i64: 64];
+// Exact decimal -> binary conversion using small big integers (base 65536, little endian).
+const BIGN: i64 = 90;
+global BA: [i64: 90];
+global BB: [i64: 90];
 fn ba_mul(m: i64) {
   var c: i64 = 0;
   var i: i64 = 0;
-  while i < 64 { c = c + (BA[i] * m); BA[i] = c & 65535; c = c >> 16; i = i + 1; }
+  while i < BIGN { c = c + (BA[i] * m); BA[i] = c & 65535; c = c >> 16; i = i + 1; }
 }
 fn bb_mul(m: i64) {
   var c: i64 = 0;
   var i: i64 = 0;
-  while i < 64 { c = c + (BB[i] * m); BB[i] = c & 65535; c = c >> 16; i = i + 1; }
+  while i < BIGN { c = c + (BB[i] * m); BB[i] = c & 65535; c = c >> 16; i = i + 1; }
 }
 fn b_less() -> bool {
   // BA < BB
-  var i: i64 = 63;
+  var i: i64 = BIGN - 1;
   while (i > 0) && (BA[i] == BB[i]) { i = i - 1; }
   return BA[i] < BB[i];
 }
@@ -117,18 +118,20 @@ fn big_sub() {
   // BA = BA - BB
   var c: i64 = 0;
   var i: i64 = 0;
-  while i < 64 {
+  while i < BIGN {
     c = (c + BA[i]) - BB[i];
     BA[i] = c & 65535;
     c = c >> 16;
     i = i + 1;
   }
 }
-// value = m * 10^e10, m >= 0
-fn dec2f32(m: i64, e10: i64) -> i64 {
+// The bits of m * 10^e10 as f32 (n = 24) or f64 (n = 53), rounded to nearest, ties to even.
+fn dec2f(m: i64, e10: i64, n: i64) -> i64 {
   if m == 0 { return 0; }
+  var low: i64 = 0 - 126;              // exponent of the smallest normal number
+  if n == 53 { low = 0 - 1022; }
   var i: i64 = 0;
-  while i < 64 { BA[i] = 0; BB[i] = 0; i = i + 1; }
+  while i < BIGN { BA[i] = 0; BB[i] = 0; i = i + 1; }
   BA[0] = m & 65535;
   BA[1] = (m >> 16) & 65535;
   BA[2] = (m >> 32) & 65535;
@@ -143,15 +146,16 @@ fn dec2f32(m: i64, e10: i64) -> i64 {
   bb_mul(2);
   while no(b_less()) { bb_mul(2); x = x + 1; }
   // now BA/BB is in [1/2, 1); generate bits
-  var bits24: i64 = 0;
-  var want: i64 = 24;
-  if x < (0 - 126) { want = 24 - ((0 - 126) - x); }
+  var v: i64 = 0;
+  var want: i64 = n;
+  if x < low { want = n - (low - x); }
   if want < 0 { return 0; }
+  if x > (1 - low) { return (3 - (2 * low)) << (n - 1); }       // infinity
   i = 0;
   while i < want {
     ba_mul(2);
-    bits24 = bits24 * 2;
-    if no(b_less()) { big_sub(); bits24 = bits24 + 1; }
+    v = v * 2;
+    if no(b_less()) { big_sub(); v = v + 1; }
     i = i + 1;
   }
   // round half to even
@@ -160,11 +164,11 @@ fn dec2f32(m: i64, e10: i64) -> i64 {
     big_sub();
     var rest: i64 = 0;
     i = 0;
-    while i < 64 { rest = rest | BA[i]; i = i + 1; }
-    if (rest != 0) || ((bits24 & 1) == 1) { bits24 = bits24 + 1; }
+    while i < BIGN { rest = rest | BA[i]; i = i + 1; }
+    if (rest != 0) || ((v & 1) == 1) { v = v + 1; }
   }
-  if x < (0 - 126) { return bits24; }
-  return ((x + 126) << 23) + bits24;
+  if x < low { return v; }
+  return ((x - low) << (n - 1)) + v;
 }
 
 fn tok(k: i64, v: i64, pos: i64) {
@@ -219,8 +223,9 @@ fn lexnum(p0: i64) -> i64 {
       if neg == 1 { x = 0 - x; }
       e = e + x;
     }
-    if (e < (0 - 90)) || (e > 38) { failat(24, LINE, p0, p - p0); }
-    tok(T_FLT, dec2f32(v, e), p0);
+    if (e < (0 - 400)) || (e > 308) { failat(24, LINE, p0, p - p0); }
+    tok(T_FLT, v, p0);
+    TX[NT - 1] = e;
     return p;
   }
   if nd > 19 { failat(24, LINE, p0, p - p0); }

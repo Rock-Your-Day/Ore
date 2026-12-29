@@ -44,12 +44,12 @@ fn capture(n: i64, k: i64, t: i64) -> i64 {
 fn ctxst(p: i64, off: i64, t: i64, v: i64) {
   // context[off] = v
   var y: i64 = Y_I64;
-  if (t == Y_F32) || (t == Y_VF) { y = t; }
+  if cls(t) > 0 { y = t; }
   emit(O_ST, y, 0 - 1, p, 0 - 1, v, (off * 16) + 1);
 }
 fn ctxld(p: i64, off: i64, t: i64) -> i64 {
   var y: i64 = Y_I64;
-  if (t == Y_F32) || (t == Y_VF) { y = t; }
+  if cls(t) > 0 { y = t; }
   let r: i64 = nv(cls(t));
   VPIN[r] = 1;
   emit(O_LD, y, r, p, 0 - 1, 0 - 1, (off * 16) + 1);
@@ -257,7 +257,7 @@ fn enterbody(f: i64) {
     if k == 3 { if CPH[i] < (INF - 1) { VHI[it] = CPH[i]; } bind(CPN[i], t, it, 0 - 1, 0); }
     if k == 0 {
       var r: i64 = 0;
-      if CPO[i] < 0 { if t == Y_F32 { r = fkc(CPV[i]); } else { r = kc(CPV[i]); } }
+      if CPO[i] < 0 { r = kc(CPV[i]); VC[r] = cls(t); }
       else {
         r = ctxld(ctx, CPO[i], t);
         if VC[r] == 0 { VLO[r] = CPL[i]; VHI[r] = CPH[i]; }

@@ -57,7 +57,7 @@ fn s_let(isvar: i64) {
   let t: i64 = ptype(0);
   eat('=');
   expr();
-  if ET != t { P = P - 1; fail(4); }
+  need(t);
   if (isvar == 1) && isown(t) { fail(32); }
   if (n == K_UNDER) && isown(t) { fail(10); }
   if t == Y_REGION { fail(4); }
@@ -72,7 +72,7 @@ fn s_let(isvar: i64) {
     if two(t) { s = nv(0); VM[s] = 1; mov(s, ES, Y_I64); }
   }
   else {
-    if (VM[r] == 1) || ((VK[r] == 1) && (t == Y_F32)) { r = nv(cls(t)); mov(r, ER, t); }
+    if (VM[r] == 1) || ((VK[r] == 1) && (cls(t) > 0)) { r = nv(cls(t)); mov(r, ER, t); }
     VPIN[r] = 1;
     if two(t) {
       if VM[s] == 1 { s = nv(0); mov(s, ES, Y_I64); }
@@ -395,7 +395,7 @@ fn s_return() {
   let t: i64 = FRT[CF];
   if t != Y_VOID {
     expr();
-    if ET != t { P = P - 1; fail(4); }
+    need(t);
   }
   else { setv(Y_VOID, 0 - 1); }
   var a: i64 = ER;
@@ -642,7 +642,7 @@ fn d_const() {
   eat('=');
   expr();
   need(t);
-  if (t != Y_I64) && ((t != Y_F32) && (t != Y_BOOL)) { fail(4); }
+  if (t != Y_I64) && (no(isflt(t)) && (t != Y_BOOL)) { fail(4); }
   if VK[ER] == 0 { P = P - 1; fail(5); }
   declare(n, G_CONST, VLO[ER]);
   GT[n] = t;
@@ -655,7 +655,7 @@ fn d_global() {
   // the region is always static, so it is not written: [f32: 4, 8]
   var t: i64 = 0;
   if is('[') { t = ptype(1); if YK[t] != Y_TENSOR { fail(5); } } else { t = ptype(0); }
-  if (YK[t] != Y_TENSOR) && ((t != Y_I64) && ((t != Y_F32) && (t != Y_BOOL))) { fail(4); }
+  if (YK[t] != Y_TENSOR) && ((t != Y_I64) && (no(isflt(t)) && (t != Y_BOOL))) { fail(4); }
   if NV > 4090 { fail(22); }
   var sz: i64 = 8;
   if YK[t] == Y_TENSOR { sz = count(t) * esize(YE[t]); }

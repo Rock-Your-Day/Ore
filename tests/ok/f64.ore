@@ -1,0 +1,99 @@
+//= 4591870180066957722
+//= 4607182418800017408
+//= 4683220299150161609
+//= 4599075939470750516
+//= 9218868437227405311
+//= 4503599627370496
+//= 1
+//= 4845873199050653696
+//= 4936209963552724370
+//= 4950912855330343670
+//= 4614256656552045848
+//= 5190260616003865117
+//= 3932602464417553079
+//= -4631501856787818086
+//= 4607632778762754458
+//= -4617090337980232499
+//= 4668012723080132769
+//= 4599405781057128579
+//= 4644888880265906422
+//= 4591870180066957722
+//= 4591870180066957722
+//= 4607182418800017408
+//= 4607227454796291113
+//= 1078530011
+//= 4614256656748904448
+//= 123456789
+//= -4465601738679255040
+//= 4845873199050653696
+//= 4596373779694328218
+//= 4604480259023595111
+//= 4609498230807909735
+//= 4609884578576439706
+//= 4602678819172646912
+//= 1
+//= 0
+//= 1
+//= 1
+//= 0
+//= 1
+//= 0
+//= 0
+//= 4613303445314885481
+//= 4617807044942255977
+//= -4619567317775286272
+//= 9094988921128908188
+//= 4621074572783571962
+//= 4649431310170399890
+//= 4614256656552045848
+//= 0
+//= 200
+//= 4611545280939032576
+//= 34
+//= 1
+// 64-bit floats: literals, arithmetic, conversion, comparison, memory, calls
+const E: f64 = 2.718281828459045;
+global G: f64;
+global T: [f64: 3] = [0.5, -1.25, 1.0e300];
+struct Pt { a: u8, x: f64, y: f32 }
+fn show(v: i64) uses write { print_int(v); print("\n"); }
+fn horner(x: f64, a: f64, b: f64, c: f64) -> f64 { return (((a * x) + b) * x) + c; }
+fn sum[r](a: [f64]@r) -> f64 { var s: f64 = 0.0; for i in 0..len(a) { s = s + a[i]; } return s; }
+fn rec(n: i64, x: f64) -> f64 { if n == 0 { return x; } let y: f64 = rec(n - 1, x * 0.5); return y + x; }
+fn main() -> i64 uses write {
+  let a0: f64 = 0.1; show(bits(a0));
+  let a1: f64 = 1.0; show(bits(a1));
+  let a2: f64 = 123456.789; show(bits(a2));
+  let a3: f64 = 0.30000000000000004; show(bits(a3));
+  let a4: f64 = 1.7976931348623157e308; show(bits(a4));
+  let a5: f64 = 2.2250738585072014e-308; show(bits(a5));
+  let a6: f64 = 4.9406564584124654e-324; show(bits(a6));
+  let a7: f64 = 9007199254740993.0; show(bits(a7));
+  let a8: f64 = 1.0e22; show(bits(a8));
+  let a9: f64 = 1.0e23; show(bits(a9));
+  let a10: f64 = 3.141592653589793; show(bits(a10));
+  let a11: f64 = 1.0e39; show(bits(a11));
+  let a12: f64 = 8.5e-46; show(bits(a12));
+  let n0: f64 = -0.1; show(bits(n0));
+  show(bits(a0 + a1)); show(bits(a0 - a1)); show(bits(a0 * a2)); show(bits(a1 / a10));
+  show(bits(sqrt(a2))); show(bits(abs(n0))); show(bits(min(a0, a1))); show(bits(max(a0, a1))); show(bits(fma(a0, a0, a1)));
+  show(bits(f32(a10))); show(bits(f64(f32(a10)))); show(i64(a2 * 1000.0)); show(bits(f64(0 - 12345678901))); show(bits(f64(9007199254740993)));
+  show(bits(2.0 * a0)); show(bits((2.0 * 3.5) * a0)); show(bits(sqrt(2.0) + a0)); show(bits(a0 + 1.5)); show(bits(max(0.5, a0)));
+  show(i64(a0 < a1)); show(i64(a0 > a1)); show(i64(a0 == a0)); show(i64(0.1 == a0)); let nan: f64 = from_bits64(0x7ff8000000000000); show(i64(nan == nan)); show(i64(nan != nan)); show(i64(nan < a0)); show(i64(nan >= a0));
+  show(bits(E)); G = E * 2.0; show(bits(G)); show(bits(T[1] * T[0])); T[0] = T[2]; show(bits(T[0]));
+  show(bits(horner(1.5, 2.0, E, a0)));
+  region r {
+    let v: [f64]@r = new(r, [f64], 100);
+    for i in 0..100 { v[i] = f64(i) / 7.0; }
+    show(bits(sum(v)));
+    let p: [Pt]@r = new(r, [Pt], 5);
+    p[3].x = a10; p[3].y = 1.5; p[3].a = 200;
+    show(bits(p[3].x)); show(bits(p[2].x)); show(p[3].a);
+  }
+  show(bits(rec(5, 1.0)));
+  var k: f64 = 1.0; var n: i64 = 0;
+  while k > 1.0e-10 { k = k * 0.5; n = n + 1; }
+  show(n);
+  if (k < 1.0) && (k != 0.0) { show(1); }
+  return 0;
+}

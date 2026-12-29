@@ -63,15 +63,17 @@ fn a_done(v: i64, r: i64) { if VLOC[v] >= 100 { a_slot(v); a_ls(4177526784, r, 8
 fn a_fmov(d: i64, a: i64, c: i64) {
   if d != a { if c == 1 { a3(505430016, d, a, 0); } else { a3(1319115776, d, a, a); } }
 }
-fn a_fconst(s: i64, b: i64) {
+fn a_fconst(s: i64, b: i64, c: i64) {
   if b == 0 { e4(1862329344 + s); }          // movi v.2d, #0
-  else { a_movi(S0, b); a3(505872384, s, S0, 0); }
+  else { a_movi(S0, b); if c == 3 { a3(2657550336, s, S0, 0); } else { a3(505872384, s, S0, 0); } }
 }
 fn a_fls(st: i64, c: i64, r: i64) {
-  if c == 1 { a_ls(3175088128 - (st * 4194304), r, 4); } else { a_ls(1035993088 - (st * 4194304), r, 16); }
+  if c == 1 { a_ls(3175088128 - (st * 4194304), r, 4); }
+  else if c == 3 { a_ls(4248829952 - (st * 4194304), r, 8); }
+  else { a_ls(1035993088 - (st * 4194304), r, 16); }
 }
 fn a_rf(v: i64, s: i64) -> i64 {
-  if VK[v] == 1 { a_fconst(s, VLO[v]); return s; }
+  if VK[v] == 1 { a_fconst(s, VLO[v], VC[v]); return s; }
   if VLOC[v] >= 100 { a_slot(v); a_fls(0, VC[v], s); return s; }
   return VLOC[v] - 32;
 }
@@ -115,7 +117,8 @@ fn a_fcc(c: i64) -> i64 {
   if c == C_LE { return 9; }
   return a_cc(c);
 }
-fn a_fcmp(a: i64, b: i64) { let x: i64 = a_rf(a, F1); a3(505421824, 0, x, a_rf(b, F2)); }
+fn dbl(c: i64) -> i64 { if c == 3 { return 4194304; } return 0; }       // bit that makes a scalar operation f64
+fn a_fcmp(a: i64, b: i64) { let x: i64 = a_rf(a, F1); a3(505421824 + dbl(VC[a]), 0, x, a_rf(b, F2)); }
 // Branch sites carry the instruction; the distance is filled in at the end of the function.
 fn a_jump(l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(335544320); }
 fn a_jcc(c: i64, l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(1409286144 + c); }
@@ -178,23 +181,24 @@ fn a_float(i: i64) {
   let o: i64 = IO[i];
   let d: i64 = ID[i];
   let c: i64 = VC[d];
-  let s: bool = c == 1;
+  let s: bool = c != 2;
+  let z: i64 = dbl(c);
   var q: i64 = VLOC[d] - 32;
   if VLOC[d] >= 100 { q = F0; }
   if o == O_MOV {
-    if VK[IA[i]] == 1 { a_fconst(q, VLO[IA[i]]); } else { a_fmov(q, a_rf(IA[i], q), c); }
+    if VK[IA[i]] == 1 { a_fconst(q, VLO[IA[i]], c); } else { a_fmov(q, a_rf(IA[i], q), c); }
     a_fdone(d, q);
     return;
   }
   let a: i64 = a_rf(IA[i], F1);
-  if o == O_SQRT { if s { a3(505528320, q, a, 0); } else { a3(1856108544, q, a, 0); } a_fdone(d, q); return; }
+  if o == O_SQRT { if s { a3(505528320 + z, q, a, 0); } else { a3(1856108544, q, a, 0); } a_fdone(d, q); return; }
   let b: i64 = a_rf(IB[i], F2);
-  if o == O_ADD { if s { a3(505423872, q, a, b); } else { a3(1310774272, q, a, b); } }
-  else if o == O_SUB { if s { a3(505427968, q, a, b); } else { a3(1319162880, q, a, b); } }
-  else if o == O_MUL { if s { a3(505415680, q, a, b); } else { a3(1847647232, q, a, b); } }
-  else if o == O_DIV { if s { a3(505419776, q, a, b); } else { a3(1847655424, q, a, b); } }
+  if o == O_ADD { if s { a3(505423872 + z, q, a, b); } else { a3(1310774272, q, a, b); } }
+  else if o == O_SUB { if s { a3(505427968 + z, q, a, b); } else { a3(1319162880, q, a, b); } }
+  else if o == O_MUL { if s { a3(505415680 + z, q, a, b); } else { a3(1847647232, q, a, b); } }
+  else if o == O_DIV { if s { a3(505419776 + z, q, a, b); } else { a3(1847655424, q, a, b); } }
   else if o == O_FMA {
-    if s { a3(520093696 + (a_rf(IC[i], F0) * 1024), q, a, b); }
+    if s { a3((520093696 + z) + (a_rf(IC[i], F0) * 1024), q, a, b); }
     else if (q == a) || (q == b) {
       a_fmov(F0, a_rf(IC[i], F0), c);
       a3(1310772224, F0, a, b);
@@ -204,8 +208,8 @@ fn a_float(i: i64) {
   }
   else if s {
     // min(a, b) is exactly a < b ? a : b, as on x86
-    a3(505421824, 0, a, b);
-    if o == O_MIN { a3(505416704 + (4 * 4096), q, a, b); } else { a3(505416704 + (12 * 4096), q, a, b); }
+    a3(505421824 + z, 0, a, b);
+    if o == O_MIN { a3((505416704 + z) + (4 * 4096), q, a, b); } else { a3((505416704 + z) + (12 * 4096), q, a, b); }
   }
   else {
     if o == O_MIN { a3(1856037888, F0, b, a); } else { a3(1856037888, F0, a, b); }
@@ -296,19 +300,30 @@ fn a_ins(i: i64) {
     var q: i64 = VLOC[d] - 32;
     if VLOC[d] >= 100 { q = F0; }
     let x: i64 = a_ri(a, S0);
-    if o == O_I2F { a3(2653028352, q, x, 0); } else { a3(505872384, q, x, 0); }
+    if o == O_I2F { a3(2653028352 + dbl(VC[d]), q, x, 0); }
+    else if VC[d] == 3 { a3(2657550336, q, x, 0); }
+    else { a3(505872384, q, x, 0); }
     a_fdone(d, q);
   }
   else if (o == O_F2I) || (o == O_BITS) {
     var q: i64 = VLOC[d];
     if q >= 100 { q = S2; }
     let x: i64 = a_rf(a, F1);
-    if o == O_F2I { a3(2654470144, q, x, 0); } else { a3(505806848, q, x, 0); }
+    if o == O_F2I { a3(2654470144 + dbl(VC[a]), q, x, 0); }
+    else if VC[a] == 3 { a3(2657484800, q, x, 0); }
+    else { a3(505806848, q, x, 0); }
     a_done(d, q);
+  }
+  else if o == O_CVT {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    let x: i64 = a_rf(a, F1);
+    if VC[d] == 3 { a3(505593856, q, x, 0); } else { a3(509755392, q, x, 0); }
+    a_fdone(d, q);
   }
   else if o == O_SET {
     var c: i64 = 0;
-    if IT[i] == Y_F32 { a_fcmp(a, b); c = a_fcc(k); } else { a_cmp(a, b); c = a_cc(k); }
+    if isflt(IT[i]) { a_fcmp(a, b); c = a_fcc(k); } else { a_cmp(a, b); c = a_cc(k); }
     var q: i64 = VLOC[d];
     if q >= 100 { q = S2; }
     e4((2594113504 + q) + ((c ^ 1) * 4096));
@@ -332,7 +347,7 @@ fn a_ins(i: i64) {
   else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
   else if o == O_BR { if no(nextis(i, k)) { a_jump(k); } }
   else if o == O_BRC {
-    if IT[i] == Y_F32 {
+    if isflt(IT[i]) {
       a_fcmp(a, b);
       var c: i64 = a_fcc(d & 7);
       if d >= 8 { c = c ^ 1; }

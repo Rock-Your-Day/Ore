@@ -104,6 +104,7 @@ fn vm(ps: i64, l: i64, opc: i64, reg: i64, v: i64, n: i64) {
 const PS0: i64 = 16;       // 0F map, no prefix
 const PS66: i64 = 17;
 const PSF3: i64 = 18;
+const PSF2: i64 = 27;      // with W, which the forms for registers above 15 need
 const PS38: i64 = 33;      // 0F38 map, 66 prefix
 
 fn movi(r: i64, v: i64) {
@@ -134,20 +135,20 @@ fn rd(v: i64, s: i64) -> i64 {
 }
 fn done(v: i64, r: i64) { if VLOC[v] >= 100 { slot(v); opm(1, 0, 137, r); } }
 // Float operands; l = vector length code of the class
-fn vl(c: i64) -> i64 { if c == 1 { return 0; } if VLV == 16 { return 2; } return 1; }
-fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } return PS0; }
-fn fmovr(d: i64, a: i64, c: i64) { if d != a { if c == 1 { vr(PS0, 0, 40, d, 0, a); } else { vr(PS0, vl(c), 40, d, 0, a); } } }
-fn fconst(s: i64, b: i64) {
+fn vl(c: i64) -> i64 { if c != 2 { return 0; } if VLV == 16 { return 2; } return 1; }
+fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } return PS0; }
+fn fmovr(d: i64, a: i64, c: i64) { if d != a { vr(PS0, vl(c), 40, d, 0, a); } }
+fn fconst(s: i64, b: i64, c: i64) {
   if b == 0 { vr(PS0, 0, 87, s & 7, s & 7, s & 7); if s > 7 { fail(22); } }
-  else { movi(0, b); vr(PS66, 0, 110, s, 0, 0); }
+  else { movi(0, b); if c == 3 { vr(PS66 + 8, 0, 110, s, 0, 0); } else { vr(PS66, 0, 110, s, 0, 0); } }
 }
 fn rf(v: i64, s: i64) -> i64 {
   let c: i64 = VC[v];
-  if VK[v] == 1 { fconst(s, VLO[v]); return s; }
+  if VK[v] == 1 { fconst(s, VLO[v], c); return s; }
   if VLOC[v] >= 100 { slot(v); vm(fps(c), vl(c), 16, s, 0, esize0(c)); return s; }
   return VLOC[v] - 32;
 }
-fn esize0(c: i64) -> i64 { if c == 1 { return 4; } return VLV * 4; }
+fn esize0(c: i64) -> i64 { if c == 1 { return 4; } if c == 3 { return 8; } return VLV * 4; }
 fn rfd(v: i64, s: i64) -> i64 {
   if (VLOC[v] >= 100) || (VLOC[v] < 0) { return s; }
   return VLOC[v] - 32;
@@ -302,7 +303,7 @@ fn fcmp(c: i64, a: i64, b: i64) -> i64 {
   var x: i64 = rf(a, 0);
   var y: i64 = rf(b, 1);
   if (c == C_LT) || (c == C_LE) { let t: i64 = x; x = y; y = t; }
-  vr(PS0, 0, 46, x, 0, y);
+  if VC[a] == 3 { vr(PS66 + 8, 0, 46, x, 0, y); } else { vr(PS0, 0, 46, x, 0, y); }
   if (c == C_LT) || (c == C_GT) { return 7; }
   if (c == C_LE) || (c == C_GE) { return 3; }
   // equality also needs "not unordered": al = ZF, cl = !PF, al & cl
@@ -367,26 +368,28 @@ fn x_float(i: i64) {
   let l: i64 = vl(c);
   let q: i64 = rfd(d, 0);
   if o == O_MOV {
-    if VK[IA[i]] == 1 { if q < 8 { fconst(q, VLO[IA[i]]); } else { fconst(0, VLO[IA[i]]); fmovr(q, 0, c); } }
+    if VK[IA[i]] == 1 { if q < 8 { fconst(q, VLO[IA[i]], c); } else { fconst(0, VLO[IA[i]], c); fmovr(q, 0, c); } }
     else { let a: i64 = rf(IA[i], q); fmovr(q, a, c); }
   }
-  else if o == O_SQRT { let a: i64 = rf(IA[i], 1); if c == 1 { vr(ps, l, 81, q, a, a); } else { vr(ps, l, 81, q, 0, a); } }
+  else if o == O_SQRT { let a: i64 = rf(IA[i], 1); if c != 2 { vr(ps, l, 81, q, a, a); } else { vr(ps, l, 81, q, 0, a); } }
   else if o == O_FMA {
     let a: i64 = rf(IA[i], 1);
     let b: i64 = rf(IB[i], 2);
     let k: i64 = IC[i];
     var x: i64 = 1;
     if c == 2 { x = 0; }
+    var pm: i64 = PS38;
+    if c == 3 { pm = PS38 + 8; }
     if (q == a) || (q == b) {
       let z: i64 = rf(k, 0);
-      if q == z { vr(PS38, l, 184 + x, q, a, b); }
-      else if q == a { vr(PS38, l, 168 + x, q, b, z); }
-      else { vr(PS38, l, 168 + x, q, a, z); }
+      if q == z { vr(pm, l, 184 + x, q, a, b); }
+      else if q == a { vr(pm, l, 168 + x, q, b, z); }
+      else { vr(pm, l, 168 + x, q, a, z); }
     }
     else {
-      if (VK[k] == 1) && (q > 7) { fconst(0, VLO[k]); fmovr(q, 0, c); }
+      if (VK[k] == 1) && (q > 7) { fconst(0, VLO[k], c); fmovr(q, 0, c); }
       else { let z: i64 = rf(k, q); fmovr(q, z, c); }
-      vr(PS38, l, 184 + x, q, a, b);
+      vr(pm, l, 184 + x, q, a, b);
     }
   }
   else {
@@ -471,7 +474,7 @@ fn x_tile(o: i64, i: i64) {
 }
 fn x_branch(i: i64) {
   let c: i64 = ID[i];
-  if IT[i] == Y_F32 {
+  if isflt(IT[i]) {
     var x: i64 = fcmp(c & 7, IA[i], IB[i]);
     if c >= 8 { x = x ^ 1; }
     jcc(x, IK[i]);
@@ -498,15 +501,34 @@ fn x_ins(i: i64, f: i64) {
     let r: i64 = ri(a, 1);
     let q: i64 = rfd(d, 0);
     vr(PS0, 0, 87, 0, 0, 0);
-    vr(PSF3 + 8, 0, 42, q, 0, r);
+    if VC[d] == 3 { vr(PSF2, 0, 42, q, 0, r); } else { vr(PSF3 + 8, 0, 42, q, 0, r); }
     fdone(d, q);
   }
-  else if o == O_F2I { let q: i64 = rd(d, 0); vr(PSF3 + 8, 0, 44, q, 0, rf(a, 1)); done(d, q); }
-  else if o == O_BITS { let q: i64 = rd(d, 0); let r: i64 = rf(a, 1); vr(PS66, 0, 126, r, 0, q); done(d, q); }
-  else if o == O_FBITS { let q: i64 = rfd(d, 0); vr(PS66, 0, 110, q, 0, ri(a, 1)); fdone(d, q); }
+  else if o == O_F2I {
+    let q: i64 = rd(d, 0);
+    let r: i64 = rf(a, 1);
+    if VC[a] == 3 { vr(PSF2, 0, 44, q, 0, r); } else { vr(PSF3 + 8, 0, 44, q, 0, r); }
+    done(d, q);
+  }
+  else if o == O_CVT { let q: i64 = rfd(d, 0); let r: i64 = rf(a, 1); vr(fps(VC[a]), 0, 90, q, r, r); fdone(d, q); }
+  else if o == O_BITS {
+    let q: i64 = rd(d, 0);
+    let r: i64 = rf(a, 1);
+    var ps: i64 = PS66;
+    if VC[a] == 3 { ps = PS66 + 8; }
+    vr(ps, 0, 126, r, 0, q);
+    done(d, q);
+  }
+  else if o == O_FBITS {
+    let q: i64 = rfd(d, 0);
+    var ps: i64 = PS66;
+    if VC[d] == 3 { ps = PS66 + 8; }
+    vr(ps, 0, 110, q, 0, ri(a, 1));
+    fdone(d, q);
+  }
   else if o == O_SET {
     var c: i64 = 0;
-    if IT[i] == Y_F32 { c = fcmp(k, a, b); } else { cmp(a, b); c = ccx(k); }
+    if isflt(IT[i]) { c = fcmp(k, a, b); } else { cmp(a, b); c = ccx(k); }
     let q: i64 = rd(d, 0);
     opr(0, 1, 144 + c, 0, 0);
     opr(0, 1, 182, q, 0);
@@ -598,7 +620,7 @@ fn x_ins(i: i64, f: i64) {
       if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }
       else { let q: i64 = rfd(d, 0); fmovr(q, 0, VC[d]); fdone(d, q); }
     }
-    else if VC[d] > 1 { fail(22); }
+    else if VC[d] == 2 { fail(22); }
   }
   else if o == O_RETV {
     if VC[a] == 0 { rto(k * 2, a); } else { let q: i64 = rf(a, 0); fmovr(0, q, VC[a]); }

@@ -17,6 +17,8 @@ const Y_RC: i64 = 13;      // rc [T]       counted heap block, must be consumed
 const Y_STRUCT: i64 = 14;
 const Y_HANDLE: i64 = 15;  // own stream   open file or connection, must be consumed
 const Y_STREAM: i64 = 16;  // stream@r     borrowed view of one
+const Y_F64: i64 = 17;
+const Y_FIXED: i64 = 24;   // ids below this stand for themselves
 global YK: [i64: 8192];    // kind
 global YE: [i64: 8192];    // element type, or struct index
 global YR: [i64: 8192];    // region id (0 = static)
@@ -102,7 +104,7 @@ global NLB: i64;           // first local of the function being parsed (not 0 wh
 
 fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
   var i: i64 = NY - 1;
-  while i > 15 {
+  while i >= Y_FIXED {
     if ((YK[i] == k) && (YE[i] == e)) && ((YR[i] == r) && (YN[i] == n)) {
       var j: i64 = 0;
       while (j < n) && (YD[(i * 4) + j] == CN[j]) { j = j + 1; }
@@ -122,8 +124,8 @@ fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
 }
 fn initty() {
   var i: i64 = 0;
-  while i < 16 { YK[i] = i; i = i + 1; }
-  NY = 16;
+  while i < Y_FIXED { YK[i] = i; i = i + 1; }
+  NY = Y_FIXED;
   NREG = 1;
 }
 fn esize(t: i64) -> i64 {
@@ -133,6 +135,7 @@ fn esize(t: i64) -> i64 {
   if YK[t] == Y_STRUCT { return SSZ[YE[t]]; }
   return 8;
 }
+fn isflt(t: i64) -> bool { return (t == Y_F32) || (t == Y_F64); }
 fn count(t: i64) -> i64 {
   var n: i64 = 1;
   var i: i64 = 0;
@@ -175,6 +178,7 @@ fn elemty() -> i64 {
   P = P + 1;
   if v == K_I64 { return Y_I64; }
   if v == K_F32 { return Y_F32; }
+  if v == K_F64 { return Y_F64; }
   if v == K_U8 { return Y_U8; }
   if v == K_I8 { return Y_I8; }
   if v == K_I32 { return Y_I32; }
@@ -245,6 +249,7 @@ fn ptype(mode: i64) -> i64 {
   if v == K_I64 { return Y_I64; }
   if v == K_BOOL { return Y_BOOL; }
   if v == K_F32 { return Y_F32; }
+  if v == K_F64 { return Y_F64; }
   if v == K_VF32 { return Y_VF; }
   if v == K_REGION { return Y_REGION; }
   if v == K_STREAM { eat('@'); return mkty(Y_STREAM, 0, regname(), 0); }
