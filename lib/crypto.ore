@@ -1,0 +1,617 @@
+//@lib/crypto.ore
+// SHA-256, HMAC, HKDF, ChaCha20-Poly1305, X25519 and signatures with the curve P-256: what TLS 1.3 needs.
+// Rules for this file: no branch, no index and no division may depend on a secret. Choices are made with
+// masks (-1 or 0). Not reviewed by anyone outside this project: see docs/SPEC.md, "Encryption".
+const M32: i64 = 0xffffffff;
+fn be32[a](a: [u8]@a, i: i64) -> i64 { return ((a[i] << 24) | (a[i + 1] << 16)) | ((a[i + 2] << 8) | a[i + 3]); }
+fn le32[a](a: [u8]@a, i: i64) -> i64 { return ((a[i + 3] << 24) | (a[i + 2] << 16)) | ((a[i + 1] << 8) | a[i]); }
+fn put_be[a](a: [u8]@a, i: i64, v: i64, n: i64) { for k in 0..n { a[i + k] = v >> (8 * ((n - 1) - k)); } }
+fn put_le[a](a: [u8]@a, i: i64, v: i64, n: i64) { for k in 0..n { a[i + k] = v >> (8 * k); } }
+fn wipe[a](a: [u8]@a) { for i in 0..len(a) { a[i] = 0; } }
+// Compares secrets in a time that depends on the length only.
+fn same_secret[a, b](a: [u8]@a, b: [u8]@b) -> bool requires (len(a) == len(b)) {
+  var d: i64 = 0;
+  for i in 0..len(a) { d = d | (a[i] ^ b[i]); }
+  return d == 0;
+}
+// Random bytes from the system; false if there is no source of them. Never go on without.
+fn random_bytes[a](a: [u8]@a) -> bool uses net {
+  var i: i64 = 0;
+  while i < len(a) {
+    var n: i64 = 0;
+    raw { n = syscall(rt_nr(318, 278), addr(a) + i, min(len(a) - i, 256), 0); }
+    if (n <= 0) && (n != -4) { return false; }
+    i = i + max(n, 0);
+  }
+  return true;
+}
+
+// ---- SHA-256 ----
+global SHA_K: [i64: 64] = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+global SHA_0: [i64: 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+struct Sha@r { st: [i64]@r, part: [u8]@r }                  // st: 8 words, the length so far, room for 64 words
+fn sha_new(r: region) -> Sha@r {
+  let st: [i64]@r = new(r, [i64], 73);
+  copy(sub(st, 0, 8), SHA_0);
+  return Sha(st, new(r, [u8], 64));
+}
+fn sha_block[s, d](st: [i64: 73]@s, d: [u8: 64]@d) {
+  for i in 0..16 { st[9 + i] = ((d[i * 4] << 24) | (d[(i * 4) + 1] << 16)) | ((d[(i * 4) + 2] << 8) | d[(i * 4) + 3]); }
+  // a word written twice in a row turns with a plain shift
+  for i in 16..64 {
+    let x: i64 = st[i - 6]; let y: i64 = st[7 + i];
+    let x2: i64 = x | (x << 32); let y2: i64 = y | (y << 32);
+    let s0: i64 = ((x2 >> 7) ^ (x2 >> 18)) ^ (x >> 3);
+    let s1: i64 = ((y2 >> 17) ^ (y2 >> 19)) ^ (y >> 10);
+    st[9 + i] = ((st[i - 7] + (s0 & M32)) + (st[2 + i] + (s1 & M32))) & M32;
+  }
+  var a: i64 = st[0]; var b: i64 = st[1]; var c: i64 = st[2]; var e: i64 = st[4]; var f: i64 = st[5]; var g: i64 = st[6]; var h: i64 = st[7]; var q: i64 = st[3];
+  for i in 0..64 {
+    let e2: i64 = e | (e << 32); let a2: i64 = a | (a << 32);
+    let t: i64 = (((h + SHA_K[i]) + st[9 + i]) + (g ^ (e & (f ^ g)))) + ((((e2 >> 6) ^ (e2 >> 11)) ^ (e2 >> 25)) & M32);
+    let u: i64 = ((a & b) | (c & (a | b))) + ((((a2 >> 2) ^ (a2 >> 13)) ^ (a2 >> 22)) & M32);
+    h = g; g = f; f = e; e = (q + t) & M32; q = c; c = b; b = a; a = (t + u) & M32;
+  }
+  st[0] = (st[0] + a) & M32; st[1] = (st[1] + b) & M32; st[2] = (st[2] + c) & M32; st[3] = (st[3] + q) & M32;
+  st[4] = (st[4] + e) & M32; st[5] = (st[5] + f) & M32; st[6] = (st[6] + g) & M32; st[7] = (st[7] + h) & M32;
+}
+fn sha_add[s, d](s: Sha@s, data: [u8]@d) {
+  var at: i64 = 0;
+  while at < len(data) {
+    let have: i64 = s.st[8] & 63;
+    let n: i64 = min(64 - have, len(data) - at);
+    if n == 64 { sha_block(fix(s.st, [i64: 73]), fix(sub(data, at, 64), [u8: 64])); }
+    else {
+      copy(sub(s.part, have, n), sub(data, at, n));
+      if (have + n) == 64 { sha_block(fix(s.st, [i64: 73]), fix(s.part, [u8: 64])); }
+    }
+    s.st[8] = s.st[8] + n;
+    at = at + n;
+  }
+}
+// The hash of everything added so far, 32 bytes. More can be added afterwards.
+fn sha_sum[s, o](s: Sha@s, out: [u8]@o) requires (len(out) == 32) {
+  region r {
+    let t: Sha@r = sha_new(r);
+    copy(t.st, s.st); copy(t.part, s.part);
+    let n: i64 = s.st[8];
+    let end: [u8]@r = new(r, [u8], (72 - ((n + 8) & 63)));       // 1 bit, zeros, the length in bits
+    end[0] = 128;
+    put_be(end, len(end) - 8, n * 8, 8);
+    sha_add(t, end);
+    for i in 0..8 { put_be(out, i * 4, t.st[i], 4); }
+    for i in 0..73 { t.st[i] = 0; }
+    wipe(t.part);
+  }
+}
+fn sha256[d, o](data: [u8]@d, out: [u8]@o) requires (len(out) == 32) { region r { let s: Sha@r = sha_new(r); sha_add(s, data); sha_sum(s, out); } }
+
+// ---- HMAC and HKDF ----
+struct Mac@r { inner: Sha@r, outer: Sha@r }                 // add data to inner
+fn mac_new[k](r: region, key: [u8]@k) -> Mac@r {
+  let m: Mac@r = Mac(sha_new(r), sha_new(r));
+  region q {
+    let k: [u8]@q = new(q, [u8], 64);
+    if len(key) > 64 { sha256(key, sub(k, 0, 32)); } else { copy(sub(k, 0, len(key)), key); }
+    for i in 0..64 { k[i] = k[i] ^ 0x36; }
+    sha_add(m.inner, k);
+    for i in 0..64 { k[i] = k[i] ^ 0x6a; }                   // 0x36 ^ 0x5c
+    sha_add(m.outer, k);
+    wipe(k);
+  }
+  return m;
+}
+fn mac_sum[m, o](m: Mac@m, out: [u8]@o) requires (len(out) == 32) {
+  region r {
+    let o: Sha@r = sha_new(r);
+    copy(o.st, m.outer.st);
+    sha_sum(m.inner, out);
+    sha_add(o, out);
+    sha_sum(o, out);
+    for i in 0..73 { o.st[i] = 0; }
+  }
+}
+fn hmac[k, d, o](key: [u8]@k, data: [u8]@d, out: [u8]@o) { region r { let m: Mac@r = mac_new(r, key); sha_add(m.inner, data); mac_sum(m, out); } }
+// HKDF: hmac(salt, secret) makes a key; this makes any number of bytes from it, up to 8160.
+fn hkdf_expand[k, i, o](key: [u8]@k, info: [u8]@i, out: [u8]@o) requires (len(out) <= 8160) {
+  region r {
+    let t: [u8]@r = new(r, [u8], 32); let c: [u8]@r = new(r, [u8], 1);
+    var at: i64 = 0;
+    while at < len(out) {
+      let m: Mac@r = mac_new(r, key);
+      if at > 0 { sha_add(m.inner, t); }
+      sha_add(m.inner, info);
+      c[0] = c[0] + 1;
+      sha_add(m.inner, c);
+      mac_sum(m, t);
+      let n: i64 = min(32, len(out) - at);
+      copy(sub(out, at, n), sub(t, 0, n));
+      at = at + n;
+    }
+    wipe(t);
+  }
+}
+
+// ---- ChaCha20-Poly1305 ----
+// A key is 11 numbers: 8 words of key, 3 of the start value ("nonce"), which seal and unseal mix with a counter.
+fn cipher_key[k, a, b](k: [i64]@k, key: [u8]@a, nonce: [u8]@b) requires (((len(k) == 11) && (len(key) == 32)) && (len(nonce) == 12)) {
+  for i in 0..8 { k[i] = le32(key, i * 4); }
+  for i in 0..3 { k[8 + i] = le32(nonce, i * 4); }
+}
+fn lanes(x: i64) -> vf32 { return splat(from_bits(x)); }
+// VL blocks of the key stream, from block number 'count' on: word w of block b is at (w * VL) + b.
+fn chacha_blocks[s, k](s: [f32]@s, k: [i64]@k, n1: i64, n2: i64, count: i64) requires ((len(s) == (16 * VL)) && (len(k) == 11)) {
+  for i in 0..VL { s[i] = from_bits((count + i) & M32); }
+  let c12: vf32 = vload(s, 0);
+  let c4: vf32 = lanes(k[0]); let c5: vf32 = lanes(k[1]); let c6: vf32 = lanes(k[2]); let c7: vf32 = lanes(k[3]);
+  let c8: vf32 = lanes(k[4]); let c9: vf32 = lanes(k[5]); let c10: vf32 = lanes(k[6]); let c11: vf32 = lanes(k[7]);
+  let c13: vf32 = lanes(k[8]); let c14: vf32 = lanes(n1); let c15: vf32 = lanes(n2);
+  var x0: vf32 = lanes(0x61707865); var x1: vf32 = lanes(0x3320646e); var x2: vf32 = lanes(0x79622d32); var x3: vf32 = lanes(0x6b206574);
+  var x4: vf32 = c4; var x5: vf32 = c5; var x6: vf32 = c6; var x7: vf32 = c7;
+  var x8: vf32 = c8; var x9: vf32 = c9; var x10: vf32 = c10; var x11: vf32 = c11;
+  var x12: vf32 = c12; var x13: vf32 = c13; var x14: vf32 = c14; var x15: vf32 = c15;
+  for i in 0..10 {
+    x0 = vaddi(x0, x4); x12 = vrotl(vxor(x12, x0), 16); x8 = vaddi(x8, x12); x4 = vrotl(vxor(x4, x8), 12);
+    x0 = vaddi(x0, x4); x12 = vrotl(vxor(x12, x0), 8); x8 = vaddi(x8, x12); x4 = vrotl(vxor(x4, x8), 7);
+    x1 = vaddi(x1, x5); x13 = vrotl(vxor(x13, x1), 16); x9 = vaddi(x9, x13); x5 = vrotl(vxor(x5, x9), 12);
+    x1 = vaddi(x1, x5); x13 = vrotl(vxor(x13, x1), 8); x9 = vaddi(x9, x13); x5 = vrotl(vxor(x5, x9), 7);
+    x2 = vaddi(x2, x6); x14 = vrotl(vxor(x14, x2), 16); x10 = vaddi(x10, x14); x6 = vrotl(vxor(x6, x10), 12);
+    x2 = vaddi(x2, x6); x14 = vrotl(vxor(x14, x2), 8); x10 = vaddi(x10, x14); x6 = vrotl(vxor(x6, x10), 7);
+    x3 = vaddi(x3, x7); x15 = vrotl(vxor(x15, x3), 16); x11 = vaddi(x11, x15); x7 = vrotl(vxor(x7, x11), 12);
+    x3 = vaddi(x3, x7); x15 = vrotl(vxor(x15, x3), 8); x11 = vaddi(x11, x15); x7 = vrotl(vxor(x7, x11), 7);
+    x0 = vaddi(x0, x5); x15 = vrotl(vxor(x15, x0), 16); x10 = vaddi(x10, x15); x5 = vrotl(vxor(x5, x10), 12);
+    x0 = vaddi(x0, x5); x15 = vrotl(vxor(x15, x0), 8); x10 = vaddi(x10, x15); x5 = vrotl(vxor(x5, x10), 7);
+    x1 = vaddi(x1, x6); x12 = vrotl(vxor(x12, x1), 16); x11 = vaddi(x11, x12); x6 = vrotl(vxor(x6, x11), 12);
+    x1 = vaddi(x1, x6); x12 = vrotl(vxor(x12, x1), 8); x11 = vaddi(x11, x12); x6 = vrotl(vxor(x6, x11), 7);
+    x2 = vaddi(x2, x7); x13 = vrotl(vxor(x13, x2), 16); x8 = vaddi(x8, x13); x7 = vrotl(vxor(x7, x8), 12);
+    x2 = vaddi(x2, x7); x13 = vrotl(vxor(x13, x2), 8); x8 = vaddi(x8, x13); x7 = vrotl(vxor(x7, x8), 7);
+    x3 = vaddi(x3, x4); x14 = vrotl(vxor(x14, x3), 16); x9 = vaddi(x9, x14); x4 = vrotl(vxor(x4, x9), 12);
+    x3 = vaddi(x3, x4); x14 = vrotl(vxor(x14, x3), 8); x9 = vaddi(x9, x14); x4 = vrotl(vxor(x4, x9), 7);
+  }
+  vstore(vaddi(x0, lanes(0x61707865)), s, 0 * VL); vstore(vaddi(x1, lanes(0x3320646e)), s, 1 * VL); vstore(vaddi(x2, lanes(0x79622d32)), s, 2 * VL); vstore(vaddi(x3, lanes(0x6b206574)), s, 3 * VL);
+  vstore(vaddi(x4, c4), s, 4 * VL); vstore(vaddi(x5, c5), s, 5 * VL); vstore(vaddi(x6, c6), s, 6 * VL); vstore(vaddi(x7, c7), s, 7 * VL);
+  vstore(vaddi(x8, c8), s, 8 * VL); vstore(vaddi(x9, c9), s, 9 * VL); vstore(vaddi(x10, c10), s, 10 * VL); vstore(vaddi(x11, c11), s, 11 * VL);
+  vstore(vaddi(x12, c12), s, 12 * VL); vstore(vaddi(x13, c13), s, 13 * VL); vstore(vaddi(x14, c14), s, 14 * VL); vstore(vaddi(x15, c15), s, 15 * VL);
+}
+struct Poly@r { h: [i64]@r }                                // h0 h1 h2 in 44 bits each, r0 r1 r2, 20 r1, 20 r2, two words added at the end
+const M44: i64 = 0xfffffffffff;
+fn hi44(a: i64, b: i64) -> i64 { return mulhi(a << 10, b); }          // (a * b) >> 44, b already shifted by 10
+fn poly_new[s](r: region, s: [f32]@s) -> Poly@r {
+  let h: [i64]@r = new(r, [i64], 10);
+  let a: i64 = ((bits(s[0]) & M32) | (bits(s[VL]) << 32)) & 0x0ffffffc0fffffff;
+  let b: i64 = ((bits(s[2 * VL]) & M32) | (bits(s[3 * VL]) << 32)) & 0x0ffffffc0ffffffc;
+  h[3] = a & M44; h[4] = (lshr(a, 44) | (b << 20)) & M44; h[5] = lshr(b, 24);
+  h[6] = h[4] * 20; h[7] = h[5] * 20;
+  h[8] = (bits(s[4 * VL]) & M32) | (bits(s[5 * VL]) << 32); h[9] = (bits(s[6 * VL]) & M32) | (bits(s[7 * VL]) << 32);
+  return Poly(h);
+}
+// Adds data, filled up with zeros to a multiple of 16 bytes.
+fn poly_add[p, d](p: Poly@p, data: [u8]@d) {
+  let full: i64 = len(data) & -16;
+  poly_blocks(fix(p.h, [i64: 10]), sub(data, 0, full));
+  if full < len(data) { region r { let t: [u8]@r = new(r, [u8], 16); copy(sub(t, 0, len(data) - full), sub(data, full, len(data) - full)); poly_blocks(fix(p.h, [i64: 10]), t); } }
+}
+fn poly_blocks[p, d](p: [i64: 10]@p, data: [u8]@d) requires ((len(data) & 15) == 0) {
+  var h0: i64 = p[0]; var h1: i64 = p[1]; var h2: i64 = p[2];
+  let r0: i64 = p[3]; let r1: i64 = p[4]; let r2: i64 = p[5]; let s1: i64 = p[6]; let s2: i64 = p[7];
+  let q0: i64 = r0 << 10; let q1: i64 = r1 << 10; let q2: i64 = r2 << 10; let t1: i64 = s1 << 10; let t2: i64 = s2 << 10;
+  let words: [i64]@d = words_of(data);
+  for i in 0..len(words) step 2 {
+    let a: i64 = words[i]; let b: i64 = words[i + 1];
+    h0 = h0 + (a & M44); h1 = h1 + ((lshr(a, 44) | (b << 20)) & M44); h2 = h2 + (lshr(b, 24) | 0x10000000000);
+    let d0: i64 = (((h0 * r0) & M44) + ((h1 * s2) & M44)) + ((h2 * s1) & M44);
+    let d1: i64 = ((((h0 * r1) & M44) + ((h1 * r0) & M44)) + ((h2 * s2) & M44)) + ((hi44(h0, q0) + hi44(h1, t2)) + hi44(h2, t1));
+    let d2: i64 = ((((h0 * r2) & M44) + ((h1 * r1) & M44)) + ((h2 * r0) & M44)) + ((hi44(h0, q1) + hi44(h1, q0)) + hi44(h2, t2));
+    let d3: i64 = (hi44(h0, q2) + hi44(h1, q1)) + hi44(h2, q0);
+    let e0: i64 = d0 + (d3 * 20);
+    let e1: i64 = d1 + (e0 >> 44);
+    let e2: i64 = d2 + (e1 >> 44);
+    h0 = (e0 & M44) + ((e2 >> 44) * 20); h1 = e1 & M44; h2 = e2 & M44;
+  }
+  p[0] = h0; p[1] = h1; p[2] = h2;
+}
+fn words_of[d](d: [u8]@d) -> [i64]@d requires ((len(d) & 7) == 0) { raw { return forge([i64]@d, addr_ro(d), len(d) >> 3); } }
+fn poly_sum[p, o](p: Poly@p, sizes0: i64, sizes1: i64, out: [u8]@o) requires (len(out) == 16) {
+  region r { let t: [u8]@r = new(r, [u8], 16); put_le(t, 0, sizes0, 8); put_le(t, 8, sizes1, 8); poly_blocks(fix(p.h, [i64: 10]), t); }
+  var h0: i64 = p.h[0]; var h1: i64 = p.h[1]; var h2: i64 = p.h[2];
+  for i in 0..2 {
+    h1 = h1 + (h0 >> 44); h0 = h0 & M44;
+    h2 = h2 + (h1 >> 44); h1 = h1 & M44;
+    h0 = h0 + ((h2 >> 42) * 5); h2 = h2 & 0x3ffffffffff;
+  }
+  h1 = h1 + (h0 >> 44); h0 = h0 & M44; h2 = h2 + (h1 >> 44); h1 = h1 & M44;
+  // minus 2^130 - 5 if that is not negative
+  let g0: i64 = h0 + 5; let g1: i64 = h1 + (g0 >> 44); let g2: i64 = (h2 + (g1 >> 44)) - 0x40000000000;
+  let m: i64 = g2 >> 63;
+  h0 = (h0 & m) | ((g0 & M44) & (m ^ -1)); h1 = (h1 & m) | ((g1 & M44) & (m ^ -1)); h2 = (h2 & m) | (g2 & (m ^ -1));
+  let a: i64 = h0 | (h1 << 44); let b: i64 = lshr(h1, 20) | (h2 << 24);
+  let c: i64 = a + p.h[8];
+  put_le(out, 0, c, 8);
+  put_le(out, 8, (b + p.h[9]) + lshr((a & p.h[8]) | ((a | p.h[8]) & (c ^ -1)), 63), 8);
+  for i in 0..10 { p.h[i] = 0; }
+}
+// Encrypts data in place and gives its tag. A key may be used once with each 'seq'.
+fn seal[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t) requires ((len(k) == 11) && (len(tag) == 16)) { let _: bool = cipher(k, seq, also, data, tag, true); }
+// Decrypts data in place if the tag fits it and 'also'; otherwise data stays as it was.
+fn unseal[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t) -> bool requires ((len(k) == 11) && (len(tag) == 16)) {
+  region r {
+    let t: [u8]@r = new(r, [u8], 16);
+    copy(t, tag);
+    return cipher(k, seq, also, data, t, false);
+  }
+}
+fn cipher[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t, out: bool) -> bool requires ((len(k) == 11) && (len(tag) == 16)) {
+  let n1: i64 = k[9] ^ swap32(seq >> 32); let n2: i64 = k[10] ^ swap32(seq);
+  region r {
+    let s: [f32]@r = new(r, [f32], 16 * VL);
+    chacha_blocks(s, k, n1, n2, 0);
+    let p: Poly@r = poly_new(r, s);
+    var good: bool = true;
+    if !out {
+      let want: [u8]@r = new(r, [u8], 16);
+      poly_add(p, also); poly_add(p, data); poly_sum(p, len(also), len(data), want);
+      good = same_secret(want, tag);
+    }
+    if good {
+      var at: i64 = 0; var b: i64 = 1; var count: i64 = 0;
+      while at < len(data) {
+        if b == VL { count = count + VL; chacha_blocks(s, k, n1, n2, count); b = 0; }
+        let n: i64 = min(64, len(data) - at);
+        mix_block(sub(data, at, n), s, b);
+        at = at + n; b = b + 1;
+      }
+    }
+    if out { poly_add(p, also); poly_add(p, data); poly_sum(p, len(also), len(data), tag); }
+    for i in 0..len(s) { s[i] = 0.0; }
+    return good;
+  }
+}
+fn swap32(x: i64) -> i64 { return (((x & 255) << 24) | ((x & 0xff00) << 8)) | (((x >> 8) & 0xff00) | ((x >> 24) & 255)); }
+fn mix_block[d, s](d: [u8]@d, s: [f32]@s, b: i64) requires (((len(d) <= 64) && (len(s) == (16 * VL))) && ((b >= 0) && (b < VL))) {
+  let full: i64 = len(d) >> 3;
+  let w: [i64]@d = words_of(sub(d, 0, full * 8));
+  for i in 0..full { w[i] = w[i] ^ ((bits(s[((i * 2) * VL) + b]) & M32) | (bits(s[(((i * 2) + 1) * VL) + b]) << 32)); }
+  for i in (full * 8)..len(d) { d[i] = d[i] ^ (bits(s[((i >> 2) * VL) + b]) >> ((i & 3) * 8)); }
+}
+
+// ---- X25519: numbers modulo 2^255 - 19 as five pieces of 51 bits ----
+const M51: i64 = 0x7ffffffffffff;
+fn f_mul[o, a, b](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b) {
+  // the pieces may have 53 bits. Every product is split at bit 51: mulhi(x << 6, y << 7) is (x * y) >> 51.
+  let a0: i64 = a[0]; let a1: i64 = a[1]; let a2: i64 = a[2]; let a3: i64 = a[3]; let a4: i64 = a[4];
+  let b0: i64 = b[0]; let b1: i64 = b[1]; let b2: i64 = b[2]; let b3: i64 = b[3]; let b4: i64 = b[4];
+  let w1: i64 = a1 * 19; let w2: i64 = a2 * 19; let w3: i64 = a3 * 19; let w4: i64 = a4 * 19;
+  let p0: i64 = a0 << 6; let p1: i64 = a1 << 6; let p2: i64 = a2 << 6; let p3: i64 = a3 << 6; let p4: i64 = a4 << 6;
+  let v1: i64 = w1 << 6; let v2: i64 = w2 << 6; let v3: i64 = w3 << 6; let v4: i64 = w4 << 6;
+  let q0: i64 = b0 << 7; let q1: i64 = b1 << 7; let q2: i64 = b2 << 7; let q3: i64 = b3 << 7; let q4: i64 = b4 << 7;
+  let h0: i64 = ((mulhi(p0, q0) + mulhi(v1, q4)) + (mulhi(v2, q3) + mulhi(v3, q2))) + mulhi(v4, q1);
+  let h1: i64 = ((mulhi(p0, q1) + mulhi(p1, q0)) + (mulhi(v2, q4) + mulhi(v3, q3))) + mulhi(v4, q2);
+  let h2: i64 = ((mulhi(p0, q2) + mulhi(p1, q1)) + (mulhi(p2, q0) + mulhi(v3, q4))) + mulhi(v4, q3);
+  let h3: i64 = ((mulhi(p0, q3) + mulhi(p1, q2)) + (mulhi(p2, q1) + mulhi(p3, q0))) + mulhi(v4, q4);
+  let h4: i64 = ((mulhi(p0, q4) + mulhi(p1, q3)) + (mulhi(p2, q2) + mulhi(p3, q1))) + mulhi(p4, q0);
+  let r0: i64 = ((((a0 * b0) & M51) + ((w1 * b4) & M51)) + (((w2 * b3) & M51) + ((w3 * b2) & M51))) + (((w4 * b1) & M51) + (h4 * 19));
+  let r1: i64 = (((((a0 * b1) & M51) + ((a1 * b0) & M51)) + (((w2 * b4) & M51) + ((w3 * b3) & M51))) + (((w4 * b2) & M51) + h0)) + (r0 >> 51);
+  let r2: i64 = (((((a0 * b2) & M51) + ((a1 * b1) & M51)) + (((a2 * b0) & M51) + ((w3 * b4) & M51))) + (((w4 * b3) & M51) + h1)) + (r1 >> 51);
+  let r3: i64 = (((((a0 * b3) & M51) + ((a1 * b2) & M51)) + (((a2 * b1) & M51) + ((a3 * b0) & M51))) + (((w4 * b4) & M51) + h2)) + (r2 >> 51);
+  let r4: i64 = (((((a0 * b4) & M51) + ((a1 * b3) & M51)) + (((a2 * b2) & M51) + ((a3 * b1) & M51))) + (((a4 * b0) & M51) + h3)) + (r3 >> 51);
+  let e0: i64 = (r0 & M51) + ((r4 >> 51) * 19);
+  o[0] = e0 & M51; o[1] = (r1 & M51) + (e0 >> 51); o[2] = r2 & M51; o[3] = r3 & M51; o[4] = r4 & M51;
+}
+fn f_squares[o, a](o: [i64: 5]@o, a: [i64: 5]@a, n: i64) { f_mul(o, a, a); for i in 1..n { f_mul(o, o, o); } }
+fn f_add[o, a, b](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b) { for i in 0..5 { o[i] = a[i] + b[i]; } }
+fn f_sub[o, a, b](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b) {
+  // twice the modulus keeps the pieces positive
+  o[0] = (a[0] + 0xfffffffffffda) - b[0];
+  for i in 1..5 { o[i] = (a[i] + 0xffffffffffffe) - b[i]; }
+}
+fn f_swap[a, b](a: [i64: 5]@a, b: [i64: 5]@b, m: i64) { for i in 0..5 { let t: i64 = (a[i] ^ b[i]) & m; a[i] = a[i] ^ t; b[i] = b[i] ^ t; } }
+fn f_inverse[o, a](o: [i64: 5]@o, a: [i64: 5]@a) {
+  // a to the power 2^255 - 21
+  region r {
+    let t0: [i64: 5]@r = new(r, [i64: 5]); let t1: [i64: 5]@r = new(r, [i64: 5]); let t2: [i64: 5]@r = new(r, [i64: 5]); let t3: [i64: 5]@r = new(r, [i64: 5]);
+    f_squares(t0, a, 1); f_squares(t1, t0, 2); f_mul(t1, a, t1); f_mul(t0, t0, t1);                    // 2, 9, 11
+    f_squares(t2, t0, 1); f_mul(t1, t1, t2);                                                           // 2^5 - 1
+    f_squares(t2, t1, 5); f_mul(t1, t2, t1);                                                           // 2^10 - 1
+    f_squares(t2, t1, 10); f_mul(t2, t2, t1);                                                          // 2^20 - 1
+    f_squares(t3, t2, 20); f_mul(t2, t3, t2);                                                          // 2^40 - 1
+    f_squares(t2, t2, 10); f_mul(t1, t2, t1);                                                          // 2^50 - 1
+    f_squares(t2, t1, 50); f_mul(t2, t2, t1);                                                          // 2^100 - 1
+    f_squares(t3, t2, 100); f_mul(t2, t3, t2);                                                         // 2^200 - 1
+    f_squares(t2, t2, 50); f_mul(t1, t2, t1);                                                          // 2^250 - 1
+    f_squares(t1, t1, 5); f_mul(o, t1, t0);
+  }
+}
+// out = secret times the point; false if the result is zero, which only a hostile point can cause.
+// The public key of a secret is x25519(out, secret, X25519_BASE).
+global X25519_BASE: [u8: 32] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+fn x25519[o, k, p](out: [u8]@o, secret: [u8]@k, point: [u8]@p) -> bool requires (((len(out) == 32) && (len(secret) == 32)) && (len(point) == 32)) {
+  region r {
+    let k: [u8]@r = new(r, [u8], 32);
+    copy(k, secret);
+    k[0] = k[0] & 248; k[31] = (k[31] & 127) | 64;
+    let u: [i64: 5]@r = new(r, [i64: 5]);
+    let p: [i64]@r = new(r, [i64], 4);
+    for i in 0..4 { p[i] = le32(point, i * 8) | (le32(point, (i * 8) + 4) << 32); }
+    u[0] = p[0] & M51; u[1] = (lshr(p[0], 51) | (p[1] << 13)) & M51; u[2] = (lshr(p[1], 38) | (p[2] << 26)) & M51;
+    u[3] = (lshr(p[2], 25) | (p[3] << 39)) & M51; u[4] = lshr(p[3], 12) & M51;
+    let x2: [i64: 5]@r = new(r, [i64: 5]); let z2: [i64: 5]@r = new(r, [i64: 5]); let x3: [i64: 5]@r = new(r, [i64: 5]); let z3: [i64: 5]@r = new(r, [i64: 5]);
+    let a: [i64: 5]@r = new(r, [i64: 5]); let b: [i64: 5]@r = new(r, [i64: 5]); let c: [i64: 5]@r = new(r, [i64: 5]); let d: [i64: 5]@r = new(r, [i64: 5]);
+    let e: [i64: 5]@r = new(r, [i64: 5]); let small: [i64: 5]@r = new(r, [i64: 5]);
+    x2[0] = 1; copy(flat(x3), flat(u)); z3[0] = 1; small[0] = 121665;
+    var last: i64 = 0;
+    for i in 0..255 {
+      let t: i64 = 254 - i;
+      let bit: i64 = (k[t >> 3] >> (t & 7)) & 1;
+      let m: i64 = -(bit ^ last);
+      last = bit;
+      f_swap(x2, x3, m); f_swap(z2, z3, m);
+      f_add(a, x2, z2); f_sub(b, x2, z2); f_add(c, x3, z3); f_sub(d, x3, z3);
+      f_mul(d, d, a); f_mul(c, c, b);
+      f_add(x3, d, c); f_mul(x3, x3, x3);
+      f_sub(z3, d, c); f_mul(z3, z3, z3); f_mul(z3, z3, u);
+      f_mul(a, a, a); f_mul(b, b, b);
+      f_mul(x2, a, b);
+      f_sub(e, a, b); f_mul(z2, e, small); f_add(z2, z2, a); f_mul(z2, z2, e);
+    }
+    f_swap(x2, x3, -last); f_swap(z2, z3, -last);
+    f_inverse(z2, z2); f_mul(x2, x2, z2);
+    // the one value below the modulus
+    x2[2] = x2[2] + (x2[1] >> 51); x2[1] = x2[1] & M51; x2[3] = x2[3] + (x2[2] >> 51); x2[2] = x2[2] & M51; x2[4] = x2[4] + (x2[3] >> 51); x2[3] = x2[3] & M51;
+    x2[0] = x2[0] + ((x2[4] >> 51) * 19); x2[4] = x2[4] & M51;
+    var q: i64 = (x2[0] + 19) >> 51;
+    for i in 1..5 { q = (x2[i] + q) >> 51; }
+    q = q * 19;
+    for i in 0..5 { q = q + x2[i]; x2[i] = q & M51; q = q >> 51; }
+    put_le(out, 0, x2[0] | (x2[1] << 51), 8); put_le(out, 8, lshr(x2[1], 13) | (x2[2] << 38), 8);
+    put_le(out, 16, lshr(x2[2], 26) | (x2[3] << 25), 8); put_le(out, 24, lshr(x2[3], 39) | (x2[4] << 12), 8);
+    wipe(k);
+    var any: i64 = 0;
+    for i in 0..32 { any = any | out[i]; }
+    return any != 0;
+  }
+}
+
+// ---- P-256: numbers modulo m as five pieces of 52 bits, below 2 m, times 2^260 ("Montgomery form") ----
+const M52: i64 = 0xfffffffffffff;
+global P_M: [i64: 5] = [0xfffffffffffff, 0xfffffffffff, 0x0, 0x1000000000, 0xffffffff0000];            // the field, and what turns a number into its form
+global P_R: [i64: 5] = [0x300, 0xffffffff00000, 0xffffefffffffb, 0xfdfffffffffff, 0x4ffffff];
+global N_M: [i64: 5] = [0x9cac2fc632551, 0xada7179e84f3b, 0xfffffffbce6fa, 0xfffffffff, 0xffffffff0000];            // the order of the group
+global N_R: [i64: 5] = [0x5cc0dea6dc3ba, 0x192a067d8a084, 0xbec59615571bb, 0x1fc245b2392b6, 0xe12d9559d956];
+const P_I: i64 = 1; const N_I: i64 = 0x1c8aaee00bc4f;                       // -1 / m modulo 2^52
+global P_B: [i64: 5] = [0xdf6229c4bddfd, 0xca8843090d89c, 0x212ed6acf005c, 0x83415a220abf7, 0xc30061dd4874];            // the curve y y = x x x - 3 x + b, and its first point, in the form
+global P_G: [i64: 3, 5] = [0x30d418a9143c1, 0xc4fedb60179e7, 0x62251075ba95f, 0x5c669fb732b77, 0x8905f76b5375, 0x5357ce95560a8, 0x43a19e45cddf2, 0x21f3258b4ab8e, 0xd8552e88688dd, 0x571ff18a5885, 0x10, 0xf000000000000, 0xfffffffffffff, 0xffeffffffffff, 0xfffff];
+global P_E: [u8: 32] = [255, 255, 255, 255, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253];            // m - 2: the power that inverts
+global N_E: [u8: 32] = [255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 188, 230, 250, 173, 167, 23, 158, 132, 243, 185, 202, 194, 252, 99, 37, 79];
+fn n_mul[o, a, b, m](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b, m: [i64: 5]@m, inv: i64) {
+  // a * b / 2^260
+  let b0: i64 = b[0]; let b1: i64 = b[1]; let b2: i64 = b[2]; let b3: i64 = b[3]; let b4: i64 = b[4];
+  let q0: i64 = b0 << 6; let q1: i64 = b1 << 6; let q2: i64 = b2 << 6; let q3: i64 = b3 << 6; let q4: i64 = b4 << 6;
+  let m0: i64 = m[0]; let m1: i64 = m[1]; let m2: i64 = m[2]; let m3: i64 = m[3]; let m4: i64 = m[4];
+  let n0: i64 = m0 << 6; let n1: i64 = m1 << 6; let n2: i64 = m2 << 6; let n3: i64 = m3 << 6; let n4: i64 = m4 << 6;
+  var t0: i64 = 0; var t1: i64 = 0; var t2: i64 = 0; var t3: i64 = 0; var t4: i64 = 0;
+  for i in 0..5 {
+    let x: i64 = a[i]; let y: i64 = x << 6;
+    let s0: i64 = t0 + ((x * b0) & M52);
+    let u: i64 = (s0 * inv) & M52; let v: i64 = u << 6;
+    let c: i64 = (s0 + ((u * m0) & M52)) >> 52;
+    t0 = (((t1 + c) + (((x * b1) & M52) + ((u * m1) & M52))) + mulhi(y, q0)) + mulhi(v, n0);
+    t1 = ((t2 + (((x * b2) & M52) + ((u * m2) & M52))) + mulhi(y, q1)) + mulhi(v, n1);
+    t2 = ((t3 + (((x * b3) & M52) + ((u * m3) & M52))) + mulhi(y, q2)) + mulhi(v, n2);
+    t3 = ((t4 + (((x * b4) & M52) + ((u * m4) & M52))) + mulhi(y, q3)) + mulhi(v, n3);
+    t4 = mulhi(y, q4) + mulhi(v, n4);
+  }
+  t1 = t1 + (t0 >> 52); t2 = t2 + (t1 >> 52); t3 = t3 + (t2 >> 52);
+  o[0] = t0 & M52; o[1] = t1 & M52; o[2] = t2 & M52; o[3] = t3 & M52; o[4] = t4 + (t3 >> 52);
+}
+// o = a + (sign * b) + (k * m), then one more k0 * m if that is negative
+fn n_fit[o, a, b, m](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b, sign: i64, m: [i64: 5]@m, k: i64, k0: i64) -> i64 {
+  var c: i64 = 0;
+  for i in 0..5 { c = c + ((a[i] + (b[i] * sign)) + (m[i] * k)); o[i] = c & M52; c = c >> 52; }
+  // c is -1 if the sum is negative, otherwise 0
+  let neg: i64 = c;
+  c = 0;
+  for i in 0..5 { c = c + (o[i] + ((m[i] * k0) & neg)); o[i] = c & M52; c = c >> 52; }
+  return neg;
+}
+fn n_add[o, a, b, m](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b, m: [i64: 5]@m) { let _: i64 = n_fit(o, a, b, 1, m, -2, 2); }
+fn n_sub[o, a, b, m](o: [i64: 5]@o, a: [i64: 5]@a, b: [i64: 5]@b, m: [i64: 5]@m) { let _: i64 = n_fit(o, a, b, -1, m, 0, 2); }
+global P_0: [i64: 5]; global P_1: [i64: 5] = [1, 0, 0, 0, 0];
+fn n_below[a, m](a: [i64: 5]@a, m: [i64: 5]@m) -> i64 { let v: i64 = n_fit(a, a, P_0, 1, m, -1, 1); return v; }      // a below 2 m becomes a below m; -1 if it was already
+fn n_from[o, b](o: [i64: 5]@o, b: [u8]@b) requires (len(b) == 32) {
+  let w3: i64 = (be32(b, 0) << 32) | be32(b, 4); let w2: i64 = (be32(b, 8) << 32) | be32(b, 12);
+  let w1: i64 = (be32(b, 16) << 32) | be32(b, 20); let w0: i64 = (be32(b, 24) << 32) | be32(b, 28);
+  o[0] = w0 & M52; o[1] = (lshr(w0, 52) | (w1 << 12)) & M52; o[2] = (lshr(w1, 40) | (w2 << 24)) & M52; o[3] = (lshr(w2, 28) | (w3 << 36)) & M52; o[4] = lshr(w3, 16);
+}
+fn n_to[b, a](b: [u8]@b, a: [i64: 5]@a) requires (len(b) == 32) {
+  put_be(b, 24, a[0] | (a[1] << 52), 8); put_be(b, 16, lshr(a[1], 12) | (a[2] << 40), 8);
+  put_be(b, 8, lshr(a[2], 24) | (a[3] << 28), 8); put_be(b, 0, lshr(a[3], 36) | (a[4] << 16), 8);
+}
+fn n_zero[a](a: [i64: 5]@a) -> bool { return (((a[0] | a[1]) | (a[2] | a[3])) | a[4]) == 0; }
+fn n_inverse[o, a, m, e](o: [i64: 5]@o, a: [i64: 5]@a, m: [i64: 5]@m, inv: i64, e: [u8: 32]@e) {
+  // the power is public
+  region r {
+    let x: [i64: 5]@r = new(r, [i64: 5]);
+    copy(flat(x), flat(a));                                  // the highest bit of both powers is 1
+    for i in 1..256 { n_mul(x, x, x, m, inv); if ((e[i >> 3] >> (7 - (i & 7))) & 1) == 1 { n_mul(x, x, a, m, inv); } }
+    copy(flat(o), flat(x));
+  }
+}
+// Points are x y z with the place (x / z, y / z). One formula without exceptions adds, doubles, and
+// handles the point "nowhere" 0 1 0 (Renes, Costello, Batina 2015, algorithm 4).
+fn p_add[o, a, b, t](o: [i64: 3, 5]@o, a: [i64: 3, 5]@a, b: [i64: 3, 5]@b, t: [i64: 8, 5]@t) {
+  let x1: [i64: 5]@a = row(a, 0); let y1: [i64: 5]@a = row(a, 1); let z1: [i64: 5]@a = row(a, 2);
+  let x2: [i64: 5]@b = row(b, 0); let y2: [i64: 5]@b = row(b, 1); let z2: [i64: 5]@b = row(b, 2);
+  let t0: [i64: 5]@t = row(t, 0); let t1: [i64: 5]@t = row(t, 1); let t2: [i64: 5]@t = row(t, 2); let t3: [i64: 5]@t = row(t, 3); let t4: [i64: 5]@t = row(t, 4);
+  let x: [i64: 5]@t = row(t, 5); let y: [i64: 5]@t = row(t, 6); let z: [i64: 5]@t = row(t, 7);
+  n_mul(t0, x1, x2, P_M, P_I); n_mul(t1, y1, y2, P_M, P_I); n_mul(t2, z1, z2, P_M, P_I); n_add(t3, x1, y1, P_M); n_add(t4, x2, y2, P_M);
+  n_mul(t3, t3, t4, P_M, P_I); n_add(t4, t0, t1, P_M); n_sub(t3, t3, t4, P_M); n_add(t4, y1, z1, P_M); n_add(x, y2, z2, P_M);
+  n_mul(t4, t4, x, P_M, P_I); n_add(x, t1, t2, P_M); n_sub(t4, t4, x, P_M); n_add(x, x1, z1, P_M); n_add(y, x2, z2, P_M);
+  n_mul(x, x, y, P_M, P_I); n_add(y, t0, t2, P_M); n_sub(y, x, y, P_M); n_mul(z, P_B, t2, P_M, P_I); n_sub(x, y, z, P_M);
+  n_add(z, x, x, P_M); n_add(x, x, z, P_M); n_sub(z, t1, x, P_M); n_add(x, t1, x, P_M); n_mul(y, P_B, y, P_M, P_I);
+  n_add(t1, t2, t2, P_M); n_add(t2, t1, t2, P_M); n_sub(y, y, t2, P_M); n_sub(y, y, t0, P_M); n_add(t1, y, y, P_M);
+  n_add(y, t1, y, P_M); n_add(t1, t0, t0, P_M); n_add(t0, t1, t0, P_M); n_sub(t0, t0, t2, P_M); n_mul(t1, t4, y, P_M, P_I);
+  n_mul(t2, t0, y, P_M, P_I); n_mul(y, x, z, P_M, P_I); n_add(y, y, t2, P_M); n_mul(x, t3, x, P_M, P_I); n_sub(x, x, t1, P_M);
+  n_mul(z, t4, z, P_M, P_I); n_mul(t1, t3, t0, P_M, P_I); n_add(z, z, t1, P_M);
+  copy(flat(o), sub(flat(t), 25, 15));
+}
+// o = k times the point, k as 32 bytes; every step does the same whatever k is
+fn p_mul[o, k, p](o: [i64: 3, 5]@o, k: [u8]@k, p: [i64: 3, 5]@p) requires (len(k) == 32) {
+  region r {
+    let t: [i64: 8, 5]@r = new(r, [i64: 8, 5]);
+    let table: [i64: 16, 15]@r = new(r, [i64: 16, 15]);      // 0 to 15 times the point
+    let a: [i64: 3, 5]@r = new(r, [i64: 3, 5]); let s: [i64: 3, 5]@r = new(r, [i64: 3, 5]);
+    copy(sub(flat(a), 5, 5), flat(P_ONE));
+    for i in 0..16 { copy(flat(row(table, i)), flat(a)); p_add(a, a, p, t); }
+    copy(flat(a), flat(row(table, 0)));
+    for i in 0..64 {
+      for j in 0..4 { p_add(a, a, a, t); }
+      let d: i64 = (k[i >> 1] >> (4 - ((i & 1) * 4))) & 15;
+      for j in 0..15 { s[j / 5, j % 5] = 0; }
+      for n in 0..16 {
+        let m: i64 = ((n ^ d) - 1) >> 63;                    // -1 for the one that is wanted
+        let e: [i64]@r = flat(row(table, n)); let f: [i64]@r = flat(s);
+        for j in 0..15 { f[j] = f[j] | (e[j] & m); }
+      }
+      p_add(a, a, s, t);
+    }
+    copy(flat(o), flat(a));
+    for i in 0..16 { for j in 0..15 { table[i, j] = 0; } }
+  }
+}
+global P_ONE: [i64: 5] = [0x10, 0xf000000000000, 0xfffffffffffff, 0xffeffffffffff, 0xfffff];
+// The place of a point as two numbers below m; false for "nowhere"
+fn p_place[x, y, p](x: [i64: 5]@x, y: [i64: 5]@y, p: [i64: 3, 5]@p) -> bool {
+  region r {
+    let z: [i64: 5]@r = new(r, [i64: 5]);
+    n_inverse(z, row(p, 2), P_M, P_I, P_E);
+    n_mul(x, row(p, 0), z, P_M, P_I); n_mul(x, x, P_1, P_M, P_I); let _: i64 = n_below(x, P_M);
+    n_mul(y, row(p, 1), z, P_M, P_I); n_mul(y, y, P_1, P_M, P_I); let _: i64 = n_below(y, P_M);
+    n_mul(z, z, P_1, P_M, P_I); let _: i64 = n_below(z, P_M);
+    return !n_zero(z);
+  }
+}
+// Whether a secret of 32 bytes is from 1 to the order of the group minus 1
+fn p256_secret_ok[k](k: [u8]@k) -> bool requires (len(k) == 32) {
+  region r { let a: [i64: 5]@r = new(r, [i64: 5]); n_from(a, k); let z: bool = n_zero(a); return (n_below(a, N_M) == -1) && !z; }
+}
+// The public key of a secret: 4, x, y; 65 bytes
+fn p256_public[k, o](k: [u8]@k, out: [u8]@o) requires ((len(k) == 32) && (len(out) == 65)) {
+  region r {
+    let p: [i64: 3, 5]@r = new(r, [i64: 3, 5]); let x: [i64: 5]@r = new(r, [i64: 5]); let y: [i64: 5]@r = new(r, [i64: 5]);
+    p_mul(p, k, P_G);
+    let _: bool = p_place(x, y, p);
+    out[0] = 4; n_to(sub(out, 1, 32), x); n_to(sub(out, 33, 32), y);
+  }
+}
+// Signs a hash; the signature is r and s, 32 bytes each. The number that must never repeat or leak is made from
+// the secret and the hash (RFC 6979) and from 'more', which may be empty: random bytes make faults harmless.
+fn p256_sign[k, h, m, o](k: [u8]@k, hash: [u8]@h, more: [u8]@m, out: [u8]@o) requires (((len(k) == 32) && (len(hash) == 32)) && ((len(out) == 64) && p256_secret_ok(k))) {
+  region r {
+    let z: [i64: 5]@r = new(r, [i64: 5]); let d: [i64: 5]@r = new(r, [i64: 5]); let c: [i64: 5]@r = new(r, [i64: 5]);
+    let x: [i64: 5]@r = new(r, [i64: 5]); let y: [i64: 5]@r = new(r, [i64: 5]); let p: [i64: 3, 5]@r = new(r, [i64: 3, 5]);
+    n_from(z, hash); let _: i64 = n_below(z, N_M);
+    let zb: [u8]@r = new(r, [u8], 32); n_to(zb, z);
+    let key: [u8]@r = new(r, [u8], 32); let v: [u8]@r = new(r, [u8], 32); let one: [u8]@r = new(r, [u8], 1);
+    for i in 0..32 { v[i] = 1; }
+    for i in 0..2 {
+      let a: Mac@r = mac_new(r, key);
+      one[0] = i;
+      sha_add(a.inner, v); sha_add(a.inner, one); sha_add(a.inner, k); sha_add(a.inner, zb); sha_add(a.inner, more);
+      mac_sum(a, key);
+      hmac(key, v, v);
+    }
+    n_from(d, k); n_mul(d, d, N_R, N_M, N_I);
+    while true {
+      hmac(key, v, v);
+      if p256_secret_ok(v) {
+        p_mul(p, v, P_G);
+        let _: bool = p_place(x, y, p);
+        let _: i64 = n_below(x, N_M);
+        n_to(sub(out, 0, 32), x);
+        // s = (z + r d) / k
+        n_mul(y, x, d, N_M, N_I); n_add(y, y, z, N_M);
+        n_from(c, v); n_mul(c, c, N_R, N_M, N_I); n_inverse(c, c, N_M, N_I, N_E);
+        n_mul(y, y, c, N_M, N_I); let _: i64 = n_below(y, N_M);
+        n_to(sub(out, 32, 32), y);
+        if !n_zero(x) && !n_zero(y) { break; }
+      }
+      let a: Mac@r = mac_new(r, key);
+      one[0] = 0;
+      sha_add(a.inner, v); sha_add(a.inner, one);
+      mac_sum(a, key);
+      hmac(key, v, v);
+    }
+    wipe(key); wipe(v);
+    for i in 0..5 { d[i] = 0; c[i] = 0; }
+  }
+}
+// Whether r s is a signature of the hash by the owner of the public key (4, x, y). Nothing here is secret.
+fn p256_verify[k, h, s](public: [u8]@k, hash: [u8]@h, sign: [u8]@s) -> bool requires ((len(hash) == 32) && (len(sign) == 64)) {
+  if (len(public) != 65) || (public[0] != 4) { return false; }
+  if !p256_secret_ok(sub(sign, 0, 32)) || !p256_secret_ok(sub(sign, 32, 32)) { return false; }
+  region r {
+    let q: [i64: 3, 5]@r = new(r, [i64: 3, 5]); let g: [i64: 3, 5]@r = new(r, [i64: 3, 5]); let t: [i64: 8, 5]@r = new(r, [i64: 8, 5]);
+    let x: [i64: 5]@r = new(r, [i64: 5]); let y: [i64: 5]@r = new(r, [i64: 5]); let w: [i64: 5]@r = new(r, [i64: 5]); let a: [i64: 5]@r = new(r, [i64: 5]); let c: [i64: 5]@r = new(r, [i64: 5]);
+    n_from(x, sub(public, 1, 32)); n_from(y, sub(public, 33, 32));
+    if (n_below(x, P_M) == 0) || (n_below(y, P_M) == 0) { return false; }
+    n_mul(x, x, P_R, P_M, P_I); n_mul(y, y, P_R, P_M, P_I);
+    // on the curve?
+    n_mul(a, x, x, P_M, P_I); n_mul(a, a, x, P_M, P_I);
+    for i in 0..3 { n_sub(a, a, x, P_M); }
+    n_add(a, a, P_B, P_M); n_mul(c, y, y, P_M, P_I); n_sub(a, a, c, P_M); let _: i64 = n_below(a, P_M);
+    if !n_zero(a) { return false; }
+    copy(flat(row(q, 0)), flat(x)); copy(flat(row(q, 1)), flat(y)); copy(flat(row(q, 2)), flat(P_ONE));
+    // hash / s times the first point, plus r / s times the key
+    n_from(w, sub(sign, 32, 32)); n_mul(w, w, N_R, N_M, N_I); n_inverse(w, w, N_M, N_I, N_E);
+    let b: [u8]@r = new(r, [u8], 32);
+    n_from(a, hash); n_mul(a, a, w, N_M, N_I); let _: i64 = n_below(a, N_M); n_to(b, a);
+    p_mul(g, b, P_G);
+    n_from(a, sub(sign, 0, 32)); n_mul(a, a, w, N_M, N_I); let _: i64 = n_below(a, N_M); n_to(b, a);
+    p_mul(q, b, q);
+    p_add(g, g, q, t);
+    if !p_place(x, y, g) { return false; }
+    let _: i64 = n_below(x, N_M);
+    n_to(b, x);
+    return equal(b, sub(sign, 0, 32));
+  }
+}
+
+// ---- base64 ----
+fn add_base64[l, d](out: list [u8]@l, d: [u8]@d) {
+  let abc: [u8]@static = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for i in 0..len(d) step 3 {
+    var v: i64 = d[i] << 16;
+    let n: i64 = min(len(d) - i, 3);
+    if n > 1 { v = v | (d[i + 1] << 8); }
+    if n > 2 { v = v | d[i + 2]; }
+    push(out, abc[v >> 18]); push(out, abc[(v >> 12) & 63]);
+    if n > 1 { push(out, abc[(v >> 6) & 63]); } else { push(out, '='); }
+    if n > 2 { push(out, abc[v & 63]); } else { push(out, '='); }
+  }
+}
+// Adds what the text stands for; spaces and line ends in it are skipped. False if it is not base64.
+fn from_base64[l, t](out: list [u8]@l, t: [u8]@t) -> bool {
+  var v: i64 = 0; var n: i64 = 0; var ends: i64 = 0;
+  for i in 0..len(t) {
+    let c: i64 = t[i];
+    var x: i64 = -1;
+    if (c >= 'A') && (c <= 'Z') { x = c - 'A'; } else if (c >= 'a') && (c <= 'z') { x = c - 71; } else if (c >= '0') && (c <= '9') { x = c + 4; }
+    else if c == '+' { x = 62; } else if c == '/' { x = 63; } else if c == '=' { x = 0; ends = ends + 1; }
+    if x < 0 { if ((c == ' ') || (c == '\t')) || ((c == '\n') || (c == '\r')) { continue; } return false; }
+    if (ends > 2) || ((ends > 0) && (c != '=')) { return false; }
+    v = (v << 6) | x; n = n + 1;
+    if n == 4 {
+      push(out, v >> 16); if ends < 2 { push(out, v >> 8); } if ends < 1 { push(out, v); }
+      v = 0; n = 0;
+    }
+  }
+  return n == 0;
+}
