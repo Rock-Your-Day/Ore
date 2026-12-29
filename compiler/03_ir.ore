@@ -36,10 +36,10 @@ const O_LOOP: i64 = 34;    // K = head label, D = end label, B = continue label
 const O_ENDL: i64 = 35;    // end of loop, K = head label
 const O_TRC: i64 = 36;     // trap if a cc b; cc in D, trap kind in K
 const O_TRAP: i64 = 37;
-const O_PARAM: i64 = 38;   // d = incoming slot K
-const O_ARG: i64 = 39;     // outgoing slot K = a
+const O_PARAM: i64 = 38;   // d = incoming slot K; slots 0 and 1 are registers
+const O_ARG: i64 = 39;     // outgoing slot K = a; only other O_ARG may stand between this and the call
 const O_CALL: i64 = 40;    // K = function
-const O_GETR: i64 = 41;    // d = result part K
+const O_GETR: i64 = 41;    // d = result part K; parts from 2 on use the argument slots K - 2
 const O_RETV: i64 = 42;    // result part K = a
 const O_RET: i64 = 43;
 const O_SYS: i64 = 44;     // d = system call, arguments in outgoing slots
@@ -58,6 +58,7 @@ const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
 const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
 const O_PAUSE: i64 = 58;   // waiting for another core
 const O_SP: i64 = 59;      // d = stack pointer
+const O_SARG: i64 = 60;    // outgoing slot K = a for a system call, always in memory
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;
@@ -87,6 +88,7 @@ global IB: [i64: 60000];
 global IC: [i64: 60000];
 global IK: [i64: 60000];
 global IL: [i64: 60000];   // source line
+global IF: [i64: 60000];   // function it was written in
 global NI: i64;
 
 const INF: i64 = 4611686018427387904;
@@ -157,8 +159,17 @@ fn emit(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64) {
     IC[NI] = c;
     IK[NI] = k;
     IL[NI] = TL[P] % 1048576;
+    IF[NI] = CF;
     NI = NI + 1;
   }
+}
+// A mistake known at compile time. Inside an inlined function only this one call is wrong, so the
+// program stops when it gets there, exactly as it would without inlining.
+global INL: i64;           // depth of inlined functions
+fn wrong(code: i64, kind: i64) {
+  if NOEMIT > 0 { return; }
+  if INL == 0 { fail(code); }
+  emit(O_TRAP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kind);
 }
 fn setlab(l: i64) { emit(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); }
 fn jump(l: i64) { if REACH == 1 { emit(O_BR, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); } }
@@ -238,7 +249,7 @@ fn fold(o: i64, x: i64, y: i64) -> i64 {
     if (y & 63) == 0 { return x; }
     return ((x >> 1) & 9223372036854775807) >> ((y & 63) - 1);
   }
-  if y == 0 { fail(31); }
+  if y == 0 { wrong(31, R_DIV); return 0; }
   if o == O_DIV { return x / y; }
   return x % y;
 }
@@ -266,7 +277,7 @@ fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
     if VLO[b] == 0 {
       if ((o == O_ADD) || (o == O_SUB)) || (((o == O_SHL) || (o == O_SHR)) || ((o == O_OR) || (o == O_XOR))) { return a; }
       if (o == O_MUL) || (o == O_AND) { return b; }
-      if (o == O_DIV) || (o == O_REM) { fail(31); }
+      if (o == O_DIV) || (o == O_REM) { wrong(31, R_DIV); return b; }
     }
     if (k == 1) && ((o == O_MUL) || (o == O_DIV)) { return a; }
     if (o == O_MUL) && (log2(k) > 0) {
@@ -339,7 +350,7 @@ fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
 // Traps unless 0 <= e and e + n <= lim. Emits nothing when that is already proven.
 fn chk(e: i64, lim: i64, n: i64) {
   if VK[lim] == 1 {
-    if VK[e] == 1 { if (VLO[e] < 0) || ((VLO[e] + n) > VLO[lim]) { if NOEMIT == 0 { fail(19); } } }
+    if VK[e] == 1 { if (VLO[e] < 0) || ((VLO[e] + n) > VLO[lim]) { wrong(19, R_BOUNDS); return; } }
     if (VLO[e] >= 0) && ((VHI[e] < INF) && ((VHI[e] + n) <= VLO[lim])) { return; }
   }
   if (VLO[e] >= 0) && ((n == 1) && (VHS[e] == lim)) { return; }

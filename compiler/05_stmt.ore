@@ -390,6 +390,7 @@ fn s_borrow() {
 }
 fn s_return() {
   if FPAR[CF] > 0 { fail(34); }
+  if NOEMIT == 0 { INN = INN + 1; }
   P = P + 1;
   let t: i64 = FRT[CF];
   if t != Y_VOID {
@@ -399,12 +400,19 @@ fn s_return() {
   else { setv(Y_VOID, 0 - 1); }
   var a: i64 = ER;
   var b: i64 = ES;
-  consumed(0);
-  if NRG > 0 {
+  consumed(NLB);
+  if NRG > NRB {
     if t != Y_VOID { if VM[a] == 1 { a = nv(cls(t)); mov(a, ER, t); } }
-    freeregions(0);
+    if two(t) { if VM[b] == 1 { b = nv(0); mov(b, ES, Y_I64); } }
+    freeregions(NRB);
   }
-  if LENS >= 0 {
+  if ((INL > 0) && (INN == 1)) && ((NOEMIT == 0) && ((P + 1) == INE)) {
+    // the only return, at the very end of an inlined function: the value itself is the result
+    RVA = a;
+    RVB = b;
+    INN = 0 - 1;
+  }
+  else if LENS >= 0 {
     if t != Y_VOID { mov(RVA, a, t); }
     if two(t) { mov(RVB, b, Y_I64); }
     jump(LENS);
@@ -420,7 +428,7 @@ fn retval(t: i64, a: i64, b: i64) {
 }
 fn s_jump(isbreak: i64) {
   P = P + 1;
-  if NLP == 0 { fail(26); }
+  if NLP == NLPB { fail(26); }
   let k: i64 = NLP - 1;
   consumed(LPL[k]);
   agree(LPS[k], LPL[k]);
@@ -471,8 +479,103 @@ fn contracts(kind: i64) {
   }
   P = p;
 }
+// ---- inlining ----
+// A call of a small function is replaced by its body, parsed again with the arguments in place of
+// the parameters. The function is still compiled on its own, which is where mistakes are reported.
+global INE: i64;           // token of the closing brace of the inlined body
+global INN: i64;           // returns seen, or -1 when the value of the last one is the result
+global NRB: i64;           // regions and loops that belong to callers
+global NLPB: i64;
+global INS: [i64: 16];     // functions being inlined, the compiled one first
+const INMAX: i64 = 80;     // tokens
+
+fn measure(f: i64) {
+  var i: i64 = FTK[f];
+  FSZ[f] = 0;
+  FLP[f] = 0;
+  while i < P {
+    if TK[i] == T_NAME {
+      if TV[i] == K_PARALLEL { FSZ[f] = 100000; }
+      if (TV[i] == K_FOR) || (TV[i] == K_WHILE) { FLP[f] = 1; }
+    }
+    i = i + 1;
+  }
+  FSZ[f] = FSZ[f] + (P - FTK[f]);
+}
+fn inlinable(f: i64) -> bool {
+  if ((ARCHV == 2) || (NOEMIT > 0)) || ((PASS == 1) || (INL > 4)) { return 1 == 0; }
+  if ((FSZ[f] > INMAX) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
+  // small recursive functions are unrolled a little
+  var i: i64 = 0;
+  var n: i64 = 0;
+  while i <= INL { if INS[i] == f { n = n + 1; } i = i + 1; }
+  return (n == 0) || ((n < 3) && (FSZ[f] < 40));
+}
+fn fixed(r: i64, t: i64) -> i64 {
+  // a vreg that never changes, holding the value of r
+  if (VM[r] == 1) || ((VK[r] == 1) && (cls(t) > 0)) { let q: i64 = nv(cls(t)); mov(q, r, t); VLO[q] = VLO[r]; VHI[q] = VHI[r]; return q; }
+  return r;
+}
+// Arguments are in CSR and CSS from 'base'; leaves the result in ER and ES.
+fn inlined(f: i64, base: i64) {
+  let cf: i64 = CF; let p: i64 = P; let nl: i64 = NL; let nlb: i64 = NLB; let nrb: i64 = NRB; let nlpb: i64 = NLPB;
+  let lens: i64 = LENS; let rva: i64 = RVA; let rvb: i64 = RVB; let resr: i64 = RESR; let ress: i64 = RESS;
+  let rawd: i64 = RAWD; let ine: i64 = INE; let inn: i64 = INN; let ck: i64 = CK; let bd: i64 = BDEAD; let snn: i64 = SNN;
+  CF = f;
+  INL = INL + 1;
+  INS[INL] = f;
+  NLB = NL; NRB = NRG; NLPB = NLP; RAWD = 0; INN = 0; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
+  let t: i64 = FRT[f];
+  var i: i64 = 0;
+  while i < FPN[f] {
+    let pt: i64 = FPT[(f * MAXP) + i];
+    var r: i64 = CSR[base + i];
+    var s: i64 = CSS[base + i];
+    if FLP[f] == 1 { r = fixed(r, pt); if two(pt) { s = fixed(s, Y_I64); } }
+    VPIN[r] = 1;
+    if two(pt) { VPIN[s] = 1; }
+    if pt == Y_REGION { s = FPR[(f * MAXP) + i]; }
+    bind(FPM[(f * MAXP) + i], pt, r, s, 0);
+    i = i + 1;
+  }
+  let np: i64 = NL;
+  LENS = label();
+  if FRQ[f] > 0 { contracts(K_REQUIRES); INN = 1; }
+  if t != Y_VOID { RVA = nv(cls(t)); VM[RVA] = 1; }
+  if two(t) { RVB = lenreg(); VM[RVB] = 1; }
+  P = FTK[f];
+  INE = (P + FSZ[f]) - 1;
+  body();
+  if REACH == 1 { consumed(NLB); }
+  NOEMIT = 0;
+  if INN >= 0 {
+    REACH = 1;
+    if INN == 0 {
+      // never returns; the code after it still needs values
+      if t != Y_VOID { if VC[RVA] == 0 { mov(RVA, kc(0), t); } else { mov(RVA, fkc(0), t); } }
+      if two(t) { mov(RVB, kc(0), Y_I64); }
+    }
+    else { setlab(LENS); }
+    if FRQ[f] > 0 { NL = np; contracts(K_ENSURES); }
+  }
+  setv(t, RVA);
+  ES = RVB;
+  REACH = 1;
+  INL = INL - 1;
+  CF = cf; P = p; NL = nl; NLB = nlb; NRB = nrb; NLPB = nlpb; LENS = lens; RVA = rva; RVB = rvb; RESR = resr; RESS = ress;
+  RAWD = rawd; INE = ine; INN = inn; CK = ck; BDEAD = bd; SNN = snn;
+}
+fn body() {
+  eat('{');
+  while no(is('}')) {
+    if is(T_EOF) { fail(1); }
+    if REACH == 0 { fail(17); }
+    stmt();
+  }
+}
 fn compilefn(f: i64) {
   CF = f;
+  INL = 0; INS[0] = f; NLB = 0; NRB = 0; NLPB = 0;
   NI = 0; NVR = 0; NLAB = 0; NL = 0; NLP = 0; NRG = 0; SNN = 0; CSP = 0;
   RAWD = 0; UNSUP = 0; NOEMIT = 0; REACH = 1; LENS = 0 - 1; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
   P = FTK[f];
@@ -504,12 +607,7 @@ fn compilefn(f: i64) {
     if two(t) { RVB = nv(0); VM[RVB] = 1; }
   }
   let np: i64 = NL;
-  eat('{');
-  while no(is('}')) {
-    if is(T_EOF) { fail(1); }
-    if REACH == 0 { fail(17); }
-    stmt();
-  }
+  body();
   if REACH == 1 {
     if t != Y_VOID { fail(18); }
     consumed(0);
@@ -712,6 +810,7 @@ fn d_fn(kern: i64) {
   while isk(K_REQUIRES) || isk(K_ENSURES) { P = P + 1; skip('(', ')'); }
   FTK[CF] = P;
   skip('{', '}');
+  measure(CF);
   NF = NF + 1;
 }
 fn skip(o: i64, c: i64) {

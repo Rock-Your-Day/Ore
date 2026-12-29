@@ -231,7 +231,7 @@ fn sflt(o: i64, t: i64, a: i64, b: i64) -> i64 {
 }
 fn sno(i: i64) {
   let n: i64 = FNM[SCF];
-  failat(29, ((TL[FTK[SCF]] / 1048576) * 1048576) + IL[i], NOFF[n], NLEN[n]);
+  failat(29, ((TL[FTK[IF[i]]] / 1048576) * 1048576) + IL[i], NOFF[n], NLEN[n]);
 }
 fn s_ins(i: i64) {
   let o: i64 = IO[i];
@@ -444,6 +444,7 @@ fn s_module() uses write {
   NID = X_FIRST;
   s_types();
   MASKI = 65512;
+  MASKS = 61480;
   MASKF = 65528;
   // bodies first, so that ids and constants are known; the sections are put in order at the end
   CN0 = 512;

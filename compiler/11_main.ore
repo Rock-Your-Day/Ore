@@ -136,8 +136,8 @@ fn main() -> i64 uses read, write {
   root(K_MAIN);
   if FPN[GX[K_MAIN]] != 0 { P = FTK[GX[K_MAIN]]; fail(16); }
   if FRT[GX[K_MAIN]] != Y_I64 { P = FTK[GX[K_MAIN]]; fail(4); }
-  if ARCHV == 0 { MASKI = 65512; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } x_entry(); }
-  else { MASKI = 536379391; MASKF = 536870911; a_entry(); }
+  if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } x_entry(); }
+  else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; a_entry(); }
   i = 0;
   while i < NW {
     let c0: i64 = NCX;

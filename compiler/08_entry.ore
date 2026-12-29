@@ -56,9 +56,7 @@ fn x_boot() {
   if VLV == 16 { e4(231); } else { e4(7); }
   e3(15, 1, 209);                       // xsetbv
   e1(188); e4(BEND - 64);               // mov esp, top of stack
-  movi(0, 0);
-  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 0;
-  opm(1, 0, 137, 0);                    // mov [rsp], rax
+  movi(1, 0);                           // rt_start(0)
   callto(GX[K_RT_START]);
   e2(15, 11);
 }
@@ -66,11 +64,9 @@ fn x_entry() {
   if OSV == 1 { x_boot(); return; }
   // Linux: rsp points at argc. Hand that address to rt_start on an aligned stack.
   ENTRY = CN0;
-  opr(1, 0, 139, 0, 4);                 // mov rax, rsp
+  opr(1, 0, 139, 1, 4);                 // mov rcx, rsp
   opr(1, 0, 131, 4, 4); e1(192);        // and rsp, -64
   opr(1, 0, 131, 5, 4); e1(64);         // sub rsp, 64
-  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 0;
-  opm(1, 0, 137, 0);                    // mov [rsp], rax
   callto(GX[K_RT_START]);
   e2(15, 11);                           // ud2
   // system-call stub: arguments are the caller's outgoing slots 0..6

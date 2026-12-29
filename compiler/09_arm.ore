@@ -1,7 +1,8 @@
 //@compiler/09_arm.ore
 // ARM64 code generation. Scratch: x16 x17 x15 and v29 v30 v31, and x29 x30 inside atomics.
 // x18 is never touched.
-// Results come back in x15 and x17, or v29; integer registers are preserved by the callee.
+// The first two argument slots travel in x0 x1 or v30 v31; results come back in x15 and x17, or v29.
+// Calls preserve x19 to x28.
 const S0: i64 = 16;
 const S1: i64 = 17;
 const S2: i64 = 15;
@@ -339,17 +340,24 @@ fn a_ins(i: i64) {
     }
     else { a_cmp(a, b); a_jcc(a_cc(d), k); }
   }
-  else if o == O_TRC { a_cmp(a, b); a_jcc(a_cc(d), trapto(k, IL[i])); }
-  else if o == O_TRAP { a_jump(trapto(k, IL[i])); }
+  else if o == O_TRC { a_cmp(a, b); a_jcc(a_cc(d), trapto(k, IL[i], IF[i])); }
+  else if o == O_TRAP { a_jump(trapto(k, IL[i], IF[i])); }
   else if o == O_PARAM {
-    if VLOC[d] >= 0 {
+    if (VLOC[d] >= 0) && (k < 2) {
+      if VC[d] == 0 { if VLOC[d] < 100 { a_mov(VLOC[d], k); } a_done(d, k); }
+      else { if VLOC[d] < 100 { a_fmov(VLOC[d] - 32, F1 + k, VC[d]); } a_fdone(d, F1 + k); }
+    }
+    else if VLOC[d] >= 0 {
       AMR = SP;
       AMO = FRAME + (k * 8);
       if VC[d] == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } a_ls(4181721088, q, 8); a_done(d, q); }
       else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } a_fls(0, VC[d], q); a_fdone(d, q); }
     }
   }
-  else if o == O_ARG {
+  else if (o == O_ARG) && (k < 2) {
+    if VC[a] == 0 { a_mov(k, a_ri(a, k)); } else { a_fmov(F1 + k, a_rf(a, F1 + k), VC[a]); }
+  }
+  else if (o == O_ARG) || (o == O_SARG) {
     if VC[a] == 0 { let q: i64 = a_ri(a, S2); AMR = SP; AMO = k * 8; a_ls(4177526784, q, 8); }
     else { let q: i64 = a_rf(a, F0); AMR = SP; AMO = k * 8; a_fls(1, VC[a], q); }
   }
@@ -375,6 +383,19 @@ fn a_ins(i: i64) {
   }
   else if o == O_SP { var q: i64 = VLOC[d]; if (q >= 100) || (q < 0) { q = S2; } e4(2432696320 + (q + (SP * 32))); a_done(d, q); }
   else if o == O_PAUSE { e4(3573751871); }                            // yield
+  else if (o == O_GETR) && (k > 1) {
+    if VLOC[d] >= 0 {
+      AMR = SP;
+      AMO = (k - 2) * 8;
+      if VC[d] == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } a_ls(4181721088, q, 8); a_done(d, q); }
+      else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } a_fls(0, VC[d], q); a_fdone(d, q); }
+    }
+  }
+  else if (o == O_RETV) && (k > 1) {
+    // x15 and x17 may already hold parts 0 and 1
+    if VC[a] == 0 { let q: i64 = a_ri(a, 0); AMR = SP; AMO = FRAME + ((k - 2) * 8); a_ls(4177526784, q, 8); }
+    else { let q: i64 = a_rf(a, F1); AMR = SP; AMO = FRAME + ((k - 2) * 8); a_fls(1, VC[a], q); }
+  }
   else if o == O_GETR {
     if VLOC[d] >= 0 {
       if VC[d] == 0 {
@@ -411,7 +432,7 @@ fn a_fn(f: i64) {
     a_movi(S0, stacklow());
     a_addi(S1, SP, 0, S0);
     a3(3942645791, 0, S1, S0);
-    a_jcc(3, trapto(R_STACK, TL[FTK[f]] % 1048576));
+    a_jcc(3, trapto(R_STACK, TL[FTK[f]] % 1048576, f));
   }
   r = 0;
   var k: i64 = SPB + (NSPILL * 8);
@@ -421,22 +442,26 @@ fn a_fn(f: i64) {
   }
   var i: i64 = 0;
   while i < NI { a_ins(i); i = i + 1; }
-  if NTR > 0 {
-    let common: i64 = label();
-    i = 0;
-    while i < NTR { LAB[TRK[i]] = CN0; a_movi(S2, TRC[i]); a_jump(common); i = i + 1; }
-    LAB[common] = CN0;
-    if OSV == 1 { a_movi(S0, BEND - 64); a_addi(SP, S0, 0, S1); }
-    a_addi(SP, SP, 0 - 32, S0);
-    AMR = SP; AMO = 0;
-    a_ls(4177526784, S2, 8);
-    a_movi(S2, DBASE + FNS[f]);
-    AMO = 8;
-    a_ls(4177526784, S2, 8);
-    a_movi(S2, NLEN[FNM[f]]);
-    AMO = 16;
-    a_ls(4177526784, S2, 8);
-    a_call(GX[K_RT_TRAP]);
+  var n: i64 = 0;
+  while n < NTR {
+    let g: i64 = TRF[n];
+    if g >= 0 {
+      let common: i64 = label();
+      i = n;
+      while i < NTR {
+        if TRF[i] == g { LAB[TRK[i]] = CN0; a_movi(0, TRC[i]); a_jump(common); TRF[i] = 0 - 1; }
+        i = i + 1;
+      }
+      LAB[common] = CN0;
+      if OSV == 1 { a_movi(S0, BEND - 64); a_addi(SP, S0, 0, S1); }
+      a_addi(SP, SP, 0 - 32, S0);
+      a_movi(1, DBASE + FNS[g]);
+      a_movi(S2, NLEN[FNM[g]]);
+      AMR = SP; AMO = 16;
+      a_ls(4177526784, S2, 8);
+      a_call(GX[K_RT_TRAP]);
+    }
+    n = n + 1;
   }
   i = 0;
   while i < NFX {
@@ -489,12 +514,10 @@ fn a_entry() {
     a3(2317352960, 0, 0, 1);              // bic x0, x0, x1: no alignment faults
     e4(3575123968);                       // msr sctlr_el1, x0
     e4(3573759967);                       // isb
-    a_movi(S2, 0);
+    a_movi(0, 0);
   }
-  else { a_addi(S2, SP, 0, S0); }
+  else { a_addi(0, SP, 0, S0); }
   a_addi(SP, SP, 0 - 64, S0);
-  AMR = SP; AMO = 0;
-  a_ls(4177526784, S2, 8);
   a_call(GX[K_RT_START]);
   e4(3558866944);
   // system-call stub: arguments in the caller's outgoing slots, result in x15

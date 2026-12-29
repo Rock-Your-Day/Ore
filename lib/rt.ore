@@ -389,8 +389,9 @@ fn rt_fail(code: i64, name: i64, n: i64) uses sys {
     let _: i64 = syscall(rt_nr(60, 93), 0);       // ends this thread only
   }
 }
-fn rt_helper(me: i64) uses sys {
+fn rt_helper() uses sys {
   raw {
+    let me: i64 = rt_me();
     let j: i64 = addr(RT_JOB);
     var seen: i64 = 0;
     while true {
@@ -427,11 +428,10 @@ fn rt_helpers() -> i64 uses sys {
       RT_JOB[89] = s + all;
       while s < RT_JOB[89] {
         if syscall(rt_nr(10, 226), s, 131072, 0) != 0 { break; }
-        // the new thread leaves the system-call stub into rt_helper(me): see 08_entry and 09_arm
+        // the new thread leaves the system-call stub into rt_helper: see 08_entry and 09_arm
         let top: i64 = (s + RT_STACK) - 4096;
         poke(i64, top + 48, entry(rt_helper));
         poke(i64, top + 56, entry(rt_helper));
-        poke(i64, top + 64, RT_JOB[1]);
         if syscall(rt_nr(56, 220), 331520, top, 0, 0, 0) < 0 { break; }        // clone, sharing everything
         RT_JOB[1] = RT_JOB[1] + 1;
         s = s + RT_STACK;

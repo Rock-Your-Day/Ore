@@ -26,9 +26,13 @@ fn isreg(v: i64) -> bool {
   if v < 0 { return 1 == 0; }
   return VK[v] == 0;
 }
-// Registers the allocator may use, set by the backend: bit masks.
+// Registers the allocator may use, set by the backend: bit masks. Calls preserve the integer registers
+// in MASKS and no others.
 global MASKI: i64;
 global MASKF: i64;
+global MASKS: i64;
+global CNC: [i64: 60000];  // calls up to this instruction
+global VX: [i64: 40000];   // 1 = alive across a call
 
 fn touch(v: i64, i: i64, w: i64) {
   if isreg(v) {
@@ -38,7 +42,10 @@ fn touch(v: i64, i: i64, w: i64) {
   }
 }
 fn canhold(v: i64, r: i64) -> bool {
-  if VC[v] == 0 { return (r < 32) && (((MASKI >> r) & 1) == 1); }
+  if VC[v] == 0 {
+    if VX[v] == 1 { return (r < 32) && (((MASKS >> r) & 1) == 1); }
+    return (r < 32) && (((MASKI >> r) & 1) == 1);
+  }
   return (r >= 32) && (((MASKF >> (r - 32)) & 1) == 1);
 }
 fn spill(v: i64) {
@@ -53,6 +60,12 @@ fn place(v: i64, hint: i64) {
     if canhold(v, hint) && (RFREE[hint] < 0) { VLOC[v] = hint; RFREE[hint] = v; return; }
   }
   var r: i64 = 0;
+  // registers that need no saving first
+  while r < 32 {
+    if (canhold(v, r) && (RFREE[r] < 0)) && (((MASKS >> r) & 1) == 0) { VLOC[v] = r; RFREE[r] = v; return; }
+    r = r + 1;
+  }
+  r = 0;
   var best: i64 = 0 - 1;
   var cost: i64 = VUSE[v];
   while r < 64 {
@@ -91,6 +104,7 @@ fn allocate() {
   var d: i64 = 0;
   LPN = 0;
   NOUT = 0;
+  var nc: i64 = 0;
   i = 0;
   while i < NI {
     let o: i64 = IO[i];
@@ -112,8 +126,13 @@ fn allocate() {
       touch(IB[i], i, w);
       touch(IC[i], i, w);
       if hasd(o) { touch(ID[i], i, w); }
-      if o == O_ARG { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
+      // the first two argument slots travel in registers
+      if (o == O_ARG) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
+      if o == O_SARG { NOUT = maxi(NOUT, IK[i] + 1); }
+      if (o == O_GETR) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] - 1); }
+      if (o == O_CALL) || (o == O_CALLI) { nc = nc + 1; }
     }
+    CNC[i] = nc;
     i = i + 1;
   }
   // a value that enters a loop stays alive until the loop ends
@@ -127,6 +146,12 @@ fn allocate() {
       v = v + 1;
     }
     l = l + 1;
+  }
+  v = 0;
+  while v < NVR {
+    VX[v] = 0;
+    if VE0[v] > VS0[v] { if CNC[VE0[v] - 1] > CNC[VS0[v]] { VX[v] = 1; } }
+    v = v + 1;
   }
   // linear scan
   NSPILL = 0;
@@ -166,7 +191,7 @@ fn allocate() {
             let c: i64 = VLOC[IC[i]];
             if (c >= 0) && (c < 64) { if RFREE[c] < 0 { hint = c; } }
           }
-          if VE0[q] > i { place(q, hint); if VLOC[q] < 32 { USED[VLOC[q]] = 1; } }
+          if VE0[q] > i { place(q, hint); if VLOC[q] < 32 { USED[VLOC[q]] = (MASKS >> VLOC[q]) & 1; } }
         }
       }
     }

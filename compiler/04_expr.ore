@@ -319,7 +319,8 @@ fn b_syscall() {
   P = P + 1;
   var i: i64 = 0;
   while i < 7 {
-    if i < n { rtarg(i, CSR[base + i]); } else { rtarg(i, kc(0)); }
+    if i < n { emit(O_SARG, Y_I64, 0 - 1, CSR[base + i], 0 - 1, 0 - 1, i); }
+    else { emit(O_SARG, Y_I64, 0 - 1, kc(0), 0 - 1, 0 - 1, i); }
     i = i + 1;
   }
   CSP = base;
@@ -507,7 +508,7 @@ fn builtin(k: i64) {
     if (YK[s] != Y_TENSOR) || (YE[s] != YE[t]) { P = P - 1; fail(4); }
     eat(')');
     let n: i64 = count(s);
-    if VK[l] == 1 { if (VLO[l] < n) && (NOEMIT == 0) { fail(19); } }
+    if VK[l] == 1 { if VLO[l] < n { wrong(19, R_BOUNDS); } }
     else { emit(O_TRC, Y_I64, C_LT, l, kc(n), 0 - 1, R_BOUNDS); }
     setv(retype(s, Y_TENSOR, YR[t]), p);
     return;
@@ -530,7 +531,7 @@ fn builtin(k: i64) {
     expr(); toslice(); eat(')');
     if YE[ET] != YE[t] { need(0 - 1); }
     wrote(YR[t]);
-    if (VK[n] == 1) && (VK[ES] == 1) { if (VLO[n] != VLO[ES]) && (NOEMIT == 0) { P = P - 1; fail(19); } }
+    if (VK[n] == 1) && (VK[ES] == 1) { if VLO[n] != VLO[ES] { P = P - 1; wrong(19, R_BOUNDS); P = P + 1; } }
     else if n != ES { emit(O_TRC, Y_I64, C_NE, n, ES, 0 - 1, R_BOUNDS); }
     let by: i64 = ibin(O_MUL, n, kc(esize(YE[t])));
     rtarg(0, d);
@@ -705,18 +706,24 @@ fn call(f: i64) {
       matchreg(f, YR[want], YR[got]);
     }
     else if want != got { P = P - 1; fail(4); }
+    i = i + 1;
+  }
+  CSP = base;
+  if PASS > 0 { fxcall(f); }
+  var t: i64 = FRT[f];
+  if ismem(t) { t = retype(t, YK[t], substreg(f, YR[t])); }
+  if YK[t] == Y_STREAM { t = mkty(Y_STREAM, 0, substreg(f, YR[t]), 0); }
+  if inlinable(f) { inlined(f, base); ET = t; return; }
+  i = 0;
+  while i < n {
+    let want: i64 = FPT[(f * MAXP) + i];
     emit(O_ARG, want, 0 - 1, CSR[base + i], 0 - 1, 0 - 1, slot);
     slot = slot + slots(want);
     if two(want) { emit(O_ARG, Y_I64, 0 - 1, CSS[base + i], 0 - 1, 0 - 1, slot); slot = slot + 1; }
     i = i + 1;
   }
-  CSP = base;
-  if PASS > 0 { fxcall(f); }
   emit(O_CALL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, f);
-  var t: i64 = FRT[f];
   if t == Y_VOID { setv(t, 0 - 1); return; }
-  if ismem(t) { t = retype(t, YK[t], substreg(f, YR[t])); }
-  if YK[t] == Y_STREAM { t = mkty(Y_STREAM, 0, substreg(f, YR[t]), 0); }
   setv(t, getr(t, 0));
   if two(t) { ES = getr(Y_I64, 1); VLO[ES] = 0; VHI[ES] = MAXLEN; }
 }

@@ -6,6 +6,7 @@ global FXL: [i64: 60000];
 global NFX: i64;
 global TRK: [i64: 60000];  // trap stubs: label and code
 global TRC: [i64: 60000];
+global TRF: [i64: 60000];  // function named in the message
 global NTR: i64;
 global CXS: [i64: 60000];  // call sites: offset, function
 global CXF: [i64: 60000];
@@ -320,11 +321,12 @@ fn fixup(l: i64) {
   e4(0);
 }
 fn jcc(c: i64, l: i64) { e2(15, 128 + c); fixup(l); }
-fn trapto(kind: i64, line: i64) -> i64 {
+fn trapto(kind: i64, line: i64, f: i64) -> i64 {
   let code: i64 = (kind * 16777216) + line;
   var i: i64 = NTR - 1;
-  while i >= 0 { if TRC[i] == code { return TRK[i]; } i = i - 1; }
+  while i >= 0 { if (TRC[i] == code) && (TRF[i] == f) { return TRK[i]; } i = i - 1; }
   TRC[NTR] = code;
+  TRF[NTR] = f;
   TRK[NTR] = label();
   NTR = NTR + 1;
   return NLAB - 1;
@@ -533,16 +535,25 @@ fn x_ins(i: i64, f: i64) {
   else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
   else if o == O_BR { if no(nextis(i, k)) { e1(233); fixup(k); } }
   else if o == O_BRC { x_branch(i); }
-  else if o == O_TRC { cmp(a, b); jcc(ccx(d), trapto(k, IL[i])); }
-  else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i])); }
+  else if o == O_TRC { cmp(a, b); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
+  else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i], IF[i])); }
   else if o == O_PARAM {
-    if VLOC[d] >= 0 {
+    if (VLOC[d] >= 0) && (k < 2) {
+      // rcx rdx, or xmm1 xmm2
+      if VC[d] == 0 { let q: i64 = rd(d, k + 1); movr(q, k + 1); done(d, q); }
+      else { let q: i64 = rfd(d, k + 1); fmovr(q, k + 1, VC[d]); fdone(d, q); }
+    }
+    else if VLOC[d] >= 0 {
       MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME + 8) + (k * 8);
       if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
       else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
     }
   }
-  else if o == O_ARG {
+  else if (o == O_ARG) && (k < 2) {
+    if VC[a] == 0 { rto(k + 1, a); }
+    else { let q: i64 = rf(a, k + 1); fmovr(k + 1, q, VC[a]); }
+  }
+  else if (o == O_ARG) || (o == O_SARG) {
     if VC[a] == 0 {
       if (VK[a] == 1) && small(VLO[a]) {
         MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8;
@@ -570,6 +581,18 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_PAUSE { e2(243, 144); }
   else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
+  else if (o == O_GETR) && (k > 1) {
+    if VLOC[d] >= 0 {
+      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (k - 2) * 8;
+      if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
+      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
+    }
+  }
+  else if (o == O_RETV) && (k > 1) {
+    // rax and rdx may already hold parts 0 and 1
+    if VC[a] == 0 { let q: i64 = ri(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); opm(1, 0, 137, q); }
+    else { let q: i64 = rf(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
+  }
   else if o == O_GETR {
     if VLOC[d] >= 0 {
       if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }
@@ -605,7 +628,7 @@ fn x_fn(f: i64) {
     // no guard page here: compare rsp with the limit
     opr(1, 0, 129, 7, 4);
     e4(stacklow());
-    jcc(2, trapto(R_STACK, TL[FTK[f]] % 1048576));
+    jcc(2, trapto(R_STACK, TL[FTK[f]] % 1048576, f));
   }
   r = 0;
   var k: i64 = SPB + (NSPILL * 8);
@@ -615,29 +638,34 @@ fn x_fn(f: i64) {
   }
   var i: i64 = 0;
   while i < NI { x_ins(i, f); i = i + 1; }
-  if NTR > 0 {
-    let common: i64 = label();
-    i = 0;
-    while i < NTR {
-      LAB[TRK[i]] = CN0;
-      movi(0, TRC[i]);
-      e1(233); fixup(common);
-      i = i + 1;
+  var n: i64 = 0;
+  while n < NTR {
+    // one group per function name
+    let g: i64 = TRF[n];
+    if g >= 0 {
+      let common: i64 = label();
+      i = n;
+      while i < NTR {
+        if TRF[i] == g {
+          LAB[TRK[i]] = CN0;
+          movi(1, TRC[i]);
+          e1(233); fixup(common);
+          TRF[i] = 0 - 1;
+        }
+        i = i + 1;
+      }
+      LAB[common] = CN0;
+      // rt_trap(code, function name, name length) never returns, so on bare targets, where the
+      // stack may be used up, it starts again from the top
+      if OSV == 1 { e1(188); e4(BEND - 64); }
+      opr(1, 0, 131, 5, 4); e1(40);
+      movi(2, DBASE + FNS[g]);
+      movi(0, NLEN[FNM[g]]);
+      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 16;
+      opm(1, 0, 137, 0);
+      callto(GX[K_RT_TRAP]);
     }
-    LAB[common] = CN0;
-    // rt_trap(code, function name, name length) never returns, so on bare targets, where the
-    // stack may be used up, it starts again from the top
-    if OSV == 1 { e1(188); e4(BEND - 64); }
-    opr(1, 0, 131, 5, 4); e1(40);
-    MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 0;
-    opm(1, 0, 137, 0);
-    movi(0, DBASE + FNS[f]);
-    MDP = 8;
-    opm(1, 0, 137, 0);
-    movi(0, NLEN[FNM[f]]);
-    MDP = 16;
-    opm(1, 0, 137, 0);
-    callto(GX[K_RT_TRAP]);
+    n = n + 1;
   }
   i = 0;
   while i < NFX { patch4(FXS[i], LAB[FXL[i]] - (FXS[i] + 4)); i = i + 1; }

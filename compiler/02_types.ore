@@ -79,6 +79,8 @@ global FAD: [i64: 4096];   // code offset
 global FNS: [i64: 4096];   // name bytes in DATA
 global NF: i64;
 global CF: i64;            // function being compiled, or being declared
+global FSZ: [i64: 4096];   // tokens in the body; 100000 if it may not be inlined
+global FLP: [i64: 4096];   // 1 if the body has a loop
 
 const E_READ: i64 = 1;
 const E_WRITE: i64 = 2;
@@ -96,6 +98,7 @@ global LM: [i64: 2048];    // 1 = var
 global LV: [i64: 2048];    // owned values: 0 live, 1 consumed
 global LB: [i64: 2048];    // owned values: number of active borrows
 global NL: i64;
+global NLB: i64;           // first local of the function being parsed (not 0 while inlining)
 
 fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
   var i: i64 = NY - 1;
@@ -148,7 +151,7 @@ fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }
 
 fn local(n: i64) -> i64 {
   var i: i64 = NL - 1;
-  while i >= 0 { if LN[i] == n { return i; } i = i - 1; }
+  while i >= NLB { if LN[i] == n { return i; } i = i - 1; }
   return 0 - 1;
 }
 fn bind(n: i64, t: i64, r: i64, s: i64, m: i64) {
