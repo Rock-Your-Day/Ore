@@ -84,6 +84,7 @@ fn load_model[g, s](r: region, f: stream@s, g: Gguf@g, most: i64) -> Model@r {
     let words: i64 = len_of(g);
     let turn: [f64]@r = new(r, [f64], max(hd, 0) / 2);
     let m: Model@r = Model(new(r, list [Layer@r]), no_mat(r), no_mat(r), new(r, [f32], 0), turn, dim, hid, heads, kv, hd, room, eps, false);
+    if broken(g) { return m; }
     if !qwen && !equal(kind, "llama") { problem("this program knows llama and qwen3 models, not ", kind); return m; }
     if (((dim < 32) || (hid < 32)) || ((heads < 1) || (kv < 1))) || (((hd < 64) || (count < 1)) || ((words < 1) || (room < 1))) { log("numbers missing in the model file\n"); return m; }
     if ((((dim % 32) + (hid % 32)) + ((hd % 64) + ((words % 16) + (512 % hd)))) != 0) || (((heads % kv) != 0) || (hd > 512)) { log("this model has an unusual shape\n"); return m; }
