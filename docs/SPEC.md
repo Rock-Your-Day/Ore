@@ -307,11 +307,13 @@ need; the kernel ends it if it ever tries one. `main` with `sys` is not limited.
 | `equal(a, b)` `hash(a)` | content of numbers, text, structs and enums; `hash` differs from run to run |
 | `len copy sub row fix flat bytes new push pop append resize` | see Memory |
 | `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error |
-| `clock()` | nanoseconds since some start; needs `clock`; 0 on bare machines |
+| `clock()` | nanoseconds since some start; needs `clock` |
 | `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64` |
-| `lshr(a, n)` | shift right, zeros come in |
+| `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit signed product |
 | `fma(a, b, c)` | `(a * b) + c`, rounded once |
-| `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32 |
+| `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
+| `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |
+| `vaddi(a, b)` `vxor(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
 
 Always present: `print(text)`, `print_int(i)`, `print_bool(b)`, `print_f64(x, places)`, `print_f32(x, places)`
 (exactly rounded for f64, a tie to the even digit), `add_f64(l, x, places)`, `log_int(i)`, `Option`.
@@ -364,6 +366,9 @@ Text keys must live in the region of the map: `put(m, copied(r, k), v)` for othe
 `enum Json@r { Null, Bool(bool), Number(f64), Text([u8]@r), Array([Json@r]@r), Object([[u8]@r]@r, [Json@r]@r) }`;
 `field(j, name)` `item(j, i)` `count_of(j)` `text_of(j)` `number_of(j, other)` `is_true(j)` `is_null(j)` never fail: what
 is missing is `Json.Null`, `""`, 0; `add_json(l, j)` `add_quoted(l, text)` write.
+
+`use unicode` (UTF-8): `char_at(t, i)` `char_size(t, i)` the character that starts at `t[i]` (-1 if none does) and its bytes;
+`char_kind(c)` 1 letter, 2 number, 3 space, 0 other; `char_cut(t)` bytes at the end that are an incomplete character.
 
 `use linalg`: `gemm(c, a, b, m, k, n)` adds a times b to c, on all cores; `gemm_ta gemm_tb gemv transpose`.
 `use amx`: `amx_on gemm_i8`.
@@ -426,12 +431,57 @@ fn server() uses net, clock {
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |
 | `listen(address, port)` `accept(s, ms)` | `ip(127, 0, 0, 1)`: this machine only, `ip(0, 0, 0, 0)`: every network |
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
+| `wait_data(s, grace, ms)` | bool: something to receive, or the end, has arrived. Waits `ms` at most, and only `grace` ms while other connections wait for a free core |
 | `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
 | `set_timeout(s, ms)` `local_port(s)` | |
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
 `fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
+
+## Encryption
+
+`use tls` adds TLS 1.3 to a connection. After `secure` returns 0, everything that is sent and received through the
+stream is encrypted; `recv`, `send`, `finish`, `serve_requests` and the rest are used as before. If it fails, the
+stream only gives errors from then on: nothing can leave it in the clear by mistake.
+
+```ore
+use tls;
+fn answer_one[s, k](to: stream@s, key: TlsKey@k) -> i64 uses net, clock {
+  let e: i64 = secure(to, key, 5000);             // the handshake may take 5 seconds
+  if e < 0 { return e; }
+  return send_all(to, "hello, and nobody else could read this\n");
+}
+fn ask_one[s, p](to: stream@s, pin: [u8]@p) -> i64 uses net, clock {
+  return secure_to(to, "example.org", pin, 5000);
+}
+fn start(r: region) -> bool uses file {
+  let key: TlsKey@r = tls_key_file(r, "server.pem");    // or tls_key(r, text)
+  if len(key.bad) > 0 { log(key.bad); }           // what is wrong with the file, or ""
+  return len(key.bad) == 0;                       // key.pin: what callers must know about this server
+}
+```
+
+- **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256, certificates with P-256 keys (ECDSA). The PEM file holds
+  the key (`EC PRIVATE KEY` or `PRIVATE KEY`) and the certificates, the server's own first. Current browsers, curl,
+  OpenSSL, Go, Node and Python can all connect.
+- **A caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same that
+  `curl --pinnedpubkey sha256//PIN` takes. There is no list of certificate authorities, so names, dates and issuers of certificates are not checked: `secure_to` cannot
+  be used for arbitrary web sites.
+- **Not supported:** client certificates, resumption and early data, other ciphers, RSA certificates.
+- **Errors:** below -1000 the number is -1000 minus the TLS alert: -1042 wrong key or pin, -1070 the other side has no TLS 1.3,
+  -1040 nothing in common. Others are the numbers of the system, such as -11 for the time limit; -38 means that
+  this machine has no source of random numbers, without which nothing is encrypted.
+- A connection takes 32 KB of memory more. A core that serves one connection waits for it, as without encryption.
+
+`use crypto` has the parts: `sha256(data, out)` `sha_new sha_add sha_sum` `hmac(key, data, out)` `hkdf_expand` `seal unseal
+cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `random_bytes(out)` `same_secret(a, b)` `wipe(a)`
+`add_base64 from_base64`.
+
+**This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
+the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
+operations do not depend on the secrets on x86. That does not replace a review by people who do this for a living, and copies of
+secrets may stay in memory after use. Until there has been one, put a proven server in front of anything that matters.
 
 ## Several cores
 
@@ -459,12 +509,13 @@ Data races cannot happen, and results do not depend on the number of cores:
 - The items must cover each split slice exactly, and split memory must not be reachable another way: through
   another split, a view the body names, or a global that it or its callees name. This is checked
   when the block starts and stops the program otherwise.
-- If items fail, the failure of the lowest item is reported. A block inside another runs on one core.
+- If items fail, the failure of the lowest item is reported, or the lowest known one 10 seconds after the first if lower
+  items do not end. A block inside another runs on one core.
 - To add up results, let each item write its own element and add them after the block.
 
 Make items big enough to matter: starting a block costs about a microsecond. A body may use the
 permissions of its function; the order of what it reads, prints or logs is then not fixed.
-On bare machines a block runs on one core. Kernels cannot contain one.
+Kernels cannot contain one.
 
 ## Packages
 
@@ -504,16 +555,32 @@ fn dot[a, b](x: [f32]@a, y: [f32]@b) -> f32 requires (len(x) == len(y)) {
 `global W: [f32: 1000] = payload;` maps data appended to the program file: `tools/ore build -p FILE`.
 The file must have exactly the declared size.
 
+## Machines without an operating system
+
+A program built for a `bare` target is an image that a virtual machine starts directly: `x86` images as Firecracker and
+QEMU load a Linux kernel (`-kernel`), `arm64` images with QEMU's `-kernel`. Nothing in the program changes. It has:
+
+- all cores of the machine, and as heap all of its memory (`-H` does not matter);
+- the kernel command line: `ip=ADDRESS::GATEWAY:MASK -- ARGUMENTS OF THE PROGRAM`;
+- a network, if there is a virtio network device and `ip=`: TCP as on Linux, 64 connections at a time. No name lookup, no automatic address;
+- up to four virtio disks as files `/dev/vda` to `/dev/vdd`, whole and read only, sizes in multiples of 512 bytes. No other files;
+- `print` and `log` on the serial port. The machine is switched off when the program ends.
+
+Devices are used through virtio-mmio, version 2; for QEMU's `microvm` and `virt` add `-global virtio-mmio.force-legacy=false`.
+`tests/bare/serve_vm.py` shows complete command lines.
+
 ## Limits
 
 16 parameters, 4 dimensions, 2 types per generic struct, 250 cases per enum. All memory of a program comes from a heap of
-`-H BYTES` (default 256 MB, taken from the system only as it is used); more stops the program.
+`-H BYTES` (default 256 MB, taken from the system only as it is used); more stops the program. A block that is given
+back can be used again by its core, one of 64 KB or more by every core.
 
 ## Unchecked code
 
 `raw { }` allows `peek(T, address)`, `poke(T, address, v)`, `addr(a)`, `forge([T]@r, address, n)`,
 `syscall(n, ...)`, `outb`, `inb`, `to_stream(number)`, `stream_id(s)`, `atomic_add(address, v)`,
-`atomic_swap(address, v)`, `pause()`, `entry(function)`, `invoke(address, i64, i64)`, `stack_top()`, and the
+`atomic_swap(address, v)`, `pause()`, `entry(function)`, `invoke(address, i64, i64)`, `stack_top()`, the tile instructions
+of AMX (`tcfg tzero tload tdp tdpu tstore trel`), `rt_machine(n)` (registers of the processor), and the
 runtime's own names `rt_...` and `RT_...`. Nothing in it is checked. The runtime needs it; programs should not.
 Search for `raw` to find every place where safety depends on review. For the rules of parallel blocks
 `addr(a)` counts as a write to `a`; use `addr_ro(a)` for memory that is only read. `poke` is not seen at all.

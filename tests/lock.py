@@ -38,7 +38,7 @@ def table(p):
         "madvise": (28, 233, lambda a: a[2] == 14), "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
         "mmap": (9, 222, lambda a: a[2] == 3 and a[3] == 0x4022), "clock": (228, 113, lambda a: bool(p & C)),
         **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat", 264, 38)]},
-        **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
+        **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("ppoll", 271, 73), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
         "socket": (41, 198, lambda a: bool(p & N) and a[0] == 2 and a[1] & ~0x80000 in (1, 2)), "setsockopt": (54, 208, lambda a: bool(p & N) and a[1] in (1, 6))}
 SPECIAL = {"clone": [(0x50f00, 0), (0x11, 0), (0x50f01, 0), (0, 0)], "mprotect": [(0, 0, k) for k in range(8)], "mmap": [(0, 0, a, b) for a in range(8) for b in (0x4022, 0x22, 2, 0x4032, 1)],
            "socket": [(d, t | c) for d in (0, 1, 2, 10, 16, 17) for t in range(1, 7) for c in (0, 0x80000, 0x800)], "setsockopt": [(3, l) for l in (0, 1, 2, 6, 17, 41, 255)]}

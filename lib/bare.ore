@@ -387,7 +387,7 @@ fn bare_clock() -> i64 uses sys {
   raw {
     if BARE_HZ == 0 {
       if ARCH == 1 { BARE_HZ = rt_machine(3); }
-      else {
+      if ARCH == 0 {
         // measured for 5 ms against the timer that every PC has: 1193182 steps per second
         outb(0x43, 52); outb(0x40, 0); outb(0x40, 0);
         let a: i64 = bare_pit(); let t: i64 = bare_ticks();
