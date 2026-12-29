@@ -22,7 +22,7 @@ fn setv(t: i64, r: i64) { ET = t; ER = r; ES = 0 - 1; }
 fn need(t: i64) { if ET != t { P = P - 1; fail(4); } }
 fn iexpr() -> i64 { expr(); need(Y_I64); return ER; }
 fn cexpr() -> i64 {
-  prim();
+  expr();
   need(Y_I64);
   if VK[ER] == 0 { P = P - 1; fail(5); }
   return VLO[ER];
@@ -691,6 +691,7 @@ fn prim() {
     else if GK[n] == G_GLOBAL {
       let g: i64 = GX[n];
       let t: i64 = VT[g];
+      if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P - 1]; }
       if YK[t] == Y_TENSOR { setv(t, kc(VA[g])); }
       else { AT = t; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; load(); }
     }

@@ -1,0 +1,51 @@
+//@tests/gpu/kernels.ore
+// Kernels run both on the CPU (cpu.ore calls them in a loop) and on a GPU (vk_run.c).
+kernel fn matmul[c, a, b](id: i64, c: [f32]@c, a: [f32]@a, b: [f32]@b, k: i64, n: i64)
+  requires (n > 0)
+{
+  let i: i64 = id / n;
+  let j: i64 = id % n;
+  var s: f32 = 0.0;
+  for p in 0..k { s = s + (a[(i * k) + p] * b[(p * n) + j]); }
+  c[id] = s;
+}
+kernel fn vector[c, a, b](id: i64, c: [f32]@c, a: [f32]@a, b: [f32]@b, k: i64, n: i64) {
+  // four items at a time, on every target
+  if (id % 4) == 0 {
+    for q in 0..4 { c[id + q] = min(max((a[id + q] * 2.0) - b[id + q], -9.0), 9.0) + sqrt(f32(q)); }
+  }
+  let t: f32 = poly(a[id % len(a)]);
+  c[id] = c[id] + t;
+}
+fn poly(x: f32) -> f32 {
+  if x < 0.0 { return 0.0 - poly_pos(0.0 - x); }
+  return poly_pos(x);
+}
+fn poly_pos(x: f32) -> f32 { return 1.0 + (x * (0.5 + (x * (0.25 + (x * 0.125))))); }
+kernel fn integers[o, b, w](id: i64, o: [i64]@o, b: [u8]@b, w: [i32]@w, k: i64, n: i64) {
+  var x: i64 = (id * 2654435761) ^ (id << 33);
+  var steps: i64 = 0;
+  while (x != 1) && (steps < 50) {
+    if (x & 1) == 0 { x = x >> 1; } else { x = (x * 3) + 1; }
+    steps = steps + 1;
+    if ((x % 1000) == 7) || (x == 0) { break; }
+    if (steps % 3) == 1 { continue; }
+    x = x + (min(x, 1000) - max(steps, 5));
+  }
+  // first half of b: input shared by all items; second half: one output byte per item
+  let half: i64 = len(b) / 2;
+  for i in 0..half step 3 {
+    if b[i] > 200 { continue; }
+    x = (x * 31) + b[i];
+    if lshr(x, 60) == 9 { break; }
+  }
+  let d: i64 = (id % 7) - 3;
+  if d != 0 { x = x ^ ((x / d) + (x % d)); }
+  w[id] = x;
+  b[half + id] = x >> 5;
+  o[id] = (x + w[id]) + (bits(f32(id) * 0.5) ^ i64(from_bits(1065353216) * 3.75));
+}
+kernel fn faulty[o, b](id: i64, o: [i64]@o, b: [u8]@b, k: i64, n: i64) {
+  // item 1000 reads one element too far
+  o[id] = b[(id + len(b)) - 1000];
+}

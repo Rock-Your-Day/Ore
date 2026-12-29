@@ -1,0 +1,53 @@
+//@lm/infer.ore
+// Runs the model one token at a time, keeping keys and values of earlier tokens.
+// Performs the same operations in the same order as the training pass.
+global W: [f32: NPAR] = payload;
+global KK: [f32: LAYERS * HEADS, HD, CTX];    // keys, one column per position
+global KV: [f32: LAYERS * HEADS, CTX, HD];    // values, one row per position
+global PROB: [f32: VOCAB];
+
+fn wt(off: i64, n: i64) -> [f32]@static { return sub(W, off, n); }
+fn clear[r](a: [f32]@r) { for i in 0..len(a) step VL { vstore(splat(0.0), a, i); } }
+// Feeds the token at position pos (0..CTX) and leaves the next-token probabilities in PROB.
+fn feed(tok: i64, pos: i64)
+  requires (((tok >= 0) && (tok < VOCAB)) && ((pos >= 0) && (pos < CTX)))
+{
+  region w {
+    let x: [f32]@w = new(w, [f32], DIM);
+    let a: [f32]@w = new(w, [f32], DIM);
+    let q: [f32]@w = new(w, [f32], 3 * DIM);
+    let z: [f32]@w = new(w, [f32], DIM);
+    let h: [f32]@w = new(w, [f32], HID);
+    let s: [f32]@w = new(w, [f32], CTX);
+    let e: [f32]@static = wt(O_EMB + (tok * DIM), DIM);
+    let p: [f32]@static = wt(O_POS + (pos * DIM), DIM);
+    for d in 0..DIM step VL { vstore(vload(e, d) + vload(p, d), x, d); }
+    for l in 0..LAYERS {
+      let o: i64 = O_LAY + (l * L_SIZE);
+      let _: f32 = norm(a, x, wt(o + L_G1, DIM));
+      clear(q);
+      gemv(q, a, wt(o + L_QKV, (3 * DIM) * DIM), DIM, 3 * DIM, 3 * DIM);
+      clear(z);
+      for i in 0..HEADS {
+        let k: [f32: HD, CTX]@static = row(KK, (l * HEADS) + i);
+        for d in 0..HD { k[d, pos] = q[(DIM + (i * HD)) + d]; }
+        copy(row(row(KV, (l * HEADS) + i), pos), sub(q, (2 * DIM) + (i * HD), HD));
+        clear(s);
+        gemv(s, sub(q, i * HD, HD), flat(k), HD, (pos + VL) & (0 - VL), CTX);
+        for u in 0..(pos + 1) { s[u] = s[u] * 0.17677669; }
+        softmax(s, pos + 1);
+        gemv(sub(z, i * HD, HD), s, flat(row(KV, (l * HEADS) + i)), pos + 1, HD, HD);
+      }
+      gemv(x, z, wt(o + L_OUT, DIM * DIM), DIM, DIM, DIM);
+      let _: f32 = norm(a, x, wt(o + L_G2, DIM));
+      clear(h);
+      gemv(h, a, wt(o + L_UP, DIM * HID), DIM, HID, HID);
+      square_relu(h);
+      gemv(x, h, wt(o + L_DOWN, HID * DIM), HID, DIM, DIM);
+    }
+    let _: f32 = norm(a, x, wt(O_GF, DIM));
+    clear(flat(PROB));
+    gemv(flat(PROB), a, wt(O_HEAD, DIM * VOCAB), DIM, VOCAB, VOCAB);
+    softmax(flat(PROB), VOCAB);
+  }
+}

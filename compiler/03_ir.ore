@@ -92,6 +92,7 @@ global VDEF: [i64: 40000]; // defining instruction, or -1
 global NVR: i64;
 global NLAB: i64;
 global NOEMIT: i64;        // > 0 while parsing code that is statically dead
+global UNSUP: i64;         // first line of the function that uses a global (GPU targets only)
 global REACH: i64;         // 1 if the current point can be reached
 
 fn nv(c: i64) -> i64 {

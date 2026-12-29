@@ -1,0 +1,45 @@
+//@lm/chat.ore
+// Build with -D TOKENS=600. Prints a continuation of PROMPT, then a checksum over the bits of every probability produced.
+global PROMPT: [u8: 6] = "ROMEO:";
+global SEEN: [u8: TOKENS + 6];
+fn pick(u: f32) -> i64 {
+  // samples from p^1.5, a little sharper than the model itself (temperature 2/3)
+  var t: f32 = 0.0;
+  for i in 0..VOCAB { t = t + (PROB[i] * sqrt(PROB[i])); }
+  var left: f32 = u * t;
+  var last: i64 = 0;
+  for i in 0..VOCAB {
+    if PROB[i] > 0.0 { last = i; }
+    left = left - (PROB[i] * sqrt(PROB[i]));
+    if left < 0.0 { return last; }
+  }
+  return last;
+}
+fn main() -> i64 uses write, clock {
+  copy(sub(SEEN, 0, 6), PROMPT);
+  print(flat(PROMPT));
+  var n: i64 = 6;
+  var pos: i64 = 0;
+  var at: i64 = 0;                // next token to feed
+  var s: i64 = 424242;
+  var sum: i64 = 0;
+  var fed: i64 = 0;
+  let t0: i64 = clock();
+  while n < len(SEEN) {
+    if pos == CTX { at = n - (CTX / 2); pos = 0; }     // context full: keep the last half
+    feed(SEEN[at] & 127, pos);
+    at = at + 1; pos = pos + 1; fed = fed + 1;
+    for i in 0..VOCAB { sum = ((sum * 31) + bits(PROB[i])) & 1152921504606846975; }
+    if at == n {
+      s = rng_next(s);
+      let c: i64 = pick(rng_f32(s));
+      SEEN[n] = c;
+      n = n + 1;
+      print(sub(SEEN, n - 1, 1));
+    }
+  }
+  let dt: i64 = clock() - t0;
+  print("\n[checksum "); print_int(sum); print("]\n");
+  if dt > 0 { log("tokens per second: "); rt_lognum((fed * 1000000000) / dt); log("\n"); }
+  return 0;
+}

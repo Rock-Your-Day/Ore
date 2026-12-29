@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Differential fuzzer: random programs are evaluated by Python and by compiled Ore; any
 difference is a compiler bug. Usage: tests/fuzz.py [count] [seed] [target ...]"""
-import concurrent.futures as cf, os, random, subprocess, sys, tempfile
+import concurrent.futures as cf, os, random, re, subprocess, sys, tempfile
 import struct
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu"))
+import spirv_eval
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M = (1 << 64) - 1
 def w(x): x &= M; return x - (1 << 64) if x >> 63 else x
@@ -112,11 +114,49 @@ def gen(seed):
         ore.append(f"  print_int(bits(h{i}({a[0]}, {a[1]}, {a[2]}))); print(\"\\n\");"); py.append(f"out.append(bits(h{i}(*map(f32, {a}))))")
     ore.append("  for i in 0..16 { print_int(G[i]); print(\"\\n\"); }\n  return 0;\n}"); py.append("out += G")
     return "\n".join(ore) + "\n", "\n".join(py)
+def kernel(src):
+    """The same program as a GPU kernel: the global becomes a parameter and output goes to a slice."""
+    src = src.replace("global G: [i64: 16];\n", ""); n = 0; out = []
+    for l in src.split("\n"):
+        if l.startswith("fn main("): l = "kernel fn go[s, o](id: i64, G: [i64]@s, out: [i64]@o) {"
+        elif l == "  return 0;": continue
+        elif l.startswith("fn h"): pass
+        elif l.startswith("fn "): l = re.sub(r"^fn (\w+)\(", r"fn \1[s](G: [i64: 16]@s, ", re.sub(r"\bg\((?!a: )", "g(G, ", l))
+        else: l = re.sub(r"\b(g|f\d)\(", r"\1(G, ", l)
+        l = re.sub(r'print_int\((.*)\); print\("\\n"\);', lambda m: f"out[@] = {m[1]};", l)
+        if "out[@]" in l:
+            if l.startswith("  for i"): l = l.replace("@", f"{n} + i")
+            else: l = l.replace("@", str(n)); n += 1
+        if l.startswith("kernel"): l = l.replace("G: [i64]@s", "g0: [i64]@s") + "\n  let G: [i64: 16]@s = fix(g0, [i64: 16]);"
+        out.append(l)
+    return "\n".join(out)
+def gpu(seed, ore, exp, tmp):
+    f = f"{tmp}/{seed}"; open(f + ".g.ore", "w").write(kernel(ore)); n = len(exp.split())
+    b = subprocess.run([root + "/tools/ore", "build", "-t", "spirv", "-o", f + ".spv", f + ".g.ore"], capture_output=True, text=True)
+    if b.returncode: return b.stderr
+    b = subprocess.run(["spirv-val", "--target-env", "vulkan1.2", f + ".spv"], capture_output=True, text=True)
+    if b.returncode: return b.stderr
+    # first a strict interpreter, then the driver: a crash of the driver alone is not our bug
+    G, O, T = bytearray(128), bytearray(8 * n), bytearray(4)
+    try: spirv_eval.run(open(f + ".spv", "rb").read(), "go", [1 << 32, 0, 1, 1 << 33, 16, 1 << 34, n] + [0] * 9, [(1 << 32, T), (1 << 33, G), (1 << 34, O)])
+    except spirv_eval.Bad as e: return f"interpreter: {e}"
+    got = [str(x) for x in struct.unpack(f"<{n}q", O)]
+    if got != exp.split() or any(T): return f"interpreter differs at {next((i for i, (a, b) in enumerate(zip(got, exp.split())) if a != b), '?')}"
+    open(f + ".G", "wb").write(bytes(128)); open(f + ".O", "wb").write(bytes(8 * n))
+    r = subprocess.run([tmp + "/vk", f + ".spv", "go", "1", f"s:{f}.G:8", f"s:{f}.O:8"], capture_output=True, text=True, timeout=60)
+    got = [str(x) for x in struct.unpack(f"<{n}q", open(f + ".O", "rb").read())]
+    if r.returncode < 0: return "driver crash"
+    if r.returncode or got != exp.split(): return f"rc={r.returncode} {r.stdout}{r.stderr} first difference at {next((i for i, (a, b) in enumerate(zip(got, exp.split())) if a != b), '?')}"
+    for x in (".g.ore", ".spv", ".G", ".O"): os.remove(f + x)
 RUN = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"]}
 def one(seed, targets, tmp):
     ore, py = gen(seed); env = dict(w=w, dv=dv, rm=rm, shl=shl, shr=shr, lshr=lshr, f32=f32, bits=bits, fmin=fmin, fmax=fmax)
     exec(py, env); exp = "".join(f"{x}\n" for x in env["out"]); src = f"{tmp}/{seed}.ore"; open(src, "w").write(ore)
     for t in targets:
+        if t == "spirv":
+            e = gpu(seed, ore, exp, tmp)
+            if e: return seed, t, e
+            continue
         out = f"{tmp}/{seed}.out"
         b = subprocess.run([root + "/tools/ore", "build", "-t", t, "-H", "65536", "-o", out, src], capture_output=True, text=True)
         if b.returncode: return seed, t, b.stderr
@@ -126,8 +166,11 @@ def one(seed, targets, tmp):
     os.remove(src)
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; s0 = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    ts = sys.argv[3:] or list(RUN); tmp = tempfile.mkdtemp(); bad = 0
+    ts = sys.argv[3:] or list(RUN); tmp = tempfile.mkdtemp(); bad = crash = 0
+    if "spirv" in ts: subprocess.run(["cc", "-O2", "-o", tmp + "/vk", root + "/tests/gpu/vk_run.c", "-lvulkan"], check=True)
     with cf.ProcessPoolExecutor(os.cpu_count()) as ex:
         for r in ex.map(one, range(s0, s0 + n), [ts] * n, [tmp] * n, chunksize=4):
+            if r and r[2] == "driver crash": crash += 1; continue
             if r: bad += 1; print("MISMATCH", *r, tmp) if bad < 6 else None
-    print(f"{n - bad}/{n} random programs agree on {', '.join(ts)}"); sys.exit(bad > 0)
+    if crash: print(f"{crash} programs crashed the Vulkan driver after the interpreter had confirmed the module")
+    print(f"{n - bad - crash}/{n} random programs agree on {', '.join(ts)}"); sys.exit(bad > 0)

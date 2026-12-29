@@ -1,0 +1,9 @@
+//@bench/lm.ore
+fn main() -> i64 uses write, clock {
+  let t0: i64 = clock();
+  var s: f32 = 0.0;
+  for r in 0..16 { for p in 0..CTX { feed((((p * 7) + r) % 96) + 32, p); s = s + PROB[65]; } }
+  let dt: i64 = clock() - t0;
+  print_int(((16 * CTX) * 1000000000) / dt); print(" tokens per second ("); print_f32(s, 4); print(")\n");
+  return 0;
+}

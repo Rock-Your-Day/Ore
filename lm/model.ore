@@ -1,0 +1,36 @@
+//@lm/model.ore
+// A small transformer: learned positions, RMS normalization, causal attention, squared-ReLU MLP.
+const VOCAB: i64 = 128;          // bytes, ASCII
+const LAYERS: i64 = 4;
+const HEADS: i64 = 6;
+const HD: i64 = 32;              // width of one head
+const DIM: i64 = HEADS * HD;
+const HID: i64 = 4 * DIM;
+const CTX: i64 = 128;            // longest context
+// All parameters live in one array, at these offsets.
+const O_EMB: i64 = 0;
+const O_POS: i64 = VOCAB * DIM;
+const O_LAY: i64 = O_POS + (CTX * DIM);
+const L_G1: i64 = 0;                          // gain of the first normalization
+const L_QKV: i64 = DIM;                       // DIM x 3 DIM
+const L_OUT: i64 = L_QKV + ((3 * DIM) * DIM); // DIM x DIM
+const L_G2: i64 = L_OUT + (DIM * DIM);
+const L_UP: i64 = L_G2 + DIM;                 // DIM x HID
+const L_DOWN: i64 = L_UP + (DIM * HID);       // HID x DIM
+const L_SIZE: i64 = L_DOWN + (HID * DIM);
+const O_GF: i64 = O_LAY + (LAYERS * L_SIZE);
+const O_HEAD: i64 = O_GF + DIM;               // DIM x VOCAB
+const NPAR: i64 = O_HEAD + (DIM * VOCAB);
+
+// y = x / rms(x) * gain; returns 1/rms
+fn norm[y, x, g](y: [f32]@y, x: [f32]@x, g: [f32]@g) -> f32 {
+  var s: f32 = 0.0;
+  for i in 0..len(x) { s = s + (x[i] * x[i]); }
+  let r: f32 = 1.0 / sqrt((s / f32(len(x))) + 0.00001);
+  for i in 0..DIM step VL { vstore((vload(x, i) * splat(r)) * vload(g, i), y, i); }
+  return r;
+}
+fn square_relu[a](h: [f32]@a) {
+  let z: vf32 = splat(0.0);
+  for i in 0..len(h) step VL { let v: vf32 = max(vload(h, i), z); vstore(v * v, h, i); }
+}

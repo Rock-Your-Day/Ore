@@ -119,3 +119,60 @@ fn gemm[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64)
     }
   }
 }
+fn transpose[d, s](dst: [f32]@d, src: [f32]@s, m: i64, n: i64)
+  requires ((len(src) >= (m * n)) && (len(dst) >= (m * n)))
+{
+  // 16 x 16 blocks keep both sides in cache
+  for ib in 0..m step 16 {
+    for jb in 0..n step 16 {
+      for i in ib..min(ib + 16, m) { for j in jb..min(jb + 16, n) { dst[(j * m) + i] = src[(i * n) + j]; } }
+    }
+  }
+}
+// C (m x n) += transposed A (k x m) * B (k x n)
+fn gemm_ta[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64) {
+  region w { let t: [f32]@w = new(w, [f32], m * k); transpose(t, a, k, m); gemm(c, t, b, m, k, n); }
+}
+// C (m x n) += A (m x k) * transposed B (n x k)
+fn gemm_tb[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64) {
+  region w { let t: [f32]@w = new(w, [f32], n * k); transpose(t, b, n, k); gemm(c, a, t, m, k, n); }
+}
+// y (n) += x (k) * W (k x n, rows 'ld' apart). Reads W front to back, eight rows at a time.
+// Accumulates in the same order as gemm, so results are bit-identical to it.
+fn gemv[y, x, w](y: [f32]@y, x: [f32]@x, w: [f32]@w, k: i64, n: i64, ld: i64)
+  requires (((n % VL) == 0) && ((len(y) >= n) && ((len(x) >= k) && (len(w) >= (((k - 1) * ld) + n)))))
+{
+  region r {
+    let t: [f32]@r = new(r, [f32], n);
+    for pc in 0..k step KC {
+      let e: i64 = min(pc + KC, k);
+      if pc > 0 { for j in 0..n step VL { vstore(splat(0.0), t, j); } }
+      var p: i64 = pc;
+      while (p + 8) <= e {
+        let q: [f32]@x = sub(x, p, 8);
+        let a0: vf32 = splat(q[0]); let a1: vf32 = splat(q[1]); let a2: vf32 = splat(q[2]); let a3: vf32 = splat(q[3]);
+        let a4: vf32 = splat(q[4]); let a5: vf32 = splat(q[5]); let a6: vf32 = splat(q[6]); let a7: vf32 = splat(q[7]);
+        let w0: [f32]@w = sub(w, p * ld, n); let w1: [f32]@w = sub(w, (p + 1) * ld, n);
+        let w2: [f32]@w = sub(w, (p + 2) * ld, n); let w3: [f32]@w = sub(w, (p + 3) * ld, n);
+        let w4: [f32]@w = sub(w, (p + 4) * ld, n); let w5: [f32]@w = sub(w, (p + 5) * ld, n);
+        let w6: [f32]@w = sub(w, (p + 6) * ld, n); let w7: [f32]@w = sub(w, (p + 7) * ld, n);
+        for j in 0..n step VL {
+          var s: vf32 = vload(t, j);
+          s = fma(a0, vload(w0, j), s); s = fma(a1, vload(w1, j), s);
+          s = fma(a2, vload(w2, j), s); s = fma(a3, vload(w3, j), s);
+          s = fma(a4, vload(w4, j), s); s = fma(a5, vload(w5, j), s);
+          s = fma(a6, vload(w6, j), s); s = fma(a7, vload(w7, j), s);
+          vstore(s, t, j);
+        }
+        p = p + 8;
+      }
+      while p < e {
+        let a: vf32 = splat(x[p]);
+        let v: [f32]@w = sub(w, p * ld, n);
+        for j in 0..n step VL { vstore(fma(a, vload(v, j), vload(t, j)), t, j); }
+        p = p + 1;
+      }
+      for j in 0..n step VL { vstore(vload(y, j) + vload(t, j), y, j); }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+//@tests/ok/amx.ore
+//+ lib/amx.ore
+// tile matrix multiply against the plain loop; passes trivially where there is no AMX
+fn try(m: i64, k: i64, n: i64) -> i64 {
+  var d: i64 = 0;
+  region r {
+    let a: [i8]@r = new(r, [i8], m * k);
+    let b: [i8]@r = new(r, [i8], k * n);
+    let c: [i32]@r = new(r, [i32], m * n);
+    for i in 0..len(a) { a[i] = ((i * 37) % 256) - 128; }
+    for i in 0..len(b) { b[i] = ((i * 53) % 256) - 128; }
+    gemm_i8(c, a, b, m, k, n);
+    for i in 0..m {
+      for j in 0..n {
+        var s: i64 = 0;
+        for p in 0..k { s = s + (a[(i * k) + p] * b[(p * n) + j]); }
+        if s != c[(i * n) + j] { d = d + 1; }
+      }
+    }
+  }
+  return d;
+}
+fn main() -> i64 uses write, sys {
+  if amx_on() { print_int((try(1, 1, 1) + try(33, 65, 17)) + (try(32, 64, 32) + try(5, 1030, 40))); print("\n"); }
+  else { print("0\n"); }
+  return 0;
+}
+//= 0

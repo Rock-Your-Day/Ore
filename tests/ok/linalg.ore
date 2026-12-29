@@ -1,0 +1,48 @@
+//@tests/ok/linalg.ore
+//+ lib/linalg.ore
+// gemm, its transposed forms and gemv against the plain triple loop, on awkward sizes
+fn plain[c, a, b](c: [f32]@c, a: [f32]@a, b: [f32]@b, m: i64, k: i64, n: i64) {
+  for i in 0..m { for j in 0..n { for p in 0..k { c[(i * n) + j] = c[(i * n) + j] + (a[(i * k) + p] * b[(p * n) + j]); } } }
+}
+fn differ[a, b](x: [f32]@a, y: [f32]@b) -> i64 {
+  var d: i64 = 0;
+  for i in 0..min(len(x), len(y)) { if x[i] != y[i] { d = d + 1; } }
+  return d + abs(len(x) - len(y));
+}
+fn try(m: i64, k: i64, n: i64) -> i64 {
+  var d: i64 = 0;
+  region r {
+    let a: [f32]@r = new(r, [f32], m * k);
+    let b: [f32]@r = new(r, [f32], k * n);
+    let t: [f32]@r = new(r, [f32], max(m, n) * k);
+    let c: [f32]@r = new(r, [f32], m * n);
+    let e: [f32]@r = new(r, [f32], m * n);
+    // small whole numbers: every order of summation gives the same exact result
+    for i in 0..len(a) { a[i] = f32((i * 7) % 13) - 6.0; }
+    for i in 0..len(b) { b[i] = f32((i * 5) % 11) - 5.0; }
+    for i in 0..len(c) { c[i] = 1.0; e[i] = 1.0; }
+    plain(e, a, b, m, k, n);
+    gemm(c, a, b, m, k, n);
+    d = d + differ(c, e);
+    for i in 0..len(c) { c[i] = 1.0; }
+    transpose(sub(t, 0, m * k), a, m, k);
+    gemm_ta(c, t, b, m, k, n);
+    d = d + differ(c, e);
+    for i in 0..len(c) { c[i] = 1.0; }
+    transpose(sub(t, 0, n * k), b, k, n);
+    gemm_tb(c, a, t, m, k, n);
+    d = d + differ(c, e);
+    if (n % VL) == 0 {
+      for i in 0..n { c[i] = 1.0; }
+      gemv(c, a, b, k, n, n);
+      d = d + differ(sub(c, 0, n), sub(e, 0, n));
+    }
+  }
+  return d;
+}
+fn main() -> i64 uses write {
+  print_int(((try(1, 1, 1) + try(5, 3, 7)) + (try(6, 9, 32) + try(13, 257, 33))) + ((try(1, 300, 64) + try(47, 2, 1)) + try(7, 520, 48)));
+  print("\n");
+  return 0;
+}
+//= 0

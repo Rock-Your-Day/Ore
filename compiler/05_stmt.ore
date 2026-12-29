@@ -124,6 +124,7 @@ fn s_name() {
   if GK[n] == G_GLOBAL {
     let g: i64 = GX[n];
     if VS[g] == 2 { fail(27); }
+    if (NOEMIT == 0) && (UNSUP == 0) { UNSUP = TL[P]; }
     let t: i64 = VT[g];
     P = P + 1;
     if YK[t] == Y_TENSOR {
@@ -182,9 +183,11 @@ fn s_if() {
   P = P + 1;
   let lf: i64 = label();
   let le: i64 = label();
+  let mark: i64 = NI;
   if ARCHV == 2 { emit(O_IF, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, le); }
   cond(lf);
   let ck: i64 = CK;
+  if (ARCHV == 2) && ((ck >= 0) && (NOEMIT == 0)) { IO[mark] = O_NOP; }
   let s0: i64 = save();
   let n: i64 = NL;
   if ck == 0 { NOEMIT = NOEMIT + 1; }
@@ -208,7 +211,7 @@ fn s_if() {
     l2 = REACH - BDEAD;
   }
   else {
-    if ARCHV == 2 { jump(lf); }
+    if (ARCHV == 2) && (ck != 1) { jump(lf); }
     if ck != 1 { setlab(lf); }
     restore(s0, n);
   }
@@ -459,7 +462,7 @@ fn contracts(kind: i64) {
 fn compilefn(f: i64) {
   CF = f;
   NI = 0; NVR = 0; NLAB = 0; NL = 0; NLP = 0; NRG = 0; SNN = 0; CSP = 0;
-  RAWD = 0; NOEMIT = 0; REACH = 1; LENS = 0 - 1; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
+  RAWD = 0; UNSUP = 0; NOEMIT = 0; REACH = 1; LENS = 0 - 1; RESR = 0 - 1; RVA = 0 - 1; RVB = 0 - 1;
   P = FTK[f];
   let t: i64 = FRT[f];
   var i: i64 = 0;
@@ -669,6 +672,11 @@ fn d_fn(kern: i64) {
   P = P + 1;
   FPN[CF] = i;
   FRT[CF] = Y_VOID;
+  if kern == 1 {
+    // the first parameter of a kernel is the work-item number, and results go through slices
+    if (i == 0) || is(11582) { fail(4); }
+    if FPT[CF * MAXP] != Y_I64 { fail(4); }
+  }
   if is(11582) { P = P + 1; FRT[CF] = ptype(0); if FRT[CF] == Y_REGION { fail(4); } }
   FEF[CF] = 0;
   if isk(K_USES) {

@@ -12,8 +12,12 @@ if not avx512: del T["x86_avx512 linux"]
 want = sys.argv[1:] or list(T)
 tmp = tempfile.mkdtemp()
 def build(src, target, out):
+    # "//+ lib/x.ore" adds library files, "//$ text" is appended to the program as its payload
+    text = open(src).read(); extra = [root + "/" + l[4:] for l in text.splitlines() if l.startswith("//+ ")]
+    pay = [l[4:] for l in text.splitlines() if l.startswith("//$ ")]; more = []
+    if pay: open(out + ".p", "w").write(pay[0]); more = ["-p", out + ".p"]
     heap = "67108864" if "bare" in target else "268435456"
-    return subprocess.run([root + "/tools/ore", "build", "-t", target, "-H", heap, "-o", out, src], capture_output=True, text=True)
+    return subprocess.run([root + "/tools/ore", "build", "-t", target, "-H", heap] + more + ["-o", out] + extra + [src], capture_output=True, text=True)
 def job(a):
     src, target = a
     text = open(src).read(); out = f"{tmp}/{os.path.basename(src)}-{target.replace(' ', '-')}"

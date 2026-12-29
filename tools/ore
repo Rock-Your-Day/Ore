@@ -2,7 +2,7 @@
 # ore - build driver. The compiler itself only reads stdin and writes stdout; this script
 # just decides which files to concatenate.
 #
-#   tools/ore build [-t TARGET] [-H HEAP_BYTES] [-p PAYLOAD] [-o OUT] FILE...
+#   tools/ore build [-t TARGET] [-H HEAP_BYTES] [-p PAYLOAD] [-D NAME=INT]... [-o OUT] FILE...
 #   tools/ore run   [same options] FILE...          (Linux x86-64 targets only)
 #
 # TARGET: "x86_avx512 linux" (default if the CPU has it), "x86_avx2 linux", "arm64 linux",
@@ -12,14 +12,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 orec=${OREC:-$root/build/orec}
 target="x86_avx2 linux"
 grep -q avx512f /proc/cpuinfo 2>/dev/null && target="x86_avx512 linux"
-heap=268435456; out=a.out; payload=
+heap=268435456; out=a.out; payload=; defs=
 cmd=$1; shift
 while :; do case $1 in
-  -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
+  -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -D) defs="$defs const ${2%%=*}: i64 = ${2#*=};"; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
 esac; done
 [ -x "$orec" ] || { echo "ore: no compiler at $orec; run ./bootstrap.sh first" >&2; exit 1; }
-tmp=$out.tmp$$
-{ echo "target $target;"; echo "const HEAP_BYTES: i64 = $heap;"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore" "$@"; } | "$orec" > "$tmp" || { rm -f "$tmp"; exit 1; }
+tmp=$out.tmp$$; tail=
+# a file of kernels needs no main program
+[ "$target" != spirv ] || grep -q "^fn main(" "$@" || tail="fn main() -> i64 { return 0; }"
+{ echo "target $target;"; echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore" "$@"; echo "$tail"; } | "$orec" > "$tmp" || { rm -f "$tmp"; exit 1; }
 [ -z "$payload" ] || cat "$payload" >> "$tmp"
 chmod +x "$tmp"; mv "$tmp" "$out"
 [ "$cmd" != run ] || { case $out in /*) exec "$out";; *) exec "./$out";; esac; }

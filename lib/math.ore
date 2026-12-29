@@ -1,0 +1,59 @@
+//@lib/math.ore
+// Elementary functions built from + - * / only, so results are identical on every target.
+fn exp(x: f32) -> f32 {
+  if x > 88.0 { return from_bits(2139095040); }
+  if x < -87.0 { return 0.0; }
+  // x = n ln2 + r, |r| <= ln2/2
+  var n: i64 = i64((x * 1.4426950408889634) + 128.5) - 128;
+  let r: f32 = (x - (f32(n) * 0.693145751953125)) - (f32(n) * 0.00000142860677);
+  let p: f32 = 1.0 + (r * (1.0 + (r * (0.5 + (r * (0.16666667 + (r * (0.041666668 + (r * (0.008333334 + (r * 0.0013888889)))))))))));
+  return p * from_bits((n + 127) << 23);
+}
+fn ln(x: f32) -> f32 {
+  // x = m * 2^e with m in [0.75, 1.5); series in s = (m-1)/(m+1)
+  let b: i64 = bits(x);
+  var e: i64 = (b >> 23) - 127;
+  var m: f32 = from_bits((b & 8388607) | 1065353216);
+  if m > 1.5 { m = m * 0.5; e = e + 1; }
+  let s: f32 = (m - 1.0) / (m + 1.0);
+  let q: f32 = s * s;
+  let t: f32 = 1.0 + (q * (0.33333334 + (q * (0.2 + (q * (0.14285715 + (q * 0.11111111)))))));
+  return ((2.0 * s) * t) + (f32(e) * 0.6931472);
+}
+// exp for a whole vector, for x in [-80, 80]: (1 + x/256 + ...)^256. Relative error about 2e-5.
+fn vexp(x: vf32) -> vf32 {
+  let y: vf32 = max(x, splat(-80.0)) * splat(0.00390625);
+  let one: vf32 = splat(1.0);
+  var p: vf32 = one + (y * (one + (y * (splat(0.5) + (y * (splat(0.16666667) + (y * splat(0.041666668))))))));
+  p = p * p; p = p * p; p = p * p; p = p * p;
+  p = p * p; p = p * p; p = p * p; p = p * p;
+  return p;
+}
+// Row to probabilities. n entries of x starting at off; the sum runs in index order on every target.
+fn softmax[r](x: [f32]@r, n: i64) {
+  var top: f32 = x[0];
+  for i in 0..n { top = max(x[i], top); }
+  let vt: vf32 = splat(top);
+  var i: i64 = 0;
+  while (i + VL) <= n { vstore(vexp(vload(x, i) - vt), x, i); i = i + VL; }
+  if i < n {
+    // the tail goes through the same vector code, so short rows match long ones
+    region w {
+      let t: [f32: VL]@w = new(w, [f32: VL]);
+      for j in i..n { t[(j - i) & (VL - 1)] = x[j] - top; }
+      vstore(vexp(vload(t, 0)), t, 0);
+      for j in i..n { x[j] = t[(j - i) & (VL - 1)]; }
+    }
+  }
+  var s: f32 = 0.0;
+  for j in 0..n { s = s + x[j]; }
+  let inv: f32 = 1.0 / s;
+  for j in 0..n { x[j] = x[j] * inv; }
+}
+// xorshift64*; keep the state in a variable and pass it back in
+fn rng_next(s: i64) -> i64 {
+  let a: i64 = s ^ lshr(s, 12);
+  let b: i64 = a ^ (a << 25);
+  return b ^ lshr(b, 27);
+}
+fn rng_f32(s: i64) -> f32 { return f32(lshr(s * 2685821657736338717, 40)) * 0.000000059604645; }
