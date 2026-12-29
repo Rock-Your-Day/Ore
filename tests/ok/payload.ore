@@ -1,6 +1,6 @@
 //@tests/ok/payload.ore
 //$ data carried by the program file
-global D: [u8: 33] = payload;
-fn main() -> i64 uses write { print(sub(D, 0, 12)); print("\n"); print_int(D[32]); print("\n"); return 0; }
+global D: [u8: 32] = payload;
+fn main() -> i64 uses write { print(sub(D, 0, 12)); print("\n"); print_int(D[31]); print("\n"); return 0; }
 //= data carried
 //= 101
