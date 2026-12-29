@@ -11,7 +11,7 @@ fn number[a](t: [u8]@a) -> i64 {
 fn same[a, b](x: [u8]@a, y: [u8]@b) -> bool { return (len(x) == len(y)) && starts(x, y); }
 fn ends[a, b](t: [u8]@a, with: [u8]@b) -> bool { return (len(t) >= len(with)) && same(sub(t, max(len(t) - len(with), 0), min(len(with), len(t))), with); }
 // Only plain names: letters, digits and - _ . / where no part starts with a dot. That leaves no way
-// out of the directory and hides files like .git.
+// out of the directory and hides files like .git. Links placed in the directory are followed.
 fn safe[a](path: [u8]@a) -> bool {
   if (len(path) == 0) || (path[0] != '/') { return false; }
   for i in 1..len(path) {
@@ -112,7 +112,7 @@ fn main() -> i64 uses read, write, file, net, clock {
         parallel w in 0..128 {
           while true {
             let c: own stream = accept(s, 5000);
-            borrow p: stream@q = c { serve(p, dir); }
+            borrow p: stream@q = c { serve(p, dir); let _: i64 = finish(p, 1000); }
             drop(c);
           }
         }

@@ -259,12 +259,15 @@ fn count_lines[p](path: [u8]@p) -> i64 uses file {
   return lines;
 }
 fn greet[c](to: stream@c) -> i64 { return send_all(to, "hello\n"); }
-fn server() uses net {
+fn server() uses net, clock {
   let l: own stream = listen(ip(127, 0, 0, 1), 8080);
   borrow s: stream@b = l {
     parallel w in 0..4 {                          // up to four connections at once
       let c: own stream = accept(s, 5000);        // nothing done with it may take over 5000 ms
-      borrow p: stream@q = c { let _: i64 = greet(p); }
+      borrow p: stream@q = c {
+        let sent: i64 = greet(p);
+        let _: i64 = finish(p, 1000);             // so that the answer arrives whole
+      }
       drop(c);
     }
   }
@@ -288,6 +291,7 @@ fn server() uses net {
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |
 | `listen(address, port)` `accept(s, ms)` | `ip(127, 0, 0, 1)`: this machine only, `ip(0, 0, 0, 0)`: every network |
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
+| `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
 | `set_timeout(s, ms)` `local_port(s)` | |
 
 Connections are not encrypted.

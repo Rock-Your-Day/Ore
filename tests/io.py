@@ -8,9 +8,9 @@ tmp = tempfile.mkdtemp(); fails = 0
 def ok(good, what, got=""):
     global fails
     print(("ok  " if good else "BAD ") + what + ("" if good else f"\n{got}")); fails += not good
-def build(t, name):
+def build(t, name, where="tests/io"):
     out = f"{tmp}/{name}-{t.replace(' ', '-')}"
-    subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, root + "/lib/io.ore", root + "/lib/net.ore", f"{root}/tests/io/{name}.ore"], check=True)
+    subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, root + "/lib/io.ore", root + "/lib/net.ore", f"{root}/{where}/{name}.ore"], check=True)
     return T[t] + [out]
 def run(cmd, *a, cwd=None):
     r = subprocess.run(cmd + list(a), capture_output=True, timeout=60, cwd=cwd); return r.returncode, r.stdout.decode(errors="replace") + r.stderr.decode(errors="replace")
@@ -107,5 +107,44 @@ def target(t):
     s.close()
     want = {"1.2.3.4": ip(1, 2, 3, 4), "255.255.255.255": 2**32 - 1, "0.0.0.0": 0, "256.1.1.1": -1, "1.2.3": -1, "1.2.3.4.5": -1, "01.2.3.4": -1, "1..2.3": -1, "": -1, "1.2.3.4 ": -1, "99999999999999999999.1.1.1": -1}
     c, o = run(n, "p", "0", *want); ok(o == "".join(f"{k} {v}\n" for k, v in want.items()), f"{t}: addresses", o)
+    # examples/http.ore against ordinary, hostile and slow clients; examples/fetch.ore as a client
+    d = tempfile.mkdtemp(); os.makedirs(d + "/pub/sub"); os.mkdir(d + "/pub/.git"); big = random.Random(1).randbytes(3000000)
+    for name, text in {"secret.txt": b"secret", "pub/.git/config": b"secret", "pub/index.html": b"<h1>hi</h1>", "pub/sub/index.html": b"sub", "pub/big.bin": big}.items(): open(f"{d}/{name}", "wb").write(text)
+    p = subprocess.Popen(build(t, "http", "examples") + ["0", d + "/pub"], stdout=subprocess.PIPE); port = int(p.stdout.readline().split(b":")[2].strip(b"/\n"))
+    def raw(b):
+        s = socket.create_connection(("127.0.0.1", port), 20); r = b""
+        try:
+            s.sendall(b)
+            while x := s.recv(65536): r += x
+        except ConnectionError: pass
+        s.close(); return r
+    get = lambda path: raw(b"GET " + path + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+    r = get(b"/"); ok(r.startswith(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 11\r\n") and r.endswith(b"\r\n\r\n<h1>hi</h1>"), f"{t}: web page", r)
+    ok(get(b"/big.bin").split(b"\r\n\r\n", 1)[1] == big and raw(b"HEAD /big.bin HTTP/1.1\r\n\r\n").endswith(b"Connection: close\r\n\r\n"), f"{t}: large file, HEAD")
+    # answers must arrive whole even if the server is done before the client has finished sending
+    late = []
+    for i in range(20):
+        s = socket.create_connection(("127.0.0.1", port), 20); r = b""
+        try:
+            s.sendall(b"GET / HTTP/1.1\r\n"); time.sleep(.05); s.sendall(b"Host: x\r\n"); s.sendall(b"Cookie: y\r\n\r\n"); time.sleep(.02)
+            while x := s.recv(5): r += x
+        except ConnectionError as e: r += str(e).encode()
+        s.close(); late.append(r)
+    ok(all(r.endswith(b"<h1>hi</h1>") for r in late), f"{t}: slow request gets a whole answer", late[0])
+    r = raw(b"POST / HTTP/1.1\r\n\r\n" + bytes(1000000)); ok(r.startswith(b"HTTP/1.1 405 ") and r.endswith(b"\r\n\r\n"), f"{t}: answer to a large upload", r)
+    evil = [b"/../secret.txt", b"/sub/../../secret.txt", b"/..%2fsecret.txt", b"/%2e%2e/secret.txt", b"/.git/config", b"//etc/passwd", b"/sub/..\0", b"secret.txt", b"/./../secret.txt", b"/..\\secret.txt", d.encode() + b"/secret.txt", b""]
+    got = [get(e) for e in evil]; ok(all(g.startswith(b"HTTP/1.1 4") and b"secret" not in g for g in got), f"{t}: {len(evil)} ways out of the directory refused", got)
+    rnd = random.Random(2); junk = [rnd.randbytes(rnd.randrange(1, 6000)) + b"\n" for _ in range(200)]
+    ok(all(not g or g.startswith(b"HTTP/1.1 4") for g in map(raw, junk)) and p.poll() is None, f"{t}: 200 junk requests")
+    with cf.ThreadPoolExecutor(16) as ex: good = sum(ex.map(lambda i: get([b"/", b"/sub/", b"/big.bin"][i % 3])[:15] == b"HTTP/1.1 200 OK", range(300)))
+    ok(good == 300, f"{t}: 300 requests, 16 at a time", good)
+    # a client that sends one byte now and then stays under every single time limit, but not under the total
+    s = socket.create_connection(("127.0.0.1", port), 20); t0 = time.time()
+    try:
+        while time.time() - t0 < 15: s.sendall(b"G"); time.sleep(.3)
+    except ConnectionError: pass
+    ok(4 < time.time() - t0 < 8, f"{t}: trickling client dropped", time.time() - t0); s.close()
+    fetch = build(t, "fetch", "examples"); c, o = run(fetch, "localhost", str(port), "/"); ok(c == 0 and o.endswith("<h1>hi</h1>"), f"{t}: fetch", o)
+    p.kill(); p.wait(); c, o = run(fetch, "127.0.0.1", str(port), "/"); ok((c, o) == (1, "127.0.0.1: error -111\n"), f"{t}: fetch without a server", o)
 for t in sys.argv[1:] or T: target(t)
 sys.exit(fails > 0)

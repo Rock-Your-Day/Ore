@@ -124,6 +124,27 @@ fn accept[l](l: stream@l, ms: i64) -> own stream {
     return to_stream(e);
   }
 }
+// Ends a conversation: says that nothing more will be sent, then waits until the other side is done
+// too, for about ms at most. Call it before dropping a connection after the last answer: dropping
+// one while the other side is still sending can destroy what it has not read yet.
+fn finish[s](s: stream@s, ms: i64) -> i64 uses clock requires (ms > 0) {
+  raw {
+    if stream_id(s) < 0 { return stream_id(s); }
+    let e: i64 = syscall(rt_nr(48, 210), stream_id(s) & 4294967295, 1);
+    if e < 0 { return e; }
+  }
+  let e: i64 = set_timeout(s, ms);
+  if e < 0 { return e; }
+  let start: i64 = clock();
+  region r {
+    let rest: [u8]@r = new(r, [u8], 4096);
+    while true {
+      let n: i64 = recv(s, rest);
+      if n <= 0 { return n; }
+      if (clock() - start) > (ms * 1000000) { return -11; }
+    }
+  }
+}
 fn local_port[s](s: stream@s) -> i64 {
   region r {
     let a: [u8]@r = new(r, [u8], 16);
@@ -158,9 +179,9 @@ fn resolve[n](name: [u8]@n) -> i64 uses file, net {
     while i < got {
       var z: i64 = i;
       while (z < got) && (conf[z] != '\n') { z = z + 1; }
-      if ((z - i) > 11) && starts(sub(conf, i, z - i), "nameserver ") {
+      if ((z - i) > 11) && (starts(sub(conf, i, z - i), "nameserver") && (conf[i + 10] <= ' ')) {
         var a: i64 = i + 11;
-        while (a < z) && (conf[a] == ' ') { a = a + 1; }
+        while (a < z) && (conf[a] <= ' ') { a = a + 1; }
         var b: i64 = a;
         while (b < z) && (conf[b] > ' ') { b = b + 1; }
         let server: i64 = parse_ip(sub(conf, a, b - a));

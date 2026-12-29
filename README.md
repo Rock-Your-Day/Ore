@@ -23,6 +23,12 @@ LM="lib/math.ore lib/linalg.ore lm/model.ore lm/infer.ore lm/chat.ore"
 tools/ore build -D TOKENS=600 -p lm/model.bin -o chat $LM && ./chat
 ```
 
+Serve a directory of files as a web site on http://127.0.0.1:8080/, using every core:
+
+```
+tools/ore build -o http lib/io.ore lib/net.ore examples/http.ore && ./http 8080 DIRECTORY
+```
+
 The language is described in [docs/SPEC.md](docs/SPEC.md), short enough to give to an AI as context.
 
 ## What makes it different
@@ -39,7 +45,16 @@ identical bytes. `tests/tamper.py` plants corruptions in the chain and checks no
 owners. The compiler rejects use after free, double free, leaks and dangling references. Indexes
 are checked, and the check disappears where the compiler can prove it unnecessary.
 
-**No hidden abilities.** A function that can read, write or call the system says so in its first line.
+**Every core, without data races.** `parallel` blocks spread work over all cores. The compiler rejects
+a block that writes to memory another item could touch; what depends on run-time positions is
+checked once when the block starts. Results, and even which error is reported, do not depend on
+the number of cores.
+
+**Files and connections that cannot leak.** An open file or connection has one owner and must be closed
+exactly once; anything else is a compile error. A failed open is a value to look at, not a crash.
+
+**No hidden abilities.** A function that can read input, print, open files or connect to the network says
+so in its first line, and so does everything that calls it.
 
 **Same answer everywhere.** The model produces the same bits on AVX-512, AVX2 and ARM64, and writes the
 same text with no operating system.
@@ -88,6 +103,8 @@ separate 64-bit implementation to about 7 digits, and its output probabilities t
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
 | `tests/run.py` | every test program on five targets, using QEMU for ARM and for the bootable images |
 | `tests/fuzz.py 1000` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
+| `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |
+| `tests/io.py` | files, connections, name lookup and the web server against Python on the other end, including forged and broken replies, slow clients and attempts to leave the directory |
 | `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
 | `tests/bare/boot64.py` | bootable x86 images through the 64-bit entry that Firecracker uses |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
@@ -108,19 +125,24 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 ## What it does not do yet
 
-- **One core only.** There are no threads, so a program uses one processor core.
 - **No real GPU has run it.** Kernels were checked with the Khronos validator, a strict interpreter
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.
 - **ARM and bootable images were run in QEMU, not on hardware.** The entry point that Firecracker
   uses was tested in QEMU, in the state Firecracker documents, but not in Firecracker itself.
-- **Bootable images are bare.** They have a serial port and memory; no network, disk or clock.
+- **Bootable images are bare.** They have a serial port and memory, and use one core; no network, disk or
+  clock. `parallel` blocks still run there, one item after another.
   Memory protection between code and data is only set up on Linux.
 - **Safety covers normal code.** Code inside `raw { }` is unchecked. The runtime and the system-call
   that switches on AMX use it; programs rarely should.
 - **The bootstrap proves the compiler matches its source.** It cannot tell whether the source is
   good; that still takes review.
-- **Small library:** math, matrix routines and printing. No strings, files by name, or networking.
+- **Networking is basic.** TCP over IPv4 only, and nothing is encrypted: no HTTPS. A server answers one
+  connection per core at a time, so a few slow clients can hold it up until their time limit.
+  Keep it behind something hardened if strangers can reach it.
+- **Small library:** math, matrix routines, printing, files and TCP. No string handling to speak of.
+- **Small jobs stay on one core.** Starting a `parallel` block costs about a microsecond, so matrix
+  products up to 100 x 100 do not use one.
 - **The model is tiny** (1.8 million parameters). It shows that the language works, not that the
   model is useful.
 

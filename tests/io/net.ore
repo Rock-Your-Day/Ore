@@ -36,7 +36,8 @@ fn client(port: i64, ms: i64) uses net, write {
       let n: i64 = recv(s, buf);
       show("recv", n);
       if n > 0 { print(sub(buf, 0, n)); print("\n"); }
-      // keep sending to a peer that has gone: must end with an error, not kill the program
+      // once the peer has gone, sending must end with an error, not kill the program
+      if n > 0 { while recv(s, buf) > 0 { } }
       var e: i64 = 0;
       for i in 0..200 { if e == 0 { e = send_all(s, buf); } }
       if e < 0 { print("peer gone\n"); }
