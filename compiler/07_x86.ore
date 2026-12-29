@@ -547,7 +547,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_VDOT { x_vdot(i); }
   else if o == O_MULHI {
     rto(0, a);
-    opr(1, 0, 247, 4, ri(b, 1));           // mul
+    opr(1, 0, 247, 4 + k, ri(b, 1));       // mul, imul
     let q: i64 = rd(d, 0);
     movr(q, 2);
     done(d, q);

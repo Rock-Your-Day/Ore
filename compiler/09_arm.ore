@@ -318,7 +318,7 @@ fn a_ins(i: i64) {
     var q: i64 = VLOC[d];
     if q >= 100 { q = S2; }
     let x: i64 = a_ri(a, S0);
-    a3(2613083136, q, x, a_ri(b, S1));                   // umulh
+    a3(2613083136 - (k * 8388608), q, x, a_ri(b, S1));   // umulh, smulh
     a_done(d, q);
   }
   else if o == O_VINT {
