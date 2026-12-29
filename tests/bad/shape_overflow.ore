@@ -1,0 +1,11 @@
+//@tests/bad/shape_overflow.ore
+//! E22
+// 2^64 elements would wrap around to zero and pass a length check
+fn main() -> i64 {
+  region r {
+    let a: [f32]@r = new(r, [f32], 16);
+    let t: [f32: 1048576, 1048576, 1048576, 16]@r = fix(a, [f32: 1048576, 1048576, 1048576, 16]);
+    t[5, 0, 0, 0] = 1.0;
+  }
+  return 0;
+}

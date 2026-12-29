@@ -197,6 +197,7 @@ fn ptype(mode: i64) -> i64 {
     P = P + 1;
     let e: i64 = elemty();
     var n: i64 = 0;
+    var all: i64 = 1;
     var d0: i64 = 0;
     var d1: i64 = 0;
     var d2: i64 = 0;
@@ -206,6 +207,9 @@ fn ptype(mode: i64) -> i64 {
       while n < 5 {
         let v: i64 = cexpr();
         if v < 1 { P = P - 1; fail(5); }
+        // the element count must not overflow: 2^40 is the limit for any array
+        if (v > 1099511627776) || (all > (1099511627776 / v)) { P = P - 1; fail(22); }
+        all = all * v;
         if n == 0 { d0 = v; }
         else if n == 1 { d1 = v; }
         else if n == 2 { d2 = v; }

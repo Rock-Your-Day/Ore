@@ -116,6 +116,7 @@ fn rt_trap(code: i64, name: i64, n: i64) {
   if k == 3 { log("assertion failed"); }
   if k == 4 { log("requires clause violated"); }
   if k == 5 { log("ensures clause violated"); }
+  if k == 6 { log("stack overflow"); }
   log(" in ");
   raw { log(forge([u8]@static, name, n)); }
   log(" line ");

@@ -67,6 +67,7 @@ const R_DIV: i64 = 2;
 const R_ASSERT: i64 = 3;
 const R_REQ: i64 = 4;
 const R_ENS: i64 = 5;
+const R_STACK: i64 = 6;    // bare targets only; Linux has a guard page
 
 const MAXI: i64 = 60000;
 const MAXV: i64 = 40000;

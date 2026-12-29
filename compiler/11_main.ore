@@ -22,6 +22,7 @@ fn layout() {
   STACK = 0;
   if OSV == 1 { STACK = 1048576; }
   BEND = align(BBASE + BSSN, 4096) + STACK;
+  if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
   PBASE = align(BEND, 4096);
   var i: i64 = 0;
   while i < NV {

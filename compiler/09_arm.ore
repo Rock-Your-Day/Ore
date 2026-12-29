@@ -376,6 +376,12 @@ fn a_fn(f: i64) {
   FRAME = align(FRAME, 16);
   if FRAME > 32000 { fail(22); }
   a_addi(SP, SP, 0 - FRAME, S0);
+  if OSV == 1 {
+    a_movi(S0, stacklow());
+    a_addi(S1, SP, 0, S0);
+    a3(3942645791, 0, S1, S0);
+    a_jcc(3, trapto(R_STACK, TL[FTK[f]] % 1048576));
+  }
   r = 0;
   var k: i64 = SPB + (NSPILL * 8);
   while r < 32 {
@@ -389,6 +395,7 @@ fn a_fn(f: i64) {
     i = 0;
     while i < NTR { LAB[TRK[i]] = CN0; a_movi(S2, TRC[i]); a_jump(common); i = i + 1; }
     LAB[common] = CN0;
+    if OSV == 1 { a_movi(S0, BEND - 64); a_addi(SP, S0, 0, S1); }
     a_addi(SP, SP, 0 - 32, S0);
     AMR = SP; AMO = 0;
     a_ls(4177526784, S2, 8);

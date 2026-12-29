@@ -34,6 +34,7 @@ def job(a):
     if bad: return bad[0] in se + so, src, target, so + se
     return so == exp, src, target, f"--- got\n{so}{se}--- want\n{exp}"
 jobs = [(s, t) for t in want for s in sorted(glob.glob(root + "/tests/ok/*.ore"))]
+jobs += [(s, t) for t in want if "bare" in t for s in sorted(glob.glob(root + "/tests/bare/*.ore"))]
 jobs += [(s, want[0]) for s in sorted(glob.glob(root + "/tests/bad/*.ore"))]
 fails = 0
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
