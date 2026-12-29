@@ -60,7 +60,9 @@ for name, k in {"empty list": dict(messages=[]), "messages text": dict(messages=
                 "image": dict(messages=[{"role": "user", "content": [{"type": "image_url"}]}]), "tools": dict(tools=[{"type": "function"}]), "stop": dict(stop=["a"]), "n": dict(n=2),
                 "too long": dict(messages=[{"role": "user", "content": "word " * 3000}])}.items(): refused(name, 400, chat(**k))
 refused("get on post", 405, ask("GET", URL)); refused("post on get", 405, ask("POST", "/health", b"")); refused("path", 404, ask("GET", "/../etc/passwd"))
-refused("other site's name", 403, ask("GET", "/health", headers={"Host": "evil.example"})); refused("name that starts alike", 403, ask("GET", "/health", headers={"Host": "localhost.evil.example"}))
+# a server open to the network answers to any name
+other = 200 if "serve_vm" in prog else 403
+check("other site's name", ask("GET", "/health", headers={"Host": "evil.example"})[0] == other); check("name that starts alike", ask("GET", "/health", headers={"Host": "localhost.evil.example"})[0] == other)
 check("localhost", ask("GET", "/health", headers={"Host": f"localhost:{port}"})[0] == 200)
 for name, k in {"odd numbers": dict(temperature=-5, top_k=-3, top_p=-1, max_tokens=-9), "huge numbers": dict(temperature=1e300, top_k=1e300, top_p=1e300, max_tokens=5, seed=1e300), "wrong kinds": dict(temperature="x", top_k=[], top_p={}, max_tokens=3, seed="s")}.items():
     check(name, chat(**k)[0] == 200)

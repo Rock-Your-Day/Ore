@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Programs on machines without an operating system: faults, sizes of machines, clock, disks, calls to
 other machines, idle time. Usage: machine.py [x86|arm ...]"""
-import concurrent.futures as cf, os, random, re, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures as cf, ctypes, os, random, re, socket, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp()
 Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1",
      "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}
@@ -47,7 +47,7 @@ def call(a):
     o = boot(a, "call", "-- 80"); check(f"{a} no network", "error -19" in o, o)
 def idle(a, more=""):
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-    v = subprocess.Popen((Q[a] + END + " -m 256 -smp 4 " + more + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:80") + f" -kernel {t}/web-{a}").split() + ["-append", IP + "80"], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    v = subprocess.Popen((Q[a] + END + " -m 256 -smp 4 " + more + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:80") + f" -kernel {t}/web-{a}").split() + ["-append", IP + "80"], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))
     try:
         time.sleep(3); used = lambda: sum(map(int, open(f"/proc/{v.pid}/stat").read().split()[13:15])) / os.sysconf("SC_CLK_TCK"); u = used(); time.sleep(4); u = (used() - u) / 4
         print(f"{a} {more}: an idle server with 4 cores uses {u:.1%} of one core"); check(f"{a} idle", u < 0.25, u)

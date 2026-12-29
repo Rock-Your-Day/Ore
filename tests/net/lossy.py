@@ -2,7 +2,7 @@
 """The TCP/IP of bare machines (lib/bare.ore) against the one of Linux, over a cable that loses, repeats,
 delays and damages frames, then against hostile frames. Needs root (a TAP interface) and QEMU.
   lossy.py x86|arm cable|load|attack|all [SEED]"""
-import fcntl, hashlib, os, random, select, socket, struct, subprocess, sys, tempfile, threading, time, http.client
+import ctypes, fcntl, hashlib, os, random, select, socket, struct, subprocess, sys, tempfile, threading, time, http.client
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); arch = sys.argv[1] if len(sys.argv) > 1 else "x86"
 part = sys.argv[2] if len(sys.argv) > 2 else "all"; seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1; rnd = random.Random(seed)
 net = 70 + ["x86", "arm"].index(arch) * 4 + ["all", "cable", "load", "attack"].index(part)
@@ -15,7 +15,7 @@ g = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); g.bind(("127.0.0.1", 0)); 
 subprocess.run([root + "/tools/ore", "build", "-t", "x86_avx2 bare" if arch == "x86" else "arm64 bare", "-o", t + "/web", root + "/tests/net/web.ore"], check=True)
 Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1", "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}[arch].split()
 Q += f"-m 256 -display none -serial stdio -no-reboot -global virtio-mmio.force-legacy=false -netdev dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={B},remote.type=inet,remote.host=127.0.0.1,remote.port={A} -device virtio-net-device,netdev=n0,mac=52:54:00:12:34:56".split()
-vm = subprocess.Popen(Q + ["-kernel", t + "/web", "-append", f"ip={GUEST}::{HOST}:255.255.255.0 -- 80"], stdout=open(t + "/log", "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+vm = subprocess.Popen(Q + ["-kernel", t + "/web", "-append", f"ip={GUEST}::{HOST}:255.255.255.0 -- 80"], stdout=open(t + "/log", "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))        # ends with this script
 bad = 0; checks = 0
 def check(what, ok, seen=""):
     global bad, checks
