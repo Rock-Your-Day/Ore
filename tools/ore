@@ -1,33 +1,97 @@
 #!/bin/sh
-# ore - build driver. The compiler itself only reads stdin and writes stdout; this script
-# just decides which files to concatenate.
+# ore - build driver. The compiler itself only reads stdin and writes stdout; this script decides
+# which files to put together and checks that packages are the ones that were approved.
 #
 #   tools/ore build [-t TARGET] [-H HEAP_BYTES] [-p PAYLOAD] [-D NAME=INT]... [-o OUT] FILE...
-#   tools/ore run   [same options] FILE...          (Linux x86-64 targets only)
+#   tools/ore run   [same options] FILE... [-- ARGUMENT...]     (Linux x86-64 targets only)
+#   tools/ore add NAME DIRECTORY       approve the package in DIRECTORY: writes its hash and the
+#                                      permissions it asks for to ore.lock in this directory
+#
+# A line 'use NAME;' in a source file adds lib/NAME.ore, or the package NAME from the ore.lock next to
+# the first FILE. A package whose files changed since it was added is refused.
 #
 # TARGET: "x86_avx512 linux" (default if the CPU has it), "x86_avx2 linux", "arm64 linux",
 #         "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "spirv"
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
+die() { echo "ore: $*" >&2; [ -z "$tmp" ] || rm -f "$tmp" "$tmp".*; exit 1; }
+hash() { (cd "$1" && for f in *.ore; do printf '%s ' "$f"; sha256sum < "$f"; done) | LC_ALL=C sort | sha256sum | cut -c1-64; }
+[ $# -gt 0 ] || { sed -n '2,/^set -e/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+cmd=$1; shift; tmp=
+
+if [ "$cmd" = add ]; then
+  name=$1; dir=$2
+  case $name in ''|*[!a-z0-9_]*|[0-9_]*) die "a package name is made of small letters, digits and _";; esac
+  case $dir in ''|*[!A-Za-z0-9_./-]*) die "give a directory; its path may hold letters, digits and _ . / -";; esac
+  ls "$dir"/*.ore > /dev/null 2>&1 || die "no .ore files in $dir"
+  [ ! -f "$root/lib/$name.ore" ] || die "$name is a part of the standard library"
+  # all the permission words in 'uses' lists, and raw; the compiler checks them again
+  want=$(sed 's://.*$::' "$dir"/*.ore | tr '\n' ' ' | grep -oE '\buses +[a-z]+( *, *[a-z]+)*|\braw\b' | sed 's/^uses//' | tr ', ' '\n\n' | grep . | LC_ALL=C sort -u | tr '\n' ' ' || true)
+  touch ore.lock; grep -v "^$name " ore.lock > ore.lock.new || true
+  echo "$name $(hash "$dir") $dir $want" | sed 's/ *$//' >> ore.lock.new; mv ore.lock.new ore.lock
+  echo "added $name. It is allowed: ${want:-nothing but to compute}"
+  case " $want" in *" raw "*) echo "warning: raw code is not checked by the compiler; read it before you trust it";; esac
+  exit 0
+fi
+[ "$cmd" = build ] || [ "$cmd" = run ] || die "unknown command $cmd"
+
 orec=${OREC:-$root/build/orec}
 target="x86_avx2 linux"
 grep -q avx512f /proc/cpuinfo 2>/dev/null && target="x86_avx512 linux"
-heap=268435456; out=a.out; payload=; defs=
-cmd=$1; shift
+heap=268435456; out=; payload=; defs=
 while :; do case $1 in
   -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -D) defs="$defs const ${2%%=*}: i64 = ${2#*=};"; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
 esac; done
-[ -x "$orec" ] || { echo "ore: no compiler at $orec; run ./bootstrap.sh first" >&2; exit 1; }
-tmp=$out.tmp$$; tail=
+[ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first"
+[ $# -gt 0 ] || die "no source file"
+[ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
+tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt fmt "
+file() { echo "//@+$1"; cat "$1"; echo; }
+uses() { sed -n 's/^use \([a-z0-9_, ]*\);.*$/\1/p' "$1" | tr ',' ' '; }
+load() {
+  # adds library file or package $1 after everything it uses
+  case $seen in *" $1 "*) return 0;; esac
+  seen="$seen$1 "
+  if [ -f "$root/lib/$1.ore" ]; then
+    for m in $(uses "$root/lib/$1.ore"); do load "$m"; done
+    file "$root/lib/$1.ore" | sed "1s:$root/::" >> "$tmp.std"
+    return 0
+  fi
+  set -- "$1" $( [ ! -f "$lock" ] || sed -n "s/^$1 //p" "$lock")
+  [ $# -gt 2 ] || die "no library or package named $1; packages are approved with 'tools/ore add $1 DIRECTORY'"
+  d=$(dirname "$lock")/$3; case $3 in /*) d=$3;; esac
+  [ "$(hash "$d")" = "$2" ] || die "the files of package $1 in $d are not the ones that were approved; look at what changed, then run 'tools/ore add $1 $3'"
+  for m in $(for g in "$d"/*.ore; do uses "$g"; done); do load "$m"; d=$(dirname "$lock")/$3; case $3 in /*) d=$3;; esac; done
+  for g in "$d"/*.ore; do file "$g"; done > "$tmp.one"
+  cat "$tmp.one" >> "$tmp.pkg"
+  n=$1; shift 3; packages="$packages package $n $(($(wc -c < "$tmp.one"))) $*;"
+}
+# files up to '--' are the program, the rest are its arguments
+: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
+while [ $# -gt 0 ]; do
+  f=$1; shift; [ "$f" != -- ] || break
+  [ -f "$f" ] || die "no such file: $f"
+  # a library file named here is still the library
+  case $(cd "$(dirname "$f")" && pwd) in "$root/lib") load "$(basename "$f" .ore)"; continue;; esac
+  for m in $(uses "$f"); do load "$m"; done
+  file "$f" >> "$tmp.main"
+done
 # a file of kernels needs no main program
-[ "$target" != spirv ] || grep -q "^fn main(" "$@" || tail="fn main() -> i64 { return 0; }"
-{ echo "target $target;"; echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/fmt.ore"; for f in "$@"; do echo "//@+$f"; cat "$f"; echo; done; echo "$tail"; } | "$orec" > "$tmp" || { rm -f "$tmp"; exit 1; }
+[ "$target" != spirv ] || grep -q "^fn main(" "$tmp.main" || tail="fn main() -> i64 { return 0; }"
+if ! { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } | "$orec" > "$tmp" 2> "$tmp.err"; then
+  cat "$tmp.err" >&2
+  # an unknown name may be one of a library that is not used yet
+  n=$(sed -n "s/^.*: E2 unknown name near '\([A-Za-z0-9_]*\)'.*$/\1/p" "$tmp.err")
+  [ -z "$n" ] || for l in $(grep -lE "^(fn|struct|enum|const|global) $n\b" "$root"/lib/*.ore | sed 's:.*/::; s:\.ore$::'); do echo "  '$n' is in the library: put 'use $l;' at the top of the file" >&2; done
+  rm -f "$tmp" "$tmp".*; exit 1
+fi
+rm -f "$tmp".*
 # the size the program declares for its payload is in the third program header of the ELF file
 if [ "$target" != spirv ]; then
   need=$(od -An -t d8 -j 208 -N 8 "$tmp" | tr -d ' '); have=0
   [ -z "$payload" ] || have=$(($(wc -c < "$payload")))
-  [ "$need" = "$have" ] || { rm -f "$tmp"; echo "ore: the program declares a payload of $need bytes but was given $have" >&2; exit 1; }
+  [ "$need" = "$have" ] || die "the program declares a payload of $need bytes but was given $have"
 fi
 [ -z "$payload" ] || cat "$payload" >> "$tmp"
 chmod +x "$tmp"; mv "$tmp" "$out"
-[ "$cmd" != run ] || { case $out in /*) exec "$out";; *) exec "./$out";; esac; }
+[ "$cmd" != run ] || { case $out in /*) exec "$out" "$@";; *) exec "./$out" "$@";; esac; }

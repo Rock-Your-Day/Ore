@@ -7,7 +7,7 @@ global FB: i64;            // match: first case seen
 global NHELP: i64;         // argument mismatch: the function called + 1
 global ED0: [i64: 80];     // two rows of the edit distance
 global ED1: [i64: 80];
-global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|";
+global HELP: [u8: 4096] = "|: expected |, found |; write f64(...)|; write f32(...)|; write i64(...)|; write flat(...)|; look inside it with borrow|; that memory belongs to another region|; did you mean |; it has |; missing: |; declared as |; still owned: | to 'uses' of |; add |; write x = x + y|; write 'let'|; write: if c { a } else { b } as statements|; every type is written out: let x: i64 = 1|; write for i in 0..n { }|; in the version of | made by the call on line |; it needs 'var'|; write (a op b) op c|; every statement ends with ';'|; its line in ore.lock does not grant |raw|";
 
 fn say(k: i64) {
   var p: i64 = 0;
@@ -106,11 +106,11 @@ fn saysimilar(n: i64) {
   if NLEN[n] < 5 { d = 2; }
   if NLEN[n] < 3 { d = 1; }
   var i: i64 = 0;
-  while i < NL { let q: i64 = distance(n, LN[i]); if q < d { d = q; best = LN[i]; } i = i + 1; }
+  while i < NL { let q: i64 = distance(n, LN[i]); if (q < d) && (q > 0) { d = q; best = LN[i]; } i = i + 1; }
   i = K_LEN;
   while i < NN {
     if (GK[i] != 0) || (i <= K_ASSERT) {
-      if (i < K_MAIN) || (i > K_UNDER) { let q: i64 = distance(n, i); if q < d { d = q; best = i; } }
+      if (i < K_MAIN) || (i > K_UNDER) { let q: i64 = distance(n, i); if (q < d) && (q > 0) { d = q; best = i; } }
     }
     i = i + 1;
   }
@@ -213,6 +213,7 @@ fn detail(code: i64) {
       i = i + 1;
     }
   }
+  if (code == 44) && (FE > 0) { say(25); if FE == E_RAW { say(26); } else { saypermission(FE); } }
   if code == 21 { say(23); }
   if FAT[CF] > 0 { say(20); sayname(FNM[CF]); say(21); mint(TL[FAT[CF]] % 1048576); }
 }

@@ -91,8 +91,12 @@ fn assign(d: i64, a: i64, t: i64) {
 }
 fn s_name() {
   // assignment to a variable, a memory place, or a call
-  let n: i64 = TV[P];
-  let l: i64 = local(n);
+  let n0: i64 = TV[P];
+  let l: i64 = local(n0);
+  P = P + 1;
+  var n: i64 = n0;
+  if l < 0 { n = gl(n0); } else if is('(') && (LT[l] != Y_FNREF) { n = gl(n0); }
+  P = P - 1;
   if (l >= 0) && (TK[P + 1] != '(') {
     let t: i64 = LT[l];
     if TK[P + 1] == '=' {
@@ -290,7 +294,7 @@ fn arms(t: i64, r: i64, tag: i64, base: i64) {
   }
   else {
     let s: i64 = YE[t];
-    if isk(SNM[s]) && (TK[P + 1] == '.') { P = P + 2; }
+    if (TK[P] == T_NAME) && (TK[P + 1] == '.') { let e: i64 = TV[P]; P = P + 1; if gl(e) != SNM[s] { fail(2); } P = P + 1; }
     v = caseof(s);
     seen(v, base);
     if (NARM - base) == SVN[s] {
@@ -572,7 +576,7 @@ fn stmt() {
   else if k == K_REGION { s_region(); }
   else if k == K_BORROW { s_borrow(); }
   else if k == K_PARALLEL { s_parallel(); }
-  else if k == K_RAW { P = P + 1; RAWD = RAWD + 1; block(); RAWD = RAWD - 1; NOEMIT = NOEMIT + BDEAD; }
+  else if k == K_RAW { P = P + 1; mayuse(E_RAW); RAWD = RAWD + 1; block(); RAWD = RAWD - 1; NOEMIT = NOEMIT + BDEAD; }
   else { s_name(); }
 }
 
@@ -767,9 +771,10 @@ fn declare(n: i64, kind: i64, x: i64) {
   if (GK[n] != 0) || (n < K_MAIN) { P = P - 1; fail(3); }
   GK[n] = kind;
   GX[n] = x;
+  if here() < 0 { GDM[n] = 1; }
 }
 fn d_const() {
-  let n: i64 = name();
+  let n: i64 = gl(name());
   eat(':');
   let t: i64 = ptype(0);
   eat('=');
@@ -802,7 +807,7 @@ fn putval(t: i64, at: i64) {
   }
 }
 fn d_global() {
-  let n: i64 = name();
+  let n: i64 = gl(name());
   declare(n, G_GLOBAL, NV);
   eat(':');
   // the region of an array is always static, so it is not written: [f32: 4, 8]
@@ -869,7 +874,7 @@ fn d_global() {
   eat(';');
 }
 fn d_struct(enum0: bool) {
-  let n: i64 = name();
+  let n: i64 = gl(name());
   let s: i64 = newstruct(n);
   declare(n, G_STRUCT, s);
   if is('[') {
@@ -970,7 +975,7 @@ fn template() {
   FSZ[f] = 100000;
 }
 fn d_fn(kern: i64) {
-  let n: i64 = name();
+  let n: i64 = gl(name());
   if NF > 4090 { fail(22); }
   declare(n, G_FN, NF);
   CF = NF;
@@ -1023,14 +1028,11 @@ fn signature(kern: bool) {
     P = P + 1;
     var more: i64 = 1;
     while more == 1 {
-      if isk(K_READ) { FEF[CF] = FEF[CF] | E_READ; }
-      else if isk(K_WRITE) { FEF[CF] = FEF[CF] | E_WRITE; }
-      else if isk(K_CLOCK) { FEF[CF] = FEF[CF] | E_CLOCK; }
-      else if isk(K_SYS) { FEF[CF] = FEF[CF] | E_SYS; }
-      else if isk(K_FILE) { FEF[CF] = FEF[CF] | E_FILE; }
-      else if isk(K_NET) { FEF[CF] = FEF[CF] | E_NET; }
-      else { fail(1); }
+      let e: i64 = permission();
+      if e == 0 { fail(1); }
+      FEF[CF] = FEF[CF] | e;
       P = P + 1;
+      mayuse(e);
       if is(',') { P = P + 1; } else { more = 0; }
     }
   }
@@ -1088,6 +1090,7 @@ fn declarations() {
     else if k == K_ENUM { d_struct(1 == 1); }
     else if k == K_FN { d_fn(0); }
     else if k == K_KERNEL { eatk(K_FN); d_fn(1); }
+    else if (k == K_USE) || (k == K_PACKAGE) { while no(is(';')) { P = P + 1; } P = P + 1; }     // for the build driver
     else { P = P - 1; fail(1); }
   }
 }

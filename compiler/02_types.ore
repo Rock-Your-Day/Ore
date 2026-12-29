@@ -403,10 +403,11 @@ fn memty() -> i64 {
   if t == 0 { P = P - 1; if v < K_TYPE { fail(4); } fail(2); }
   return t;
 }
-fn named(v: i64) -> i64 {
-  // struct, enum or type parameter v, or 0
+fn named(v0: i64) -> i64 {
+  // struct, enum or type parameter v0, or 0
   var i: i64 = TB;
-  while i < (TB + TC) { if TGN[i] == v { return TGT[i]; } i = i + 1; }
+  while i < (TB + TC) { if TGN[i] == v0 { return TGT[i]; } i = i + 1; }
+  let v: i64 = gl(v0);
   if GK[v] != G_STRUCT { return 0; }
   var s: i64 = GX[v];
   var a: i64 = 0;

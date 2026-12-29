@@ -653,7 +653,7 @@ fn b_raw(k: i64) {
   }
   if k == K_ENTRY {
     // address of a function, for invoke
-    let n: i64 = name();
+    let n: i64 = gl(name());
     if GK[n] != G_FN { P = P - 1; fail(2); }
     let r: i64 = nv(0);
     emit(O_FADR, Y_I64, r, 0 - 1, 0 - 1, 0 - 1, GX[n]);
@@ -1134,10 +1134,11 @@ fn call(f0: i64) {
 }
 fn fnarg() {
   // the name of a function, or of a function parameter of the function being compiled
-  let n: i64 = name();
+  var n: i64 = name();
   let l: i64 = local(n);
   setv(Y_FNREF, 0);
   if l >= 0 { if LT[l] == Y_FNREF { ER = LR[l]; return; } }
+  n = gl(n);
   if GK[n] != G_FN { P = P - 1; fail(43); }
   internal(n, 'r', 't');
   ER = GX[n];
@@ -1517,9 +1518,10 @@ fn prim() {
   else if k == '(' { P = P + 1; expr(); eat(')'); }
   else if k != T_NAME { fail(1); }
   else {
-    let n: i64 = TV[P];
+    var n: i64 = TV[P];
     P = P + 1;
     let l: i64 = local(n);
+    if l < 0 { n = gl(n); } else if is('(') && (LT[l] != Y_FNREF) { n = gl(n); }
     let f: bool = is('(');         // a name before '(' is a function, even if a variable has it too
     if (l >= 0) && (LT[l] == Y_FNREF) { if no(f) { P = P - 1; fail(1); } call(LR[l]); }
     else if (l >= 0) && no(f) { varref(l); }
