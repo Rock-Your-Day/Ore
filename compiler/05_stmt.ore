@@ -36,7 +36,7 @@ fn agree(s: i64, n: i64) {
 fn consumed(n: i64) {
   var i: i64 = n;
   while i < NL {
-    if isown(LT[i]) && (LV[i] == 0) { fail(10); }
+    if isown(LT[i]) && (LV[i] == 0) { FE = LN[i]; fail(10); }
     i = i + 1;
   }
 }
@@ -265,10 +265,15 @@ fn seen(v: i64, base: i64) {
   ARM[NARM] = v;
   NARM = NARM + 1;
 }
+fn missing(t: i64, base: i64) {
+  // the cases of enum t that have no arm
+  if isenum(t) { FE = YE[t] + 1; FB = base; }
+  fail(35);
+}
 fn arms(t: i64, r: i64, tag: i64, base: i64) {
   // the rest of a match, from the next case on
   if isk(K_ELSE) { P = P + 1; block(); if no(is('}')) { fail(1); } return; }
-  if is('}') { fail(35); }
+  if is('}') { missing(t, base); }
   var v: i64 = 0 - 1;
   var last: bool = 1 == 0;
   if t == Y_I64 {

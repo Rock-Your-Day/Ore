@@ -23,7 +23,8 @@ global RESR: i64;          // vregs of 'result' inside ensures, or -1
 global RESS: i64;
 
 fn setv(t: i64, r: i64) { ET = t; ER = r; ES = 0 - 1; }
-fn need(t: i64) { if no(fits(t)) { P = P - 1; fail(4); } }
+fn need(t: i64) { if no(fits(t)) { P = P - 1; mismatch(t, ET); } }
+fn mismatch(want: i64, got: i64) { FW = want; FG = got; fail(4); }
 fn fits(t: i64) -> bool {
   // may the last value be used as a t? Changes it where that takes no work.
   if ET == t { return 1 == 1; }
@@ -65,7 +66,7 @@ fn cexpr() -> i64 {
   return VLO[ER];
 }
 fn needraw() { if RAWD == 0 { P = P - 1; fail(13); } }
-fn needeff(e: i64) { if (FEF[CF] & e) != e { P = P - 1; fail(12); } }
+fn needeff(e: i64) { if (FEF[CF] & e) != e { P = P - 1; FE = e & (FEF[CF] ^ (0 - 1)); fail(12); } }
 
 // ---- runtime calls ----
 fn rtarg(i: i64, v: i64) { emit(O_ARG, Y_I64, 0 - 1, v, 0 - 1, 0 - 1, i); }
@@ -249,12 +250,12 @@ fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
 }
 fn fieldof(t: i64) -> i64 {
   // the field of struct type t named by the next word
-  if no(isst(t)) || isenum(t) { P = P - 1; fail(15); }
+  if no(isst(t)) || isenum(t) { P = P - 1; if isst(t) { FE = YE[t] + 1; } fail(15); }
   let f: i64 = anyname();
   let s: i64 = YE[t];
   var i: i64 = SFB[s];
   while (i < (SFB[s] + SFN[s])) && (FDN[i] != f) { i = i + 1; }
-  if i == (SFB[s] + SFN[s]) { P = P - 1; fail(15); }
+  if i == (SFB[s] + SFN[s]) { P = P - 1; FE = s + 1; fail(15); }
   return i;
 }
 fn take(t: i64, r: i64) {
@@ -1050,7 +1051,14 @@ fn passarg(f: i64, want: i64, k: i64) {
     CST[k] = ET; CSR[k] = ER; CSS[k] = ES;
   }
   if (want == Y_F64) && (CST[k] == Y_F32) { if VLT[CSR[k]] != 0 { CSR[k] = lit64(CSR[k]); CST[k] = want; } }
-  if no(unify(f, want, CST[k], 1 == 0)) { P = P - 1; fail(4); }
+  if no(unify(f, want, CST[k], 1 == 0)) { P = P - 1; badarg(f, want, CST[k]); }
+}
+fn few(f: i64) { FE = f + 1; fail(16); }
+fn badarg(f: i64, want: i64, got: i64) {
+  // the wanted type names regions of f
+  FW = want; FG = got;
+  NHELP = f + 1;
+  fail(4);
 }
 fn noregions(f: i64) {
   var i: i64 = 0;
@@ -1072,14 +1080,14 @@ fn call(f0: i64) {
   eat('(');
   var i: i64 = 0;
   while i < n {
-    if i > 0 { if is(')') { fail(16); } eat(','); }
-    else if is(')') { fail(16); }
+    if i > 0 { if is(')') { few(f); } eat(','); }
+    else if is(')') { few(f); }
     if FPT[(f * MAXP) + i] == Y_FNREF { fnarg(); } else { expr(); }
     pusharg();
     i = i + 1;
   }
-  if is(',') { fail(16); }
-  if n == 0 { if no(is(')')) { fail(16); } }
+  if is(',') { few(f); }
+  if n == 0 { if no(is(')')) { few(f); } }
   eat(')');
   if FGC[f] == 1 { f = instantiate(f, first, base, at); }
   needeff(FEF[f]);
@@ -1172,7 +1180,7 @@ fn construct(s0: i64) {
   let t: i64 = mkty(Y_STRUCT, s, SRG[s], 0);
   var want: i64 = SFN[s];
   if v >= 0 { want = VFN[v]; }
-  if n != want { P = P - 1; fail(16); }
+  if n != want { P = P - 1; FE = 0 - (s + 1); fail(16); }
   let b: i64 = agnew(SLN[s]);
   var j: i64 = 0;
   if v >= 0 {
@@ -1203,7 +1211,7 @@ fn caseof(s: i64) -> i64 {
   let c: i64 = anyname();
   var v: i64 = SVF[s];
   while (v < (SVF[s] + SVN[s])) && (VNM[v] != c) { v = v + 1; }
-  if v == (SVF[s] + SVN[s]) { P = P - 1; fail(15); }
+  if v == (SVF[s] + SVN[s]) { P = P - 1; FE = s + 1; fail(15); }
   return v;
 }
 

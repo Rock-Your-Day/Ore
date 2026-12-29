@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regenerates compiler/00_names.ore: the keyword list and its numbering.
 Development convenience only; the generated file is committed and is what gets built."""
-KW = """const global fn struct enum type let var if else match while for in return break continue region borrow raw parallel
-uses own rc list static i64 bool f32 f64 vf32 u8 i8 i32 true false
-target step split requires ensures payload kernel stream file net result
+KW = """const global fn struct enum let var if else match while for in return break continue region borrow raw parallel
+uses own rc static i64 bool f32 f64 vf32 u8 i8 i32 true false
+type list target step split requires ensures payload kernel stream file net result
 len sub row fix flat bytes copy new push pop append resize drop clone share read write clock log exit bits from_bits from_bits64 sqrt min max abs lshr
 vload vstore splat fma vsum peek poke addr addr_ro forge syscall outb inb entry invoke atomic_add atomic_swap pause stack_top to_stream stream_id assert
 tcfg tzero tload tstore tdp trel VL ARCH OS AMX

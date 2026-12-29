@@ -400,7 +400,7 @@ fn memty() -> i64 {
   if v == K_I32 { return Y_I32; }
   if v == K_BOOL { return Y_BOOL; }
   let t: i64 = named(v);
-  if t == 0 { P = P - 1; if v < K_TARGET { fail(4); } fail(2); }
+  if t == 0 { P = P - 1; if v < K_TYPE { fail(4); } fail(2); }
   return t;
 }
 fn named(v: i64) -> i64 {
@@ -698,7 +698,7 @@ fn ptype(mode: i64) -> i64 {
   if t > 0 { return valty(t); }
   P = P - 1;
   if ((v == K_U8) || (v == K_I8)) || (v == K_I32) { fail(37); }
-  if v < K_TARGET { fail(1); }
+  if v < K_TYPE { fail(1); }
   fail(2);
   return 0;
 }

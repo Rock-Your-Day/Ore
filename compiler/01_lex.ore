@@ -63,7 +63,9 @@ fn failat(code: i64, ln: i64, pos: i64, n: i64) {
   mput(' '); mput('n'); mput('e'); mput('a'); mput('r'); mput(' '); mput(39);
   var i: i64 = 0;
   while (i < n) && (i < 60) { mput(SRC[pos + i]); i = i + 1; }
-  mput(39); mput(10);
+  mput(39);
+  if NT > 0 { detail(code); }
+  mput(10);
   log(sub(MB, 0, MN));
   exit(1);
 }
@@ -306,12 +308,12 @@ fn fail(code: i64) {
 }
 fn is(k: i64) -> bool { return TK[P] == k; }
 fn isk(k: i64) -> bool { return (TK[P] == T_NAME) && (TV[P] == k); }
-fn eat(k: i64) { if TK[P] != k { fail(1); } P = P + 1; }
+fn eat(k: i64) { if TK[P] != k { FE = k; fail(1); } P = P + 1; }
 fn eatk(k: i64) { if no(isk(k)) { fail(1); } P = P + 1; }
 fn name() -> i64 {
   if TK[P] != T_NAME { fail(1); }
   let v: i64 = TV[P];
-  if v < K_TARGET { fail(39); }
+  if v < K_TYPE { fail(39); }
   P = P + 1;
   return v;
 }
