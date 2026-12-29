@@ -242,7 +242,7 @@ fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net {
   if e < 0 { l.h[TH_BROKEN] = e; return e; }                 // a part of a record may have left
   return n;
 }
-// Called by recv (0), send (1), finish (2), and when the stream is dropped (3).
+// Called by recv (0), send (1), finish (2), when the stream is dropped (3), and to see whether anything received waits (4).
 fn tls_call(c: i64, k: i64) uses sys, net, clock {
   raw {
     let w: [i64]@static = forge([i64]@static, c, 4);
@@ -254,6 +254,7 @@ fn tls_call(c: i64, k: i64) uses sys, net, clock {
       rt_unlock(w[0]);
       return;
     }
+    if k == 4 { w[3] = (l.h[TH_END] - l.h[TH_AT]) + (l.h[TH_HAVE] - l.h[TH_NEXT]); return; }
     if k == 3 {
       poke(i64, addr_ro(TLS_TABLE) + ((l.h[TH_ID] & 65535) * 8), 0);
       rt_zero(w[0], TLS_SIZE);
@@ -746,11 +747,27 @@ fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, 
 }
 
 // ---- for programs ----
+// Reads a PEM file for secure(). Zeros at the end are ignored: a bare machine sees whole disk sectors.
+fn tls_key_file[p](r: region, path: [u8]@p) -> TlsKey@r uses file {
+  region q {
+    let pem: [u8]@q = new(q, [u8], 200000);
+    let f: own stream = open_read(path);
+    var n: i64 = 0;
+    borrow s: stream@b = f { n = recv_all(s, pem); }
+    drop(f);
+    if n < 0 { return TlsKey("the key file cannot be read", new(r, [u8], 0), new(r, [u8], 0), ""); }
+    if n == len(pem) { return TlsKey("the key file is too large", new(r, [u8], 0), new(r, [u8], 0), ""); }
+    while (n > 0) && (pem[n - 1] == 0) { n = n - 1; }
+    let k: TlsKey@r = tls_key(r, sub(pem, 0, n));
+    wipe(pem);
+    return k;
+  }
+}
 fn tls_ready(p: i64, e: i64) -> i64 uses net {
   let l: Link@static = tls_link(p);
   l.h[TH_LIMIT] = 0; l.h[TH_DUMMY] = 0;
-  if e < 0 { return tls_fail(l, e); }
-  return 0;
+  if e < 0 { let _: i64 = tls_fail(l, e); }
+  return e;
 }
 fn tls_open(id: i64, ms: i64, caller: i64) -> i64 uses sys, clock {
   // makes the state of a connection; its address, or an error
@@ -768,14 +785,17 @@ fn tls_open(id: i64, ms: i64, caller: i64) -> i64 uses sys, clock {
     return p;
   }
 }
-// w: 0 the stream, 1 the time limit, 2 and 3 a text, 4 and 5 another, 6 the result
-fn tls_start(c: i64, caller: i64) uses sys, net, clock {
+// w: 0 the stream, 1 the time limit, 2 and 3 a text, 4 and 5 another, 6 the state or the result
+fn tls_start(c: i64, step: i64) uses sys, net, clock {
+  // 0 as server, 1 as caller, 2 nothing came, 3 or 4 makes the state for a server or caller
   raw {
     let w: [i64]@static = forge([i64]@static, c, 7);
-    let p: i64 = tls_open(w[0], w[1], caller);
-    if p < 0 { w[6] = p; return; }
+    if step > 2 { w[6] = tls_open(w[0], w[1], step - 3); return; }
     let a: [u8]@static = forge([u8]@static, w[2], w[3]); let b: [u8]@static = forge([u8]@static, w[4], w[5]);
-    if caller == 1 { w[6] = tls_ready(p, tls_client(tls_link(p), a, b)); } else { w[6] = tls_ready(p, tls_server(tls_link(p), a, b)); }
+    var e: i64 = -11;
+    if step == 0 { e = tls_server(tls_link(w[6]), a, b); }
+    if step == 1 { e = tls_client(tls_link(w[6]), a, b); }
+    w[6] = tls_ready(w[6], e);
   }
 }
 fn tls_begin[s, a, b](s: stream@s, ms: i64, a: [u8]@a, b: [u8]@b, caller: i64) -> i64 uses net, clock {
@@ -783,13 +803,19 @@ fn tls_begin[s, a, b](s: stream@s, ms: i64, a: [u8]@a, b: [u8]@b, caller: i64) -
     let w: [i64]@r = new(r, [i64], 7);
     raw {
       w[0] = stream_id(s); w[1] = ms; w[2] = addr_ro(a); w[3] = len(a); w[4] = addr_ro(b); w[5] = len(b);
-      invoke(entry(tls_start), addr(w), caller);
+      invoke(entry(tls_start), addr(w), caller + 3);
     }
+    if w[6] < 0 { return w[6]; }
+    // from here on nothing can leave the stream unencrypted
+    var step: i64 = caller;
+    if caller == 0 { if !wait_data(s, 1000, ms) { step = 2; } }
+    raw { invoke(entry(tls_start), addr(w), step); }
     return w[6];
   }
 }
 // Makes a connection that was accepted encrypted; ms is the time limit for the whole handshake. 0, or an error;
-// after an error the stream can only be dropped.
+// after an error the stream can only be dropped. An error below -1000 is -1000 minus the number of the TLS alert
+// that the other side was sent: -1042 for a server with another key than 'pin', -1070 for one without TLS 1.3.
 fn secure[s, k](s: stream@s, key: TlsKey@k, ms: i64) -> i64 uses net, clock requires (len(key.secret) == 32) { return tls_begin(s, ms, key.secret, key.certs, 0); }
 // The same for a connection to a server: 'name' is told to it ("" for none), 'pin' is the hash of its public key.
 fn secure_to[s, n, p](s: stream@s, name: [u8]@n, pin: [u8]@p, ms: i64) -> i64 uses net, clock requires (len(name) < 256) { return tls_begin(s, ms, name, pin, 1); }

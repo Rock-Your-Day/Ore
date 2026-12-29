@@ -1,5 +1,5 @@
 //@lib/http.ore
-use io, text;
+use io, net, text;
 // HTTP/1.1 messages as text, and a loop that answers requests on one connection. The functions that
 // read come from outside the program, so they accept only what the standard says, within fixed limits.
 struct Request@r { method: [u8]@r, path: [u8]@r, query: [u8]@r, head: [u8]@r, body: [u8]@r, keep: bool }
@@ -119,13 +119,17 @@ fn add_chunk[l, b](out: list [u8]@l, data: [u8]@b) {
 }
 // Answers the requests of one connection until it ends. 'answer' sends the whole answer to the stream and
 // says whether the connection may stay open. 'with' is passed on to it. A request must arrive within
-// 'seconds' and its body may have 'limit' bytes.
+// 'seconds' and its body may have 'limit' bytes. A connection on which nothing happens is given up when others
+// are waiting: after a second before the first request, after 50 ms between requests.
 fn serve_requests[C: type, s](to: stream@s, limit: i64, seconds: i64, with: C, answer: fn(region, stream@s, Request@s, C) -> bool) uses clock {
   region all {
     let in_: list [u8]@all = new(all, list [u8]);
     var have: i64 = 0;
     var open: bool = true;
+    var grace: i64 = 1000;
     while open {
+      if have == 0 { if !wait_data(to, grace, seconds * 1000) { return; } }
+      grace = 50;
       let start: i64 = clock();
       var n: i64 = request_size(sub(flat(in_), 0, have), limit);
       while n == 0 {

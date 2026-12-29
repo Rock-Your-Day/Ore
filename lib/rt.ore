@@ -4,6 +4,8 @@
 const RT_CORES: i64 = 128;      // threads at most, the main one included
 global RT_HEAP: [i64: (((HEAP_BYTES / 8) * (1 - OS)) + 1)];      // on Linux; bare machines use all the memory there is
 global RT_TOP: i64;             // bytes of the heap handed out so far
+const RT_LARGE: i64 = 10;       // size classes from here on (64 KB) are shared
+global RT_BIG: [i64: 64];       // free blocks of these
 global RT_LIST: [i64: (RT_CORES * 64)];   // free blocks by thread and size class; class c holds 64 << c bytes
 global RT_SP: i64;              // initial stack pointer (argc on Linux)
 
@@ -79,6 +81,7 @@ fn rt_rules(perms: i64) {
     if (perms & 32) != 0 {
       rt_allow(rt_nr(44, 206));                                           // sendto
       rt_allow(rt_nr(288, 242));                                          // accept4
+      rt_allow(rt_nr(271, 73));                                           // ppoll
       rt_allow_if2(rt_nr(41, 198), 0, all, 2, 1, 4294443007, 1);          // socket: IPv4, TCP
       rt_allow_if2(rt_nr(41, 198), 0, all, 2, 1, 4294443007, 2);          // and UDP
       rt_allow(rt_nr(42, 203));                                           // connect
@@ -130,6 +133,11 @@ fn rt_lock_down() uses sys {
 fn rt_exit(code: i64) uses sys {
   raw {
     if RT_JOB[0] != 0 { rt_fail(0, code, 0); }
+    rt_end(code);
+  }
+}
+fn rt_end(code: i64) uses sys {
+  raw {
     if OS == 0 {
       if ARCH == 0 { let _: i64 = rt_sys3(231, code, 0, 0); }
       else { let _: i64 = rt_sys3(94, code, 0, 0); }
@@ -226,6 +234,9 @@ fn rt_lognum(v: i64) {
 fn rt_trap(code: i64, name: i64, n: i64) uses sys {
   if (OS == 1) && ((code >> 24) == 10) { bare_fault(code & 255, name); }
   raw { if RT_JOB[0] != 0 { rt_fail(code, name, n); } }
+  raw { rt_report(code, name, n); }
+}
+fn rt_report(code: i64, name: i64, n: i64) uses sys {
   let k: i64 = code >> 24;
   log("trap: ");
   if k == 1 { log("index out of bounds"); }
@@ -236,13 +247,13 @@ fn rt_trap(code: i64, name: i64, n: i64) uses sys {
   if k == 6 { log("stack overflow"); }
   if k == 7 { log("parallel items do not cover the split memory exactly"); }
   if k == 8 { log("parallel block can reach its split memory another way"); }
-  if k == 9 { log("out of memory\n"); exit(134); }
+  if k == 9 { log("out of memory\n"); raw { rt_end(134); } }
   log(" in ");
   raw { log(forge([u8]@static, name, n)); }
   log(" line ");
   raw { rt_lognum(code & 16777215); }
   log("\n");
-  exit(134);
+  raw { rt_end(134); }
 }
 
 // ---- heap ----
@@ -252,29 +263,43 @@ fn rt_take(n: i64) -> i64 uses sys {
   var c: i64 = 0;
   while (64 << c) < n { c = c + 1; }
   raw {
-    // freed blocks stay with the thread that freed them, so only new memory needs the lock
+    // freed blocks below 64 KB stay with the thread that freed them, so only new memory and large blocks need
+    // the lock; large ones are for every thread
     let l: i64 = (rt_me() * 64) + c;
-    var p: i64 = RT_LIST[l];
-    if p != 0 { RT_LIST[l] = peek(i64, p + 16); poke(i64, p + 24, 0); }
-    else {
+    var p: i64 = 0;
+    if c < RT_LARGE { p = RT_LIST[l]; if p != 0 { RT_LIST[l] = peek(i64, p + 16); poke(i64, p + 24, 0); } }
+    if p == 0 {
       let busy: bool = RT_JOB[0] != 0;
       if busy { rt_lock(addr(RT_JOB) + 640); }
       let size: i64 = (64 << c) + 64;
       var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
       if OS == 1 { start = RT_FROM; room = RT_ROOM; }
-      if (RT_TOP + size) > room {
+      var k: i64 = 64;
+      if (c >= RT_LARGE) || ((RT_TOP + size) > room) { k = max(c, RT_LARGE); if RT_BIG[k] == 0 { k = 64; } }
+      if (k == 64) && ((RT_TOP + size) > room) {
+        // nothing new is left: a larger one will do
+        k = max(c, RT_LARGE);
+        while k < 64 { if RT_BIG[k] != 0 { break; } k = k + 1; }
+        if k == 64 { if busy { rt_unlock(addr(RT_JOB) + 640); } rt_trap(150994944, 0, 0); }
+      }
+      if k < 64 {
+        p = RT_BIG[k];
+        RT_BIG[k] = peek(i64, p + 16);
         if busy { rt_unlock(addr(RT_JOB) + 640); }
-        rt_trap(150994944, 0, 0);
+        poke(i64, p + 24, 0);
+        c = k;
       }
-      p = start + RT_TOP;
-      RT_TOP = RT_TOP + size;
-      if busy { rt_unlock(addr(RT_JOB) + 640); }
-      if (OS == 0) && (size >= 4194304) {
-        // large blocks in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
-        let from: i64 = (p + 2097151) & -2097152;
-        let _: i64 = syscall(rt_nr(28, 233), from, ((p + size) - from) & -2097152, 14);
+      else {
+        p = start + RT_TOP;
+        RT_TOP = RT_TOP + size;
+        if busy { rt_unlock(addr(RT_JOB) + 640); }
+        if (OS == 0) && (size >= 4194304) {
+          // large blocks in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
+          let from: i64 = (p + 2097151) & -2097152;
+          let _: i64 = syscall(rt_nr(28, 233), from, ((p + size) - from) & -2097152, 14);
+        }
+        poke(i64, p + 24, 1);
       }
-      poke(i64, p + 24, 1);
     }
     poke(i64, p, c);
     poke(i64, p + 8, 1);
@@ -338,7 +363,16 @@ fn rt_alloc(n: i64) -> i64 uses sys {
 fn rt_free(p: i64) uses sys {
   raw {
     let h: i64 = p - 64;
-    let l: i64 = (rt_me() * 64) + peek(i64, h);
+    let c: i64 = peek(i64, h);
+    if c >= RT_LARGE {
+      let busy: bool = RT_JOB[0] != 0;
+      if busy { rt_lock(addr(RT_JOB) + 640); }
+      poke(i64, h + 16, RT_BIG[c]);
+      RT_BIG[c] = h;
+      if busy { rt_unlock(addr(RT_JOB) + 640); }
+      return;
+    }
+    let l: i64 = (rt_me() * 64) + c;
     poke(i64, h + 16, RT_LIST[l]);
     RT_LIST[l] = h;
   }
@@ -458,7 +492,7 @@ fn rt_secure(s: i64) -> i64 {
   }
 }
 fn rt_secure_do(k: i64, c: i64, p: i64, n: i64) -> i64 {
-  // 0 recv, 1 send, 2 finish, 3 close
+  // 0 recv, 1 send, 2 finish, 3 close, 4 how much is there already
   region r {
     let w: [i64]@r = new(r, [i64], 4);
     w[0] = c; w[1] = p; w[2] = n;
@@ -537,7 +571,9 @@ fn rt_parallel(f: i64, ctx: i64, n: i64) uses sys {
     let _: i64 = atomic_add(j + 256, 1);
     if atomic_add(j + 320, 0) != 0 { rt_wake(j + 256); }
     rt_items(0);
-    rt_finish();
+    let _: bool = rt_finish(false);
+    if RT_JOB[64] != RT_NONE { rt_failed(); }
+    RT_JOB[0] = 0;
   }
 }
 fn rt_items(me: i64) {
@@ -554,14 +590,20 @@ fn rt_items(me: i64) {
     }
   }
 }
-fn rt_finish() uses sys {
-  // main thread: close the block, wait for the helpers inside it, then report a failure if any
+fn rt_finish(hurry: bool) -> bool uses sys {
+  // main thread: close the block and wait for the helpers inside it; in a hurry for 10 seconds at most
   raw {
     let j: i64 = addr(RT_JOB);
     let _: i64 = atomic_add(j + 384, 0 - RT_OPEN);
-    var k: i64 = 0;
+    var k: i64 = 0; var tenths: i64 = 0;
     while atomic_add(j + 384, 0) != 0 {
       if k < RT_SPINS { pause(); k = k + 1; }
+      else if hurry {
+        if tenths == 100 { return false; }
+        let _: i64 = atomic_swap(j + 448, 1);
+        let v: i64 = atomic_add(j + 384, 0);
+        if v != 0 { rt_tenth(j + 384, v); if peek(i64, j + 384) == v { tenths = tenths + 1; } }
+      }
       else {
         let _: i64 = atomic_swap(j + 448, 1);
         let v: i64 = atomic_add(j + 384, 0);
@@ -569,11 +611,23 @@ fn rt_finish() uses sys {
         let _: i64 = atomic_swap(j + 448, 0);
       }
     }
-    RT_JOB[0] = 0;
-    if RT_JOB[64] != RT_NONE {
-      if RT_JOB[65] == 0 { exit(RT_JOB[66]); }
-      rt_trap(RT_JOB[65], RT_JOB[66], RT_JOB[67]);
-    }
+    return true;
+  }
+}
+// Sleeps for a tenth of a second at most, while the low half of [w] is v.
+global RT_TENTH: [i64: 3] = [0, 100000000, 0];
+fn rt_tenth(w: i64, v: i64) uses sys {
+  raw {
+    if OS == 1 { var i: i64 = 0; while (i < 100) && (peek(i64, w) == v) { bare_rest(10); i = i + 1; } return; }
+    let _: i64 = syscall(rt_nr(202, 98), w, 128, v, addr_ro(RT_TENTH));
+  }
+}
+fn rt_failed() uses sys {
+  // reports the failure of the lowest item and ends the program
+  raw {
+    rt_lock(addr(RT_JOB) + 576);
+    if RT_JOB[65] == 0 { rt_end(RT_JOB[66]); }
+    rt_report(RT_JOB[65], RT_JOB[66], RT_JOB[67]);
   }
 }
 fn rt_leave() uses sys {
@@ -584,8 +638,9 @@ fn rt_leave() uses sys {
   }
 }
 // A trap (code > 0) or exit (code 0, status in 'name') inside a parallel block. Every lower item has
-// been handed out already and will finish, so the failure of the lowest item is the one reported,
-// exactly as if the items had run one after another.
+// been handed out already, so once those have finished the failure of the lowest item is the one reported,
+// exactly as if the items had run one after another. Only when that takes over 10 seconds, as in a server whose
+// items never end, the lowest failure known by then is reported.
 fn rt_fail(code: i64, name: i64, n: i64) uses sys {
   raw {
     let me: i64 = rt_me();
@@ -593,10 +648,10 @@ fn rt_fail(code: i64, name: i64, n: i64) uses sys {
     rt_lock(addr(RT_JOB) + 576);
     if i < RT_JOB[64] { RT_JOB[64] = i; RT_JOB[65] = code; RT_JOB[66] = name; RT_JOB[67] = n; }
     rt_unlock(addr(RT_JOB) + 576);
-    if me == 0 { rt_finish(); }
+    if me == 0 { let _: bool = rt_finish(true); rt_failed(); }
     rt_leave();
-    if OS == 1 { while true { let _: i64 = rt_machine(2); } }
-    let _: i64 = syscall(rt_nr(60, 93), 0);       // ends this thread only
+    for k in 0..100 { rt_tenth(addr_ro(RT_TENTH), 0); }
+    rt_failed();
   }
 }
 fn rt_helper() uses sys {

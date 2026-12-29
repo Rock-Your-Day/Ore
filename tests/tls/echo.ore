@@ -4,16 +4,13 @@ use io, net, text, tls, http;
 fn answer[s, q](r: region, to: stream@s, q: Request@q, with: i64) -> bool {
   let o: list [u8]@r = new(r, list [u8]);
   let n: i64 = int_or(part(q.path, 1, len(q.path)), -1);
-  if (n >= 0) && (n < 100000000) { add_head(o, 200, "application/octet-stream", n, q.keep); for i in 0..n { push(o, (i * 7) + (i >> 8)); } }
-  else { add_reply(o, 200, "application/octet-stream", q.body, q.keep); }
+  if (n >= 0) && (n < 100000000) { add_head(o, 200, "text/plain", n, q.keep); for i in 0..n { push(o, (i * 7) + (i >> 8)); } }
+  else { add_reply(o, 200, "text/plain", q.body, q.keep); }
   return send_all(to, o) == 0;
 }
 fn main() -> i64 uses read, write, file, net, clock {
   region r {
-    let f: own stream = open_read(arg(r, 2)); let pem: [u8]@r = new(r, [u8], 100000); var n: i64 = 0;
-    borrow s: stream@b = f { n = recv_all(s, pem); }
-    drop(f);
-    let key: TlsKey@r = tls_key(r, sub(pem, 0, max(n, 0)));
+    let key: TlsKey@r = tls_key_file(r, arg(r, 2));
     if len(key.bad) > 0 { print(key.bad); print("\n"); return 1; }
     let l: own stream = listen(ip(127, 0, 0, 1), int_or(arg(r, 1), 0));
     borrow s: stream@b = l {

@@ -110,6 +110,7 @@ fn accept[l](l: stream@l, ms: i64) -> own stream {
     // interrupted, or the client had already gone: wait for the next one
     while (e == -4) || (e == -103) { e = syscall(rt_nr(288, 242), f & 4294967295, 0, 0, 524288); }
     if e < 0 { return to_stream(e); }
+    poke(i64, addr_ro(NET_DOOR), f);
     let c: own stream = to_stream(e | SOCK);
     borrow s: stream@b = c {
       e = set_timeout(s, ms);
@@ -122,6 +123,42 @@ fn accept[l](l: stream@l, ms: i64) -> own stream {
     if e == 0 { return c; }
     drop(c);
     return to_stream(e);
+  }
+}
+// Waits up to ms for bytes from the other side, but only 'grace' ms if other callers are waiting to be accepted:
+// a connection on which nothing happens must not keep a core from them. False: nothing came, drop it.
+global NET_DOOR: [i64: 1];                                         // where the last connection was accepted
+fn wait_data[s](s: stream@s, grace: i64, ms: i64) -> bool uses clock {
+  raw {
+    let f: i64 = stream_id(s);
+    if f < 0 { return false; }
+    if rt_secure(f) != 0 { if rt_secure_do(4, rt_secure(f), 0, 0) > 0 { return true; } }
+    let door: i64 = peek(i64, addr_ro(NET_DOOR));
+    if net_poll(s, -1, min(grace, ms)) != 0 { return true; }
+    var left: i64 = ms - grace;
+    while left > 0 {
+      let start: i64 = clock();
+      let e: i64 = net_poll(s, door, left);
+      if e != 2 { return e == 1; }
+      // another core may be about to take that caller
+      if net_poll(s, -1, 5) != 0 { return true; }
+      if net_poll(s, door, 0) == 2 { return false; }
+      left = left - ((clock() - start) / 1000000);
+    }
+    return false;
+  }
+}
+fn net_poll[s](s: stream@s, door: i64, ms: i64) -> i64 {
+  // 1: something at f, 2: someone at the door, 0: neither within ms
+  region r {
+    let p: [i64]@r = new(r, [i64], 4);
+    raw { p[0] = (stream_id(s) & 4294967295) | (1 << 32); }
+    p[1] = (door & 4294967295) | (1 << 32);
+    p[2] = ms / 1000; p[3] = (ms % 1000) * 1000000;
+    var n: i64 = 2; if door < 0 { n = 1; }
+    raw { if syscall(rt_nr(271, 73), addr(p), n, addr(p) + 16, 0, 8) == 0 { return 0; } }
+    if (p[0] >> 48) == 0 { if (p[1] >> 48) != 0 { return 2; } }
+    return 1;
   }
 }
 // Ends a conversation: says that nothing more will be sent, then waits until the other side is done

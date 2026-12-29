@@ -1,11 +1,13 @@
 //@examples/fetch.ore
-// Fetches a page over plain HTTP and writes the reply to standard output.
+// Fetches a page and writes the reply to standard output.
 //   tools/ore build -o fetch examples/fetch.ore && ./fetch localhost 8080 /
-use net;
+// With the hash of the server's public key (as for curl --pinnedpubkey, without "sha256//") it uses HTTPS and
+// accepts only the server that has that key:  ./fetch localhost 8443 / PIN
+use net, tls;
 fn fail[a](what: [u8]@a, e: i64) -> i64 { log(what); log(": error "); log_int(e); log("\n"); return 1; }
-fn main() -> i64 uses read, write, file, net {
+fn main() -> i64 uses read, write, file, net, clock {
   region r {
-    if arg_count() != 4 { log("usage: fetch HOST PORT PATH\n"); return 2; }
+    if (arg_count() < 4) || (arg_count() > 5) { log("usage: fetch HOST PORT PATH [PIN]\n"); return 2; }
     let host: [u8]@r = arg(r, 1);
     var port: i64 = 0;
     let digits: [u8]@r = arg(r, 2);
@@ -16,7 +18,8 @@ fn main() -> i64 uses read, write, file, net {
     let c: own stream = connect(addr4, port, 10000);
     var e: i64 = 0;
     borrow s: stream@b = c {
-      e = send_all(s, "GET ");
+      if arg_count() == 5 { e = secure_to(s, host, arg(r, 4), 10000); if e == -1042 { log("this is not the server with that key\n"); } }
+      if e == 0 { e = send_all(s, "GET "); }
       if e == 0 { e = send_all(s, arg(r, 3)); }
       if e == 0 { e = send_all(s, " HTTP/1.1\r\nHost: "); }
       if e == 0 { e = send_all(s, host); }
