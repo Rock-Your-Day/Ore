@@ -1,0 +1,13 @@
+// Matrix product with the library, 32-bit floats. matmul_lib N
+use io, text, linalg;
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 100);
+    let a: [f32]@r = new(r, [f32], n * n); let b: [f32]@r = new(r, [f32], n * n); let c: [f32]@r = new(r, [f32], n * n);
+    for i in 0..n { for j in 0..n { a[(i * n) + j] = f32((i * j) % 7); b[(i * n) + j] = f32((i + j) % 5); } }
+    gemm(c, a, b, n, n, n);
+    var t: f64 = 0.0; for i in 0..(n * n) { t = t + f64(c[i]); }
+    print_f64(t, 1); print(" "); print_f32(c[(n * n) - 1], 1); print("\n");
+  }
+  return 0;
+}

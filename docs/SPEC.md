@@ -433,10 +433,10 @@ fn server() uses net, clock {
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
 | `wait_data(s, grace, ms)` | bool: something to receive, or the end, has arrived. Waits `ms` at most, and only `grace` ms while other connections wait for a free core |
 | `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
-| `set_timeout(s, ms)` `local_port(s)` | |
+| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the last: bool, whether callers wait to be accepted; `s` is any connection |
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
-`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; `Request` has `method path query head body keep`;
+`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; after 20 ms it ends one that is busy if others wait; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
 ## Encryption

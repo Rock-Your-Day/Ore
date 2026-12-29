@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="350" viewBox="0 0 780 350" role="img" aria-label="Of 17 mistakes refused and unnoticed: Ore 12 and 3, Rust 9 and 3, C 1 and 9, C, checked build 1 and 5, Go 2 and 8, Java 5 and 5, JavaScript 0 and 11, Python 0 and 5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13">
+<rect width="780" height="350" rx="6" fill="#191919"/>
+<text x="20.0" y="30.0" fill="#efefef" text-anchor="start" font-size="16" font-weight="600">17 classic mistakes, written in every language</text>
+<text x="150.0" y="66.0" fill="#efefef" text-anchor="start" font-size="13" font-weight="600">Refused before the program runs</text>
+<text x="150.0" y="83.0" fill="#9c9c9c" text-anchor="start" font-size="12">more is better</text>
+<line x1="150" x2="150" y1="92" y2="332" stroke="#9c9c9c" stroke-width="1"/>
+<path d="M150 100h176a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-176z" fill="#338ced"/>
+<text x="338.0" y="113.0" fill="#efefef" text-anchor="start" font-size="13" font-weight="600">12</text>
+<text x="138.0" y="113.0" fill="#efefef" text-anchor="end" font-size="13" font-weight="600">Ore</text>
+<path d="M150 130h131a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-131z" fill="#6c6c6c"/>
+<text x="293.0" y="143.0" fill="#efefef" text-anchor="start" font-size="13">9</text>
+<text x="138.0" y="143.0" fill="#efefef" text-anchor="end" font-size="13">Rust</text>
+<path d="M150 160h71a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71z" fill="#6c6c6c"/>
+<text x="233.0" y="173.0" fill="#efefef" text-anchor="start" font-size="13">5</text>
+<text x="138.0" y="173.0" fill="#efefef" text-anchor="end" font-size="13">Java</text>
+<path d="M150 190h11a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-11z" fill="#6c6c6c"/>
+<text x="173.0" y="203.0" fill="#efefef" text-anchor="start" font-size="13">1</text>
+<text x="138.0" y="203.0" fill="#efefef" text-anchor="end" font-size="13">C, checked build</text>
+<text x="158.0" y="233.0" fill="#efefef" text-anchor="start" font-size="13">0</text>
+<text x="138.0" y="233.0" fill="#efefef" text-anchor="end" font-size="13">Python</text>
+<path d="M150 250h26a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-26z" fill="#6c6c6c"/>
+<text x="188.0" y="263.0" fill="#efefef" text-anchor="start" font-size="13">2</text>
+<text x="138.0" y="263.0" fill="#efefef" text-anchor="end" font-size="13">Go</text>
+<path d="M150 280h11a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-11z" fill="#6c6c6c"/>
+<text x="173.0" y="293.0" fill="#efefef" text-anchor="start" font-size="13">1</text>
+<text x="138.0" y="293.0" fill="#efefef" text-anchor="end" font-size="13">C</text>
+<text x="158.0" y="323.0" fill="#efefef" text-anchor="start" font-size="13">0</text>
+<text x="138.0" y="323.0" fill="#efefef" text-anchor="end" font-size="13">JavaScript</text>
+<text x="470.0" y="66.0" fill="#efefef" text-anchor="start" font-size="13" font-weight="600">Gone unnoticed: a wrong result, no message</text>
+<text x="470.0" y="83.0" fill="#9c9c9c" text-anchor="start" font-size="12">less is better</text>
+<line x1="470" x2="470" y1="92" y2="332" stroke="#9c9c9c" stroke-width="1"/>
+<path d="M470 100h41a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-41z" fill="#338ced"/>
+<text x="523.0" y="113.0" fill="#efefef" text-anchor="start" font-size="13" font-weight="600">3</text>
+<path d="M470 130h41a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-41z" fill="#6c6c6c"/>
+<text x="523.0" y="143.0" fill="#efefef" text-anchor="start" font-size="13">3</text>
+<path d="M470 160h71a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71z" fill="#6c6c6c"/>
+<text x="553.0" y="173.0" fill="#efefef" text-anchor="start" font-size="13">5</text>
+<path d="M470 190h71a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71z" fill="#6c6c6c"/>
+<text x="553.0" y="203.0" fill="#efefef" text-anchor="start" font-size="13">5</text>
+<path d="M470 220h71a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71z" fill="#6c6c6c"/>
+<text x="553.0" y="233.0" fill="#efefef" text-anchor="start" font-size="13">5</text>
+<path d="M470 250h116a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-116z" fill="#6c6c6c"/>
+<text x="598.0" y="263.0" fill="#efefef" text-anchor="start" font-size="13">8</text>
+<path d="M470 280h131a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-131z" fill="#6c6c6c"/>
+<text x="613.0" y="293.0" fill="#efefef" text-anchor="start" font-size="13">9</text>
+<path d="M470 310h161a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-161z" fill="#6c6c6c"/>
+<text x="643.0" y="323.0" fill="#efefef" text-anchor="start" font-size="13">11</text>
+</svg>

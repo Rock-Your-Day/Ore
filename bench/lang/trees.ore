@@ -1,0 +1,27 @@
+// Many small trees built, walked and thrown away: memory management. trees DEPTH
+use io, text;
+enum Tree@r { Leaf, Fork([Tree@r]@r) }
+fn grow(r: region, depth: i64) -> Tree@r {
+  if depth == 0 { return Tree.Leaf; }
+  let kids: [Tree@r]@r = new(r, [Tree@r], 2);
+  kids[0] = grow(r, depth - 1); kids[1] = grow(r, depth - 1);
+  return Tree.Fork(kids);
+}
+fn count[r](t: Tree@r) -> i64 {
+  match t { Leaf { return 1; } Fork(kids) { return (1 + count(kids[0])) + count(kids[1]); } }
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let deep: i64 = int_or(arg(r, 1), 10);
+    let long: Tree@r = grow(r, deep);
+    var d: i64 = 4;
+    while d <= deep {
+      let times: i64 = 1 << ((deep - d) + 4); var sum: i64 = 0;
+      for i in 0..times { region q { sum = sum + count(grow(q, d)); } }
+      print_int(times); print(" "); print_int(d); print(" "); print_int(sum); print("\n");
+      d = d + 4;
+    }
+    print_int(count(long)); print("\n");
+  }
+  return 0;
+}

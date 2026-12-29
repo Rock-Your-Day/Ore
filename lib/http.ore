@@ -126,7 +126,7 @@ fn serve_requests[C: type, s](to: stream@s, limit: i64, seconds: i64, with: C, a
     let in_: list [u8]@all = new(all, list [u8]);
     var have: i64 = 0;
     var open: bool = true;
-    var grace: i64 = 1000;
+    var grace: i64 = 1000; var turn: i64 = clock();
     while open {
       if have == 0 { if !wait_data(to, grace, seconds * 1000) { return; } }
       grace = 50;
@@ -148,6 +148,8 @@ fn serve_requests[C: type, s](to: stream@s, limit: i64, seconds: i64, with: C, a
           let _: i64 = send_all(to, o);
           return;
         }
+        // a busy connection must not keep a core from others for more than 20 ms: they would starve
+        if (clock() - turn) > 20000000 { if others_wait(to) { q.keep = false; } turn = clock(); }
         open = answer(r, to, q, with) && q.keep;
       }
       // what follows belongs to the next request

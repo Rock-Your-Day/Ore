@@ -1,0 +1,13 @@
+// Sorts random numbers with the sort of the library. sort COUNT
+use io, text, sort;
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 1000); let a: [i64]@r = new(r, [i64], n); var x: i64 = 2463534242;
+    for i in 0..n { x = x ^ ((x << 13) & 0xffffffff); x = x ^ (x >> 17); x = x ^ ((x << 5) & 0xffffffff); a[i] = x; }
+    sort(a, up);
+    var sum: i64 = 0;
+    for i in 0..n { sum = ((sum * 31) + a[i]) & 0xffffff; }
+    print_int(a[0]); print(" "); print_int(a[n / 2]); print(" "); print_int(a[n - 1]); print(" "); print_int(sum); print("\n");
+  }
+  return 0;
+}
