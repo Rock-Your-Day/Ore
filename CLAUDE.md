@@ -8,12 +8,14 @@ that compiles itself. No C, LLVM, assembler or library underneath. Keep it that 
 
 ## Workflow
 
-All updates go through a branch and are merged into `main`. Nothing goes directly to `main`.
+All updates go through a branch and a detailed pull request. Nothing goes directly to `main`.
 
 1. Start from an up-to-date `main` and create a focused branch.
-2. Commit on that branch, never directly on `main`; do not push unbranched work to `main`.
-3. Run the relevant checks below before merging.
-4. Merge the branch into `main`, preferably through a reviewed pull request. Do not rewrite shared `main` history.
+2. Commit on that branch, never directly on `main`; do not push unbranched work to `main` or merge a local branch into `main` to bypass a pull request.
+3. Run the relevant checks below before opening the pull request.
+4. Push the branch and open a pull request against `main`. Describe the problem, approach, tests and their results, measurements where relevant, documentation changes, risks, and follow-up work. Include enough detail to review without the chat transcript.
+5. Address review comments on the branch. Merge the pull request into `main` after the checks pass; do not rewrite shared `main` history.
+6. Sync local `main` from `origin/main` after the merge.
 
 This applies to code, tests, benchmarks, documentation, and Kiro configuration. `.kiro/steering/` holds Kiro's version of these rules; keep it consistent with this file.
 
