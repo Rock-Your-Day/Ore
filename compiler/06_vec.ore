@@ -25,6 +25,14 @@ const X_I2F: i64 = 17;
 const X_F2I: i64 = 18;
 const X_ALL: i64 = 19;     // integer = all lanes combined with operation K >> 8
 const X_SET: i64 = 20;     // lanes 1 or 0 = a cc b, cc in K >> 8, type T
+const X_ADD16: i64 = 30;   // operations of O_VX on 16-bit lanes
+const X_SUB16: i64 = 31;
+const X_AND16: i64 = 32;
+const X_OR16: i64 = 33;
+const X_XOR16: i64 = 34;
+const X_SPLAT16: i64 = 35;
+const X_SET16: i64 = 36;
+const W16: i64 = 128;      // in IT of O_WLD/O_WST: 16-bit lanes
 
 global WK: [i64: 40000];   // kind
 global WS: [i64: 40000];   // step from lane to lane
@@ -333,6 +341,14 @@ fn wtype(t: i64, k: i64) {
 fn xint(i: i64) -> i64 {
   // the O_VX operation for an integer operation, 0 if there is none here
   let o: i64 = IO[i];
+  if W32 == 2 {
+    if o == O_ADD { return X_ADD16; }
+    if o == O_SUB { return X_SUB16; }
+    if o == O_AND { return X_AND16; }
+    if o == O_OR { return X_OR16; }
+    if o == O_XOR { return X_XOR16; }
+    return 0;
+  }
   let full: bool = wmasks();
   if o == O_ADD { return X_ADD; }
   if o == O_SUB { return X_SUB; }
@@ -358,8 +374,83 @@ fn wsteps(v: i64) {
   // v is needed in a vector
   if kind(v) == 1 { if no(wmasks()) { if (lanestep(v) != 1) && (ARCHV == 0) { bad(); } } }
 }
+fn fits16d(v: i64, depth: i64) -> bool {
+  // is the scalar value of v exact in a signed 16-bit lane, also through moves?
+  if v < 0 { return 1 == 1; }
+  if (VLO[v] >= (0 - 32768)) && (VHI[v] <= 32767) { return 1 == 1; }
+  if depth <= 0 { return 1 == 0; }
+  if VK[v] == 1 { return 1 == 0; }
+  var i: i64 = DHD[v];
+  var any: bool = 1 == 0;
+  while i >= 0 {
+    any = 1 == 1;
+    if IO[i] == O_SET { }
+    else if IO[i] == O_MOV { if no(fits16d(IA[i], depth - 1)) { return 1 == 0; } }
+    else { return 1 == 0; }
+    i = DNX[i];
+  }
+  return any;
+}
+fn fits16(v: i64) -> bool {
+  return fits16d(v, 4);
+}
+fn wops16() -> bool {
+  // A loop over bytes can use lanes of 16 bits: every value fits, every operation is exact there,
+  // and no lane takes another branch. Loads and stores are u8/i8/bool. The first version has no
+  // reductions and no loop counter in a data value.
+  if (ARCHV != 0) && (ARCHV != 1) { return 1 == 0; }
+  if VLV < 4 { return 1 == 0; }
+  var bytes: i64 = 0;
+  var work: i64 = 0;
+  var i: i64 = OLA[WL] + 1;
+  while i <= (OLZ[WL] - 3) {
+    let o: i64 = IO[i];
+    let t: i64 = IT[i];
+    if (o == O_LD) || (o == O_ST) {
+      if (t == Y_U8) || ((t == Y_I8) || (t == Y_BOOL)) {
+        if o == O_ST { if t == Y_I8 { return 1 == 0; } if no(fits16(IC[i])) { return 1 == 0; } if kind(IC[i]) == 1 { return 1 == 0; } }
+        bytes = 1;
+        work = work + 1;
+      }
+      else { return 1 == 0; }
+    }
+    if RDP[i] != 0 { return 1 == 0; }
+    if DV[i] != 0 { return 1 == 0; }
+    if o == O_TRC {
+      if (kind(IA[i]) == 2) || (kind(IB[i]) == 2) { return 1 == 0; }
+    }
+    if hasd(o) && (o != O_LD) {
+      let d: i64 = ID[i];
+      if WK[d] == 2 {
+        work = work + 1;
+        if no(fits16(d)) { return 1 == 0; }
+        if o == O_SET {
+          if (IK[i] != C_EQ) && (IK[i] != C_NE) { return 1 == 0; }
+          if (kind(IA[i]) == 1) || (kind(IB[i]) == 1) { return 1 == 0; }
+          if no(fits16(IA[i])) { return 1 == 0; }
+          if no(fits16(IB[i])) { return 1 == 0; }
+        }
+        else if o == O_MOV {
+          if kind(IA[i]) == 1 { return 1 == 0; }
+          if no(fits16(IA[i])) { return 1 == 0; }
+        }
+        else if (o == O_ADD) || ((o == O_SUB) || ((o == O_AND) || ((o == O_OR) || (o == O_XOR)))) {
+          if (kind(IA[i]) == 1) || (kind(IB[i]) == 1) { return 1 == 0; }
+          if no(fits16(IA[i])) { return 1 == 0; }
+          if no(fits16(IB[i])) { return 1 == 0; }
+        }
+        else if o == O_LEA { return 1 == 0; }
+        else { return 1 == 0; }
+      }
+    }
+    i = i + 1;
+  }
+  if (bytes == 0) || (work == 0) { return 1 == 0; }
+  return 1 == 1;
+}
 fn wops() {
   // is there a vector form of everything? Also finds the type of the lanes
+  if wops16() { W32 = 2; WN = VLV * 2; if VLV == 16 { WN = 16; } return; }
   W32 = 0 - 1;
   var work: i64 = 0;
   var i: i64 = OLA[WL] + 1;
@@ -515,6 +606,7 @@ fn wcls() -> i64 { if W32 == 1 { return 2; } return 4; }
 fn fill(v: i64, i: i64) -> i64 {
   // all lanes = v
   if W32 == 1 { return jnew(O_SPLAT, Y_F32, 2, v, 0 - 1, 0, i); }
+  if W32 == 2 { return jnew(O_VX, Y_I64, 4, v, 0 - 1, X_SPLAT16, i); }
   return jnew(O_VX, Y_I64, 4, v, 0 - 1, X_SPLAT, i);
 }
 fn early(k: i64, v: i64) -> i64 {
@@ -610,7 +702,12 @@ fn wins(i: i64) {
     if (kind(IA[i]) == 0) && (kind(IB[i]) == 0) { jput(o, t, ID[i], sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i); }
     return;
   }
-  if o == O_ST { let v: i64 = wv(IC[i], i); jput(O_WST, t + masked(i), 0 - 1, sv(IA[i]), sv(IB[i]), v, IK[i], i); return; }
+  if o == O_ST {
+    let v: i64 = wv(IC[i], i);
+    if W32 == 2 { jput(O_WST, t + masked(i) + W16, 0 - 1, sv(IA[i]), sv(IB[i]), v, IK[i], i); return; }
+    jput(O_WST, t + masked(i), 0 - 1, sv(IA[i]), sv(IB[i]), v, IK[i], i);
+    return;
+  }
   let d: i64 = ID[i];
   if RDP[i] == 1 {
     var x: i64 = IA[i];
@@ -627,7 +724,12 @@ fn wins(i: i64) {
     if DCT[d] != 1 { WBS[d] = 0; }
     return;
   }
-  if o == O_LD { let r: i64 = wv(d, i); jput(O_WLD, t + masked(i), r, sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i); return; }
+  if o == O_LD {
+    let r: i64 = wv(d, i);
+    if W32 == 2 { jput(O_WLD, t + masked(i) + W16, r, sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i); return; }
+    jput(O_WLD, t + masked(i), r, sv(IA[i]), sv(IB[i]), 0 - 1, IK[i], i);
+    return;
+  }
   let a: i64 = wv(IA[i], i);
   var b: i64 = 0 - 1;
   var k: i64 = 0;
@@ -637,7 +739,7 @@ fn wins(i: i64) {
   if ((o == O_I2F) || (o == O_F2I)) || (o == O_SET) {
     k = X_I2F;
     if o == O_F2I { k = X_F2I; }
-    if o == O_SET { b = wv(IB[i], i); k = X_SET + (IK[i] * 256); }
+    if o == O_SET { b = wv(IB[i], i); k = X_SET + (IK[i] * 256); if W32 == 2 { k = X_SET16 + (IK[i] * 256); } }
     jput(O_VX, t, r, a, b, 0 - 1, k, i);
   }
   else if (o == O_BITS) || (o == O_FBITS) { jput(O_MOV, Y_F64, r, a, 0 - 1, 0 - 1, 0, i); }
@@ -707,6 +809,7 @@ fn wbuild(l: i64) {
   let z: i64 = OLZ[l];
   let plain: i64 = label();
   var tail: bool = wmasks();
+  if W32 == 2 { tail = 1 == 0; }
   var i: i64 = a + 1;
   // the last few rounds with a mask: not for stores of so few elements, as reading them soon after would have to wait
   var few: bool = 1 == 0;
