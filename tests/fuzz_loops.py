@@ -9,7 +9,7 @@ from fuzz import RUN, root
 ARR = {"a": "i64", "b": "i64", "x": "f64", "y": "f64", "s": "f32", "t": "f32", "u": "u8", "w": "i32", "e": "i8", "h": "u32"}
 def plain(tmp):
     """a compiler that leaves out compiler/06_opt.ore's work, writes no loops out and gives registers out only once"""
-    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [root + "/lib/rt.ore", root + "/lib/bare.ore", *sorted(glob.glob(root + "/compiler/*.ore"))])
+    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [root + "/lib/rt.ore", root + "/lib/bare.ore", root + "/lib/wasi.ore", *sorted(glob.glob(root + "/compiler/*.ore"))])
     a = text.index("fn optimize() {"); b = text.index("\n}\n", a)
     text = text[:a] + "fn optimize() {\n  var i: i64 = 0;\n  while i < NI { IX[i] = 0 - 2; i = i + 1; }" + text[b:]
     for head, what in (("fn several(times: i64) -> i64 {", "return 1;"), ("fn unrolls(d: i64, st: i64) -> bool {", "return 1 == 0;"), ("fn reload() -> bool {", "return 1 == 0;")):

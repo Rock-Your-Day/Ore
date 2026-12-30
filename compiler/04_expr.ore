@@ -685,7 +685,7 @@ fn b_syscall(k: i64) {
   P = P + 1;
   var i: i64 = 0;
   if (OSV == 0) && (k == K_RT_MACHINE) { CSP = base; setv(Y_I64, kc(0 - 38)); return; }      // not for programs under Linux
-  if (OSV == 1) && (k == K_SYSCALL) {
+  if (OSV != 0) && (k == K_SYSCALL) {
     while i < 7 {
       if i < n { rtarg(i, CSR[base + i]); } else { rtarg(i, kc(0)); }
       i = i + 1;

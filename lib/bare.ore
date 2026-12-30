@@ -1215,6 +1215,7 @@ fn bare_random(p: i64, n: i64) -> i64 uses sys {
 }
 fn rt_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 uses sys {
   raw {
+    if OS == 2 { return wasi_call(n, a, b, c, d, e); }
     if n == rt_nr(228, 113) { return bare_clock(); }
     if n == rt_nr(318, 278) { return bare_random(a, b); }
     rt_lock(addr(BARE_LOCK));

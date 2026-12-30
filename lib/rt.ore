@@ -2,7 +2,7 @@
 // Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
 // Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
 const RT_CORES: i64 = 128;      // threads at most, the main one included
-global RT_HEAP: [i64: (((HEAP_BYTES / 8) * (1 - OS)) + 1)];      // on Linux; bare machines use all the memory there is
+global RT_HEAP: [i64: (((HEAP_BYTES / 8) * i64(OS != 1)) + 1)];      // bare machines use all the memory there is
 global RT_TOP: i64;             // bytes of the heap handed out so far
 const RT_LARGE: i64 = 10;       // size classes from here on (64 KB) are shared
 global RT_BIG: [i64: 64];       // free blocks of these
@@ -22,7 +22,8 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
       if AMX == 1 { RT_AMX = i64(syscall(158, 4131, 18) == 0); }       // may use the tile registers
       if (PERMS & 8) == 0 { rt_lock_down(); }
     }
-    else { bare_start(sp); }
+    if OS == 1 { bare_start(sp); }
+    if OS == 2 { wasi_start(); }
   }
   exit(main());
 }
@@ -138,10 +139,7 @@ fn rt_exit(code: i64) uses sys {
 }
 fn rt_end(code: i64) uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { let _: i64 = rt_sys3(231, code, 0, 0); }
-      else { let _: i64 = rt_sys3(94, code, 0, 0); }
-    }
+    if OS != 1 { let _: i64 = rt_sys3(rt_nr(231, 94), code, 0, 0); }
     else {
       if code != 0 { log("exit "); rt_lognum(code); log("\n"); }
       rt_poweroff();
@@ -188,20 +186,14 @@ fn rt_getc() -> i64 {
 }
 fn rt_write(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { return rt_sys3(1, fd, p, n); }
-      return rt_sys3(64, fd, p, n);
-    }
+    if OS != 1 { return rt_sys3(rt_nr(1, 64), fd, p, n); }
     for i in 0..n { rt_putc(peek(u8, p + i)); }
   }
   return n;
 }
 fn rt_read(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { return rt_sys3(0, fd, p, n); }
-      return rt_sys3(63, fd, p, n);
-    }
+    if OS != 1 { return rt_sys3(rt_nr(0, 63), fd, p, n); }
     // bare: standard input is the serial line, one line at a time; ctrl-D ends it
     var i: i64 = 0;
     while i < n {
@@ -220,7 +212,7 @@ fn rt_clock() -> i64 uses sys {
   if OS == 1 { return bare_clock(); }
   region r {
     let ts: [i64]@r = new(r, [i64], 2);
-    if OS == 0 { raw { let _: i64 = syscall(rt_nr(228, 113), 1, addr(ts)); } }
+    raw { let _: i64 = syscall(rt_nr(228, 113), 1, addr(ts)); }
     return (ts[0] * 1000000000) + ts[1];
   }
 }
@@ -404,7 +396,7 @@ fn rt_copy(d: i64, s: i64, n: i64) {
 fn rt_alloc(n: i64) -> i64 uses sys {
   raw {
     let p: i64 = rt_take(n);
-    if (OS != 0) || (peek(i64, p - 40) == 0) { rt_zero(p, n); }          // Linux gives out zeroed memory
+    if (OS == 1) || (peek(i64, p - 40) == 0) { rt_zero(p, n); }          // others give out zeroed memory
     return p;
   }
 }
@@ -570,7 +562,7 @@ global RT_ITEM: [i64: (RT_CORES * 8)];    // item each thread is working on, 64 
 const RT_OPEN: i64 = 4294967296;
 const RT_NONE: i64 = 9223372036854775807;
 const RT_SPINS: i64 = 400;      // about 20 to 50 microseconds before a thread goes to sleep
-const RT_STACK: i64 = 8388608 - (OS * 7340032);  // per helper; 1 MB on bare machines, with an unmapped area below larger than any stack frame
+const RT_STACK: i64 = 8388608 - (i64(OS == 1) * 7340032);  // per helper; 1 MB on bare machines, with an unmapped area below larger than any stack frame
 
 fn rt_me() -> i64 {
   // number of this thread, from the stack it runs on: 0 for the main thread
@@ -756,5 +748,81 @@ fn rt_helpers() -> i64 uses sys {
       }
     }
     return RT_JOB[1] - 1;
+  }
+}
+
+// ---- fma where the processor has no instruction for it ----
+fn rt_fma32(a: f32, b: f32, c: f32) -> f32 {
+  // The product is exact in 64 bits. The sum is rounded there and then again; that is only wrong if the first result
+  // lies in the middle between two f32 without being exact. Then its last bit is set to the side of the exact sum.
+  let p: f64 = f64(a) * f64(b);
+  let z: f64 = f64(c);
+  let s: f64 = p + z;
+  if (bits(s) & 268435455) != 0 { return f32(s); }
+  let t: f64 = s - p;
+  let e: f64 = (p - (s - t)) + (z - t);
+  if !((e < 0.0) || (e > 0.0)) { return f32(s); }
+  if (e > 0.0) == (s > 0.0) { return f32(from_bits64(bits(s) + 1)); }
+  return f32(from_bits64(bits(s) - 1));
+}
+fn rt_below(a: i64, b: i64) -> bool { return (a ^ (1 << 63)) < (b ^ (1 << 63)); }       // without signs
+fn rt_sticky(a: i64, n: i64) -> i64 { return lshr(a, n) | i64((a << (64 - n)) != 0); }     // 0 < n < 64; the last bit is 1 if any 1 was lost
+struct RtNum { m: i64, e: i64, sign: i64 }         // m * 2^e, m of 54 bits, the last one 0
+fn rt_num(x: f64) -> RtNum {
+  var b: i64 = bits(x);
+  var e: i64 = lshr(b, 52) & 2047;
+  if e == 0 {
+    b = bits(x * 9223372036854775808.0) & ((1 << 63) - 1);
+    e = lshr(b, 52) - 63;
+    if e == -63 { e = 2048; }
+  }
+  return RtNum(((b & 4503599627370495) | 4503599627370496) << 1, e - 1076, lshr(bits(x), 63));
+}
+fn rt_fma64(x: f64, y: f64, z: f64) -> f64 {
+  raw {
+    let a: RtNum = rt_num(x); let b: RtNum = rt_num(y); let c: RtNum = rt_num(z);
+    // zeros, infinities and what is not a number
+    if (a.e >= 971) || (b.e >= 971) { return (x * y) + z; }
+    if c.e >= 971 { if c.e > 971 { return x * y; } return z; }
+    // the product in 128 bits, and z moved to the same place
+    var lo: i64 = a.m * b.m; var hi: i64 = mulhi(a.m, b.m);
+    var e: i64 = a.e + b.e;
+    var zlo: i64 = 0; var zhi: i64 = 0;
+    var d: i64 = c.e - e;
+    if d >= 64 {
+      zhi = c.m; e = c.e - 64; d = d - 64;
+      if d >= 64 { lo = 1; hi = 0; }
+      else if d > 0 { lo = (hi << (64 - d)) | rt_sticky(lo, d); hi = lshr(hi, d); }
+    }
+    else if d > 0 { zlo = c.m << d; zhi = lshr(c.m, 64 - d); }
+    else if d == 0 { zlo = c.m; }
+    else if d > -64 { zlo = rt_sticky(c.m, 0 - d); }
+    else { zlo = 1; }
+    var sign: i64 = a.sign ^ b.sign;
+    if sign == c.sign { lo = lo + zlo; hi = (hi + zhi) + i64(rt_below(lo, zlo)); }
+    else {
+      let t: i64 = lo;
+      lo = lo - zlo; hi = (hi - zhi) - i64(rt_below(t, lo));
+      if hi < 0 { lo = 0 - lo; hi = (0 - hi) - i64(lo != 0); sign = 1 - sign; }
+    }
+    // the upper 63 bits of the result
+    if hi != 0 { e = e + 64; d = leading_zeros(hi) - 1; hi = (hi << d) | rt_sticky(lo, 64 - d); }
+    else if lo < 0 { d = -1; hi = lshr(lo, 1) | (lo & 1); }
+    else if lo != 0 { d = leading_zeros(lo) - 1; hi = lo << d; }
+    else { return (x * y) + z; }
+    e = e - d;
+    if e < -1084 {
+      // too small for 53 bits: rounded to a multiple of 2^-1074, whose number is also how it is written
+      let q: i64 = -1074 - e;
+      if q > 63 { return from_bits64(sign << 63); }
+      var n: i64 = hi >> q;
+      let rest: i64 = hi & ((1 << q) - 1); let half: i64 = 1 << (q - 1);
+      if (rest > half) || ((rest == half) && ((n & 1) == 1)) { n = n + 1; }
+      return from_bits64(n | (sign << 63));
+    }
+    var r: f64 = f64(hi);
+    if sign == 1 { r = 0.0 - r; }
+    if e < -1022 { r = r * from_bits64((1023 - 62) << 52); e = e + 62; }
+    return r * from_bits64((min(e, 1023) + 1023) << 52);
   }
 }

@@ -10,7 +10,7 @@ import glob
 from fuzz_loops import RUN, plain, root as ROOT
 
 def changed(tmp, name, old, new):
-    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [ROOT + "/lib/rt.ore", ROOT + "/lib/bare.ore", *sorted(glob.glob(ROOT + "/compiler/*.ore"))])
+    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [ROOT + "/lib/rt.ore", ROOT + "/lib/bare.ore", ROOT + "/lib/wasi.ore", *sorted(glob.glob(ROOT + "/compiler/*.ore"))])
     assert text.count(old) == 1; text = text.replace(old, new)
     with open(f"{tmp}/{name}", "wb") as f: subprocess.run([ROOT + "/build/orec"], input=text.encode(), stdout=f, check=True)
     os.chmod(f"{tmp}/{name}", 0o755); return f"{tmp}/{name}"

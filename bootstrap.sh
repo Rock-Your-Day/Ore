@@ -8,7 +8,7 @@
 set -e
 cd "$(dirname "$0")"; b=build; mkdir -p $b
 same() { cmp "$1" "$2" || { echo "bootstrap: $3" >&2; exit 1; }; echo "ok  $4"; }
-self() { { echo "target x86_avx2 linux;"; echo "const HEAP_BYTES: i64 = 65536;"; cat lib/rt.ore lib/bare.ore compiler/*.ore; } | "$1" > "$2"; chmod +x "$2"; }
+self() { { echo "target x86_avx2 linux;"; echo "const HEAP_BYTES: i64 = 65536;"; cat lib/rt.ore lib/bare.ore lib/wasi.ore compiler/*.ore; } | "$1" > "$2"; chmod +x "$2"; }
 
 cp boot/hex0.seed $b/hex0; chmod +x $b/hex0
 $b/hex0 < boot/hex0.hex > $b/hex0.again

@@ -1,0 +1,827 @@
+//@compiler/09_wasm.ore
+// WebAssembly code generation (with 128-bit vectors, which all current browsers and runtimes have). Every register
+// and slot that 06_alloc gives out becomes a local variable. WebAssembly has no jumps, only blocks to leave and loops
+// to start again; wa_plan finds them. System functions are those of WASI, and a program imports only the ones it uses.
+const TI32: i64 = 127;
+const TI64: i64 = 126;
+const TF32: i64 = 125;
+const TF64: i64 = 124;
+const TV128: i64 = 123;
+// scratch locals after the parameters: 2 of i32, 4 of i64, 4 of v128
+global WNP: i64;            // parameters of the function
+global WLX: [i64: 36000];   // local of (class, VLOC): 9000 entries for i64, f32, v128, f64 each; its number among those of its type + 1
+global WLN: [i64: 4];       // locals of each type
+global WLB: [i64: 4];       // number of the first one
+global WSV: i64;            // the last instruction stored a local: which one, where that instruction is, and where the code ends
+global WSA: i64;
+global WSE: i64;
+global WOF: i64;            // offset of the memory operand
+global SGP: [i64: 256];     // signature: types of the parameters and their slots, types of the results
+global SGS: [i64: 256];
+global NSGP: i64;
+global SGR: [i64: 256];
+global NSGR: i64;
+global WPS: [i64: 60000];   // position of a label
+global WFS: [i64: 60000];   // first jump forward to it, and where the loop that starts at it ends; -1: none
+global WLZ: [i64: 60000];
+global BLS: [i64: 60000];   // blocks: start and label, ordered by where they end
+global BLL: [i64: 60000];
+global NBL: i64;
+global LPH: [i64: 8192];    // loops: label
+global NLH: i64;
+global CTL: [i64: 60000];   // open blocks: label * 2, + 1 for loops; -2 the loop of a function that needs a table; -1 other
+global CTE: [i64: 60000];   // where they end
+global NCT: i64;
+global TANGLE: i64;         // jumps into the middle of a loop: all jumps back go through a table
+global WTB: [i64: 4096];    // functions whose address is taken
+global WHU: [i64: 64];      // host functions in use, their number + 1
+global WFV: i64;            // the function that does fma on vectors is needed
+global SBN: i64;            // bytes in SPH, where the sections are put together
+const HOSTN: i64 = 19;
+// name, parameters (i: 32 bits, l: 64), result: the host functions by number
+global HOSTF: [u8: 360] = "fd_write iiii r,fd_read iiii r,fd_close i r,fd_seek ilii r,fd_sync i r,fd_filestat_get ii r,path_open iiiiillii r,path_unlink_file iii r,path_remove_directory iii r,path_create_directory iii r,path_rename iiiiii r,clock_time_get ili r,random_get ii r,args_sizes_get ii r,args_get ii r,proc_exit i n,sched_yield  r,fd_prestat_get ii r,fd_prestat_dir_name iii r,";
+global HOSTM: [u8: 22] = "wasi_snapshot_preview1";
+
+fn wa_u(v0: i64) {
+  // unsigned LEB128
+  var v: i64 = v0;
+  while v > 127 { e1((v & 127) | 128); v = v >> 7; }
+  e1(v);
+}
+fn wa_s(v0: i64) {
+  var v: i64 = v0;
+  while (v > 63) || (v < (0 - 64)) { e1((v & 127) | 128); v = v >> 7; }
+  e1(v & 127);
+}
+fn wa_i64(v: i64) { e1(66); wa_s(v); }
+fn wa_i32(v: i64) { e1(65); wa_s(((v & 4294967295) ^ 2147483648) - 2147483648); }
+fn wa_v(o: i64) { e1(253); wa_u(o); }
+fn wa_kind(c: i64) -> i64 { if c == 0 { return 0; } if c == 1 { return 1; } if c == 3 { return 3; } return 2; }
+fn wa_ty(c: i64) -> i64 { let k: i64 = wa_kind(c); if k == 0 { return TI64; } if k == 1 { return TF32; } if k == 3 { return TF64; } return TV128; }
+fn wa_local(v: i64) -> i64 {
+  let k: i64 = wa_kind(VC[v]);
+  return (WLB[k] + WLX[(k * 9000) + VLOC[v]]) - 1;
+}
+fn wa_lget(l: i64) {
+  if (WSE == CN0) && (WSV == l) { CODE[WSA] = 34; WSE = 0 - 1; return; }      // local.tee
+  e1(32); wa_u(l);
+}
+fn wa_lset(l: i64) { WSA = CN0; e1(33); wa_u(l); WSV = l; WSE = CN0; }
+fn wa_get(v: i64) {
+  if (VK[v] == 0) && (VLOC[v] >= 0) { wa_lget(wa_local(v)); return; }
+  let c: i64 = VC[v];
+  var x: i64 = 0;                                        // never set: code that cannot be reached
+  if VK[v] == 1 { x = VLO[v]; }
+  if c == 0 { wa_i64(x); }
+  else if c == 1 { e1(67); e4(x); }
+  else if c == 3 { e1(68); e8(x); }
+  else { wa_v(12); e8(x); e8(0); }
+}
+fn wa_set(v: i64) { if VLOC[v] < 0 { e1(26); } else { wa_lset(wa_local(v)); } }
+fn wa_t32(k: i64) -> i64 { return WNP + k; }
+fn wa_t64(k: i64) -> i64 { return (WNP + 2) + k; }
+fn wa_tv(k: i64) -> i64 { return (WNP + 6) + k; }
+
+fn wa_word(v: i64) { wa_get(v); e1(167); }                 // the lower half
+fn wa_mem(a: i64, b: i64, k: i64) {
+  // puts an address on the stack; WOF is to be added to it. The sum of both never wraps around, but parts of an
+  // address may be negative: those are added in 32 bits
+  var d: i64 = k >> 4;
+  let sc: i64 = log2(k & 15);
+  WOF = 0;
+  if VK[a] == 1 {
+    d = d + VLO[a];
+    if b < 0 { wa_i32(0); WOF = d & 4294967295; return; }
+    wa_word(b);
+    if sc > 0 { wa_i32(sc); e1(116); }
+    if (VLO[b] >= 0) && ((d >= 0) && (d < 4294967296)) { WOF = d; } else { wa_i32(d); e1(106); }
+    return;
+  }
+  wa_word(a);
+  if b >= 0 { wa_word(b); if sc > 0 { wa_i32(sc); e1(116); } e1(106); }
+  if (d >= 0) && (d < 65536) { WOF = d; } else { wa_i32(d); e1(106); }
+}
+fn wa_arg() { e1(0); wa_u(WOF); }                          // no promise about alignment
+fn wa_cmp(c: i64, a: i64, b: i64, t: i64) {
+  // 1 or 0, as 32 bits
+  wa_get(a);
+  if ((VK[b] == 1) && (VLO[b] == 0)) && ((c == C_EQ) && no(isflt(t))) { e1(80); return; }
+  wa_get(b);
+  if isflt(t) {
+    var o: i64 = 91;                                      // eq ne lt gt le ge
+    if t == Y_F64 { o = 97; }
+    if c == C_EQ { e1(o); } else if c == C_NE { e1(o + 1); } else if c == C_LT { e1(o + 2); }
+    else if c == C_GT { e1(o + 3); } else if c == C_LE { e1(o + 4); } else { e1(o + 5); }
+    return;
+  }
+  if c == C_EQ { e1(81); } else if c == C_NE { e1(82); } else if c == C_LT { e1(83); } else if c == C_ULT { e1(84); }
+  else if c == C_GT { e1(85); } else if c == C_LE { e1(87); } else if c == C_GE { e1(89); } else { e1(90); }
+}
+fn wa_test(i: i64) {
+  // the condition of instruction i
+  let f: bool = isflt(IT[i]);
+  if f { wa_cmp(ID[i] & 7, IA[i], IB[i], IT[i]); if ID[i] >= 8 { e1(69); } } else { wa_cmp(ID[i], IA[i], IB[i], Y_I64); }
+}
+fn wa_call(f: i64) {
+  // the number of the function is filled in at the end, always in 5 bytes
+  if NCX > 59990 { fail(22); }
+  e1(16);
+  CXS[NCX] = CN0; CXF[NCX] = f; NCX = NCX + 1;
+  e1(128); e1(128); e1(128); e1(128); e1(0);
+}
+fn wa_patch5(at: i64, v: i64) {
+  CODE[at] = (v & 127) | 128; CODE[at + 1] = ((v >> 7) & 127) | 128; CODE[at + 2] = ((v >> 14) & 127) | 128;
+  CODE[at + 3] = ((v >> 21) & 127) | 128; CODE[at + 4] = (v >> 28) & 15;
+}
+
+// ---- signatures ----
+fn wa_sig(f: i64) {
+  NSGP = 0;
+  NSGR = 0;
+  if FPAR[f] > 0 { SGP[0] = TI64; SGP[1] = TI64; SGS[0] = 0; SGS[1] = 1; NSGP = 2; return; }
+  var i: i64 = 0;
+  var slot: i64 = 0;
+  while i < FPN[f] {
+    let t: i64 = FPT[(f * MAXP) + i];
+    var j: i64 = 0;
+    while j < leaves(t) {
+      let y: i64 = valty(leafty(t, j));
+      if NSGP > 250 { fail(22); }
+      SGP[NSGP] = wa_ty(cls(y));
+      SGS[NSGP] = slot;
+      NSGP = NSGP + 1;
+      slot = slot + slots(y);
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while i < leaves(FRT[f]) {
+    if NSGR > 250 { fail(22); }
+    SGR[NSGR] = wa_ty(cls(valty(leafty(FRT[f], i)))); NSGR = NSGR + 1; i = i + 1;
+  }
+}
+
+// ---- blocks and loops ----
+fn wa_forward(l: i64, i: i64) { if WPS[l] > i { if (WFS[l] < 0) || (WFS[l] > i) { WFS[l] = i; } } else { if WLZ[l] <= i { WLZ[l] = i + 1; } } }
+fn wa_plan() {
+  // traps are placed behind the function, one after the other
+  NTR = 0;
+  TANGLE = 0;
+  var i: i64 = 0;
+  while i < NI {
+    if (IO[i] == O_TRC) || (IO[i] == O_TRAP) { IC[i] = trapto(IK[i], IL[i], IF[i]); }
+    i = i + 1;
+  }
+  i = 0;
+  while i < NLAB { WPS[i] = 0 - 1; WFS[i] = 0 - 1; WLZ[i] = 0 - 1; i = i + 1; }
+  i = 0;
+  while i < NI { if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { WPS[IK[i]] = i; } i = i + 1; }
+  i = 0;
+  while i < NTR { WPS[TRK[i]] = NI + i; i = i + 1; }
+  i = 0;
+  while i < NI {
+    if (IO[i] == O_BR) || (IO[i] == O_BRC) { wa_forward(IK[i], i); }
+    if (IO[i] == O_TRC) || (IO[i] == O_TRAP) { wa_forward(IC[i], i); }
+    i = i + 1;
+  }
+  // loops that overlap end together
+  NLH = 0;
+  i = 0;
+  while i < NI {
+    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { if WLZ[IK[i]] >= 0 { if NLH > 8190 { fail(22); } LPH[NLH] = IK[i]; NLH = NLH + 1; } }
+    i = i + 1;
+  }
+  var more: bool = 1 == 1;
+  while more {
+    more = 1 == 0;
+    i = 0;
+    while i < NLH {
+      let a: i64 = LPH[i];
+      var j: i64 = i + 1;
+      while j < NLH {
+        let b: i64 = LPH[j];
+        if (WPS[b] < WLZ[a]) && (WLZ[b] > WLZ[a]) { WLZ[a] = WLZ[b]; more = 1 == 1; }
+        j = j + 1;
+      }
+      i = i + 1;
+    }
+  }
+  // blocks in the order of their ends; each starts so early that all are nested
+  NBL = 0;
+  i = 0;
+  while i < (NI + NTR) {
+    var l: i64 = 0 - 1;
+    if i >= NI { l = TRK[i - NI]; } else if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { l = IK[i]; }
+    if l >= 0 {
+      if WFS[l] >= 0 {
+        var s: i64 = WFS[l];
+        more = 1 == 1;
+        while more {
+          more = 1 == 0;
+          var j: i64 = 0;
+          while j < NLH {
+            let h: i64 = WPS[LPH[j]];
+            let z: i64 = WLZ[LPH[j]];
+            if ((h < s) && (s < z)) && (i > z) { s = h; more = 1 == 1; }
+            if ((WFS[l] < h) && (h < i)) && (i < z) { TANGLE = 1; }
+            j = j + 1;
+          }
+          j = NBL - 1;
+          while j >= 0 {
+            if WPS[BLL[j]] <= s { j = 0; }                      // this one and all before it end earlier
+            else if BLS[j] < s { s = BLS[j]; more = 1 == 1; }
+            j = j - 1;
+          }
+        }
+        if NBL > 59990 { fail(22); }
+        BLS[NBL] = s; BLL[NBL] = l; NBL = NBL + 1;
+      }
+    }
+    i = i + 1;
+  }
+  if TANGLE == 1 {
+    // every label ends a block that starts at the beginning, inside one loop around everything
+    NBL = 0;
+    i = 0;
+    while i < (NI + NTR) {
+      var l: i64 = 0 - 1;
+      if i >= NI { l = TRK[i - NI]; } else if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { l = IK[i]; }
+      if l >= 0 { if (WFS[l] >= 0) || (WLZ[l] >= 0) { BLS[NBL] = 0; BLL[NBL] = l; NBL = NBL + 1; } }
+      i = i + 1;
+    }
+  }
+}
+fn wa_open(kind: i64, l: i64, end: i64) {
+  e1(kind); e1(64);
+  if NCT > 59990 { fail(22); }
+  CTL[NCT] = l; CTE[NCT] = end; NCT = NCT + 1;
+}
+fn wa_depth(l: i64) -> i64 {
+  var k: i64 = NCT - 1;
+  while k >= 0 { if CTL[k] == l { return (NCT - 1) - k; } k = k - 1; }
+  fail(22);
+  return 0;
+}
+fn wa_at(i: i64) {
+  // blocks that end and start in front of instruction i
+  while (NCT > 0) && (CTE[maxi(NCT - 1, 0)] == i) { e1(11); NCT = NCT - 1; }
+  if TANGLE == 1 {
+    if i > 0 { return; }
+    wa_open(3, 0 - 2, NI + NTR);
+    var k: i64 = NBL - 1;
+    while k >= 0 { wa_open(2, BLL[k] * 2, WPS[BLL[k]]); k = k - 1; }
+    wa_open(2, 0 - 1, 0);
+    // local 0 of i32 says where to go on: 0 at the start, then the number of the block + 1
+    e1(32); wa_u(wa_t32(1));
+    e1(14); wa_u(NBL);
+    k = 0;
+    while k <= NBL { wa_u(k); k = k + 1; }
+    e1(11); NCT = NCT - 1;
+    while (NCT > 0) && (CTE[maxi(NCT - 1, 0)] == 0) { e1(11); NCT = NCT - 1; }
+    return;
+  }
+  var k: i64 = NBL - 1;
+  while k >= 0 {
+    if BLS[k] == i { wa_open(2, BLL[k] * 2, WPS[BLL[k]]); }
+    if WPS[BLL[k]] <= i { k = 0; }
+    k = k - 1;
+  }
+  if i < NI { if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { if WLZ[IK[i]] >= 0 { wa_open(3, (IK[i] * 2) + 1, WLZ[IK[i]]); } } }
+}
+fn wa_goto(l: i64, i: i64, ask: bool) {
+  // to label l, from instruction i; ask: if the number on the stack is not 0
+  var o: i64 = 12;
+  if ask { o = 13; }
+  if WPS[l] > i { e1(o); wa_u(wa_depth(l * 2)); return; }
+  if TANGLE == 0 { e1(o); wa_u(wa_depth((l * 2) + 1)); return; }
+  var k: i64 = 0;
+  while BLL[k] != l { k = k + 1; }
+  if ask { e1(4); e1(64); }
+  wa_i32(k + 1); e1(33); wa_u(wa_t32(1));
+  if ask { e1(12); wa_u(wa_depth(0 - 2) + 1); e1(11); } else { e1(12); wa_u(wa_depth(0 - 2)); }
+}
+
+// ---- instructions ----
+fn wa_int(i: i64) {
+  let o: i64 = IO[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  if (IK[i] > 0) && (o == O_AND) { wa_get(b); wa_get(a); wa_i64(0 - 1); e1(133); e1(131); }           // b without a
+  else if (IK[i] > 0) && (o == O_LSHR) {
+    // turned right, in 32 or 64 bits
+    if IK[i] == 1 { wa_word(a); wa_i32(VLO[b]); e1(120); e1(173); } else { wa_get(a); wa_get(b); e1(138); }
+  }
+  else if (o == O_MIN) || (o == O_MAX) {
+    wa_get(a); wa_get(b); wa_get(a); wa_get(b);
+    if o == O_MIN { e1(83); } else { e1(85); }
+    e1(27);
+  }
+  else if (o == O_DIV) && no((VK[b] == 1) || (VLO[b] >= 0)) {
+    // the smallest number divided by -1 would stop the program
+    wa_get(b); wa_i64(0 - 1); e1(81);
+    e1(4); e1(TI64); wa_i64(0); wa_get(a); e1(125);
+    e1(5); wa_get(a); wa_get(b); e1(127); e1(11);
+  }
+  else {
+    wa_get(a); wa_get(b);
+    if o == O_ADD { e1(124); } else if o == O_SUB { e1(125); } else if o == O_MUL { e1(126); }
+    else if o == O_DIV { e1(127); } else if o == O_REM { e1(129); }
+    else if o == O_AND { e1(131); } else if o == O_OR { e1(132); } else if o == O_XOR { e1(133); }
+    else if o == O_SHL { e1(134); } else if o == O_SHR { e1(135); } else { e1(136); }
+  }
+  if IT[i] == Y_U32 { e1(167); e1(173); }
+  wa_set(ID[i]);
+}
+fn wa_fused(a: i64, b: i64, c: i64, d: i64) {
+  // there is no such instruction: functions of lib/rt.ore, and wa_fmav for vectors
+  wa_get(a); wa_get(b); wa_get(c);
+  if VC[d] == 1 { wa_call(GX[K_RT_FMA32]); }
+  else if VC[d] == 3 { wa_call(GX[K_RT_FMA64]); }
+  else { WFV = 1; want(GX[K_RT_FMA32]); wa_call(0 - 1000); }
+  wa_set(d);
+}
+fn wa_float(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let c: i64 = VC[d];
+  var add: i64 = 146;                      // add sub mul div; sqrt is one before
+  if c == 3 { add = 160; }
+  if c == 2 { add = 228; }
+  if c > 3 { add = 240; }
+  if o == O_MOV { wa_get(a); wa_set(d); return; }
+  if o == O_FMA { wa_fused(a, b, IC[i], d); return; }
+  if (o == O_MIN) || (o == O_MAX) {
+    // min(a, b) is exactly a < b ? a : b
+    if (c == 1) || (c == 3) {
+      wa_get(a); wa_get(b); wa_get(a); wa_get(b);
+      var lt: i64 = 93;
+      if c == 3 { lt = 99; }
+      if o == O_MIN { e1(lt); } else { e1(lt + 1); }
+      e1(27);
+    }
+    else { wa_get(b); wa_get(a); if o == O_MIN { wa_v(add + 6); } else { wa_v(add + 7); } }
+    wa_set(d);
+    return;
+  }
+  wa_get(a);
+  var k: i64 = add - 1;
+  if o != O_SQRT { wa_get(b); k = (add + o) - O_ADD; }
+  if (c == 1) || (c == 3) { e1(k); } else { wa_v(k); }
+  wa_set(d);
+}
+fn wa_swap(t: i64, m: i64, s: i64) {
+  // in local t the bits of mask m change places with those s places higher
+  wa_lget(t); wa_i64(s); e1(136); wa_i64(m); e1(131);
+  wa_lget(t); wa_i64(m); e1(131); wa_i64(s); e1(134); e1(132); wa_lset(t);
+}
+fn wa_count(k: i64, a: i64, d: i64) {
+  wa_get(a);
+  if k == 0 { e1(122); } else if k == 1 { e1(121); } else if k == 2 { e1(123); }
+  else {
+    let t: i64 = wa_t64(0);
+    wa_lset(t);
+    wa_swap(t, 71777214294589695, 8);
+    wa_swap(t, 281470681808895, 16);
+    wa_lget(t);
+    if k == 3 { e1(167); e1(173); } else { wa_i64(32); e1(137); }
+  }
+  wa_set(d);
+}
+fn wa_mulhi(sign: i64, a: i64, b: i64, d: i64) {
+  // from products of halves
+  let x: i64 = wa_t64(0); let y: i64 = wa_t64(1); let p: i64 = wa_t64(2); let q: i64 = wa_t64(3);
+  let m: i64 = 4294967295;
+  wa_get(a); wa_lset(x);
+  wa_get(b); wa_lset(y);
+  wa_lget(x); wa_i64(32); e1(136); wa_lget(y); wa_i64(m); e1(131); e1(126);
+  wa_lget(x); wa_i64(m); e1(131); wa_lget(y); wa_i64(m); e1(131); e1(126); wa_i64(32); e1(136); e1(124); wa_lset(p);
+  wa_lget(x); wa_i64(m); e1(131); wa_lget(y); wa_i64(32); e1(136); e1(126); wa_lget(p); wa_i64(m); e1(131); e1(124); wa_lset(q);
+  wa_lget(x); wa_i64(32); e1(136); wa_lget(y); wa_i64(32); e1(136); e1(126);
+  wa_lget(p); wa_i64(32); e1(136); e1(124); wa_lget(q); wa_i64(32); e1(136); e1(124);
+  if sign == 1 {
+    wa_lget(x); wa_i64(63); e1(135); wa_lget(y); e1(131); e1(125);
+    wa_lget(y); wa_i64(63); e1(135); wa_lget(x); e1(131); e1(125);
+  }
+  wa_set(d);
+}
+fn wa_shuffle(s: i64) {
+  // 4 lanes of 32 bits, their numbers in the digits of s
+  wa_v(13);
+  var k: i64 = 1000;
+  while k > 0 { let n: i64 = ((s / k) % 10) * 4; e1(n); e1(n + 1); e1(n + 2); e1(n + 3); k = k / 10; }
+}
+fn wa_vdot(i: i64) {
+  // products of bytes fit in 16 bits; neighbours are added up in 32, for each half of the groups
+  let k: i64 = IK[i];
+  let lo: i64 = wa_tv(0); let hi: i64 = wa_tv(1); let w: i64 = wa_tv(2); let x: i64 = wa_tv(3);
+  var g: i64 = 0;
+  while g < k {
+    wa_word(IA[i]); wa_v(0); e1(0); wa_u(16 * g); wa_lset(w);
+    wa_word(IB[i]); wa_v(9); e1(0); wa_u(4 * g); wa_lset(x);
+    var h: i64 = 0;
+    while h < 2 {
+      if g > 0 { wa_lget(lo + h); }
+      wa_lget(w); wa_v(137 + h); wa_lget(x); wa_v(135 + h); wa_v(149); wa_v(126);
+      if g > 0 { wa_v(174); }
+      wa_lset(lo + h);
+      h = h + 1;
+    }
+    g = g + 1;
+  }
+  wa_lget(lo); wa_lget(hi); wa_shuffle(246);
+  wa_lget(lo); wa_lget(hi); wa_shuffle(1357);
+  wa_v(174); wa_v(250);
+  wa_set(ID[i]);
+}
+fn wa_vx(i: i64) {
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let d: i64 = ID[i];
+  let k: i64 = IK[i] & 255;
+  let m: i64 = IK[i] >> 8;
+  let whole: bool = VC[a] == 0;
+  if k == X_STEP { wa_v(12); e8(0); e8(m); wa_set(d); return; }
+  wa_get(a);
+  if k == X_SPLAT { if whole { wa_v(18); } else { wa_v(20); } }
+  else if k == X_ALL { wa_lset(wa_tv(0)); wa_lget(wa_tv(0)); wa_v(29); e1(0); wa_lget(wa_tv(0)); wa_v(29); e1(1); e1(124); }
+  else if k == X_SHL { wa_i32(m); wa_v(203); }
+  else if k == X_SHR { wa_i32(m); wa_v(204); }
+  else if k == X_LSHR { wa_i32(m); wa_v(205); }
+  else if k == X_LOW { wa_v(33); e1(0); }
+  else if k == X_HIGH { wa_v(33); e1(1); }
+  else {
+    if k == X_JOIN { wa_v(20); wa_get(b); wa_v(34); e1(1); }
+    else {
+      wa_get(b);
+      if k == X_ADD { wa_v(206); } else if k == X_SUB { wa_v(209); } else if k == X_MUL { wa_v(213); }
+      else if k == X_AND { wa_v(78); } else if k == X_OR { wa_v(80); } else if k == X_XOR { wa_v(81); }
+      else { fail(22); }
+    }
+  }
+  wa_set(d);
+}
+fn wa_results(i0: i64) {
+  // the results of the call at i0 are on the stack, the last one on top
+  var r: i64 = NSGR - 1;
+  while r >= 0 {
+    var i: i64 = i0 + 1;
+    var to: i64 = 0 - 1;
+    while i < NI {
+      if IO[i] == O_GETR { if IK[i] == r { to = ID[i]; } } else if IO[i] != O_NOP { i = NI; }
+      i = i + 1;
+    }
+    if to < 0 { e1(26); } else { wa_set(to); }
+    r = r - 1;
+  }
+}
+fn wa_host(n: i64, p: i64, d: i64) {
+  // calls host function n with arguments of 64 bits in memory at p
+  if (VK[n] == 0) || (VLO[n] >= HOSTN) { fail(22); }
+  WHU[VLO[n]] = 1;
+  var at: i64 = 0;
+  var k: i64 = VLO[n];
+  while k > 0 { if HOSTF[at] == ',' { k = k - 1; } at = at + 1; }
+  while HOSTF[at] != ' ' { at = at + 1; }
+  at = at + 1;
+  while HOSTF[at] != ' ' {
+    wa_word(p);
+    if HOSTF[at] == 'i' { e1(40); } else { e1(41); }
+    e1(0); wa_u(k * 8);
+    k = k + 1;
+    at = at + 1;
+  }
+  wa_call((0 - 1) - VLO[n]);
+  if HOSTF[at + 1] == 'r' { e1(173); } else { wa_i64(0); }
+  wa_set(d);
+}
+fn wa_ins(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let k: i64 = IK[i];
+  if ((o == O_NOP) || (o == O_ENDL)) || (o == O_IF) { }
+  else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
+  else if (o == O_LABEL) || (o == O_LOOP) { }
+  else if o == O_LD {
+    let t: i64 = IT[i];
+    let c: i64 = VC[d];
+    wa_mem(a, b, k);
+    if c == 1 { e1(42); } else if c == 3 { e1(43); }
+    else if c > 0 { if t == Y_SPL { wa_v(9); } else { wa_v(0); } }
+    else if (t == Y_U8) || (t == Y_BOOL) { e1(49); } else if t == Y_I8 { e1(48); }
+    else if t == Y_I32 { e1(52); } else if t == Y_U32 { e1(53); } else { e1(41); }
+    wa_arg();
+    if t == Y_VCV { wa_v(250); }
+    wa_set(d);
+  }
+  else if o == O_ST {
+    let t: i64 = IT[i];
+    let c: i64 = VC[IC[i]];
+    wa_mem(a, b, k);
+    let at: i64 = WOF;
+    wa_get(IC[i]);
+    WOF = at;
+    if c == 1 { e1(56); } else if c == 3 { e1(57); } else if c > 0 { wa_v(11); }
+    else if esize(t) == 1 { e1(60); } else if esize(t) == 4 { e1(62); } else { e1(55); }
+    wa_arg();
+  }
+  else if o == O_WLD { if VLOC[d] >= 0 { wa_mem(a, b, k); wa_v(0); wa_arg(); wa_set(d); } }
+  else if o == O_WST { wa_mem(a, b, k); wa_get(IC[i]); wa_v(11); wa_arg(); }
+  else if o == O_VDOT { wa_vdot(i); }
+  else if o == O_VX { wa_vx(i); }
+  else if o == O_VINT {
+    wa_get(a);
+    if k == 0 { wa_get(b); wa_v(174); }
+    else if k == 1 { wa_get(b); wa_v(81); }
+    else { wa_lset(wa_tv(0)); wa_lget(wa_tv(0)); wa_i32(k - 64); wa_v(171); wa_lget(wa_tv(0)); wa_i32(96 - k); wa_v(173); wa_v(80); }
+    wa_set(d);
+  }
+  else if o == O_VSUM {
+    // (x0 + x2) + (x1 + x3), the order the x86 code adds in
+    wa_get(a); wa_v(31); e1(0); wa_get(a); wa_v(31); e1(2); e1(146);
+    wa_get(a); wa_v(31); e1(1); wa_get(a); wa_v(31); e1(3); e1(146); e1(146);
+    wa_set(d);
+  }
+  else if o == O_SPLAT { wa_get(a); wa_v(19); wa_set(d); }
+  else if o == O_COUNT { wa_count(k, a, d); }
+  else if o == O_MULHI { wa_mulhi(k, a, b, d); }
+  else if o == O_I2F { wa_get(a); if VC[d] == 3 { e1(185); } else { e1(180); } wa_set(d); }
+  else if o == O_F2I { wa_get(a); e1(252); if VC[a] == 3 { e1(6); } else { e1(4); } wa_set(d); }
+  else if o == O_BITS { wa_get(a); if VC[a] == 3 { e1(189); } else { e1(188); e1(173); } wa_set(d); }
+  else if o == O_FBITS { wa_get(a); if VC[d] == 3 { e1(191); } else { e1(167); e1(190); } wa_set(d); }
+  else if o == O_CVT { wa_get(a); if VC[d] == 3 { e1(187); } else { e1(182); } wa_set(d); }
+  else if o == O_SET { wa_cmp(k, a, b, IT[i]); e1(173); wa_set(d); }
+  else if o == O_LEA {
+    wa_get(a);
+    if b >= 0 { wa_get(b); if (k & 15) > 1 { wa_i64(log2(k & 15)); e1(134); } e1(124); }
+    if (k >> 4) != 0 { wa_i64(k >> 4); e1(124); }
+    wa_set(d);
+  }
+  else if (o <= O_FMA) && (VC[d] > 0) { wa_float(i); }
+  else if o == O_MOV { wa_get(a); wa_set(d); }
+  else if o <= O_MAX { wa_int(i); }
+  else if o == O_BR { if no(nextis(i, k)) { wa_goto(k, i, 1 == 0); } }
+  else if o == O_BRC { wa_test(i); wa_goto(k, i, 1 == 1); }
+  else if o == O_TRC { wa_test(i); wa_goto(IC[i], i, 1 == 1); }
+  else if o == O_TRAP { wa_goto(IC[i], i, 1 == 0); }
+  else if o == O_PARAM {
+    var p: i64 = 0;
+    while SGS[p] != k { p = p + 1; }
+    if VLOC[d] >= 0 { wa_lget(p); wa_set(d); }
+  }
+  else if (o == O_ARG) || (o == O_RETV) { wa_get(a); }
+  else if (o == O_GETR) || (o == O_SARG) { }
+  else if o == O_CALL { wa_call(k); wa_sig(k); wa_results(i); }
+  else if o == O_CALLI { wa_word(a); e1(17); wa_u(0); e1(0); }                // type 0: two integers, no result
+  else if o == O_RET { e1(15); }
+  else if o == O_FADR { if VLOC[d] >= 0 { WTB[k] = 1; want(k); wa_i64(k + 1); wa_set(d); } }
+  else if (o == O_XADD) || (o == O_XCHG) {
+    // there is only one thread
+    let t: i64 = wa_t64(0);
+    wa_word(a); e1(41); e1(0); e1(0); wa_lset(t);
+    wa_word(a);
+    if o == O_XADD { wa_lget(t); wa_get(b); e1(124); } else { wa_get(b); }
+    e1(55); e1(0); e1(0);
+    wa_lget(t); wa_set(d);
+  }
+  else if o == O_SP { wa_i64(0); wa_set(d); }
+  else if o == O_PAUSE { }
+  else if o == O_SYS {
+    var n: i64 = 0;
+    var p: i64 = 0;
+    var j: i64 = i - 1;
+    while (j >= 0) && ((IO[j] == O_SARG) || (IO[j] == O_NOP)) {
+      if IO[j] == O_SARG { if IK[j] == 0 { n = IA[j]; } if IK[j] == 1 { p = IA[j]; } }
+      j = j - 1;
+    }
+    wa_host(n, p, d);
+  }
+  else { fail(22); }
+}
+fn wa_seen(v: i64) {
+  if v < 0 { return; }
+  if (VK[v] == 1) || (VLOC[v] < 0) { return; }
+  let k: i64 = wa_kind(VC[v]);
+  let at: i64 = (k * 9000) + VLOC[v];
+  if WLX[at] == 0 { WLN[k] = WLN[k] + 1; WLX[at] = WLN[k]; }
+}
+fn wa_fn(f: i64) {
+  FAD[f] = CN0;
+  let size: i64 = CN0;
+  e4(0); e1(0);                                          // bytes of this function, filled in at the end
+  var i: i64 = 0;
+  while i < 36000 { WLX[i] = 0; i = i + 1; }
+  i = 0;
+  while i < 4 { WLN[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { if IO[i] != O_NOP { wa_seen(IA[i]); wa_seen(IB[i]); wa_seen(IC[i]); if hasd(IO[i]) { wa_seen(ID[i]); } } i = i + 1; }
+  wa_plan();
+  wa_sig(f);
+  WNP = NSGP;
+  WLB[0] = WNP + 10;
+  WLB[1] = WLB[0] + WLN[0];
+  WLB[2] = WLB[1] + WLN[1];
+  WLB[3] = WLB[2] + WLN[2];
+  e1(7);
+  e1(2); e1(TI32); e1(4); e1(TI64); e1(4); e1(TV128);
+  wa_u(WLN[0]); e1(TI64); wa_u(WLN[1]); e1(TF32); wa_u(WLN[2]); e1(TV128); wa_u(WLN[3]); e1(TF64);
+  WSE = 0 - 1;
+  NCT = 0;
+  i = 0;
+  while i < NI {
+    wa_at(i);
+    if IO[i] == O_PARAM { wa_sig(f); }
+    wa_ins(i);
+    i = i + 1;
+  }
+  e1(0);                                                 // nothing falls through to here
+  i = 0;
+  while i < NTR {
+    wa_at(NI + i);
+    wa_i64(TRC[i]); wa_i64(DBASE + FNS[TRF[i]]); wa_i64(NLEN[FNM[TRF[i]]]);
+    wa_call(GX[K_RT_TRAP]);
+    e1(0);
+    i = i + 1;
+  }
+  while NCT > 0 { e1(11); NCT = NCT - 1; }
+  e1(0); e1(11);
+  wa_patch5(size, CN0 - (size + 5));
+}
+
+// ---- the module ----
+fn wa_fmav() {
+  // fma on four lanes: the product and the sum in 64 bits are only rounded wrongly if the lower bits are all 0
+  let size: i64 = CN0;
+  e4(0); e1(0);
+  e1(1); e1(2); e1(TV128);                               // two locals: sums of the lower and upper lanes
+  var h: i64 = 0;
+  while h < 2 {
+    var k: i64 = 0;
+    while k < 3 {
+      e1(32); e1(k);
+      if h == 1 { e1(32); e1(k); wa_shuffle(2323); }
+      wa_v(95);
+      if k > 0 { wa_v(242 - ((k - 1) * 2)); }              // mul, then add
+      k = k + 1;
+    }
+    e1(33); e1(3 + h);
+    h = h + 1;
+  }
+  h = 0;
+  while h < 2 { e1(32); e1(3 + h); wa_v(12); e8(268435455); e8(268435455); wa_v(78); wa_v(12); e8(0); e8(0); wa_v(214); h = h + 1; }
+  wa_v(80); wa_v(83);
+  e1(4); e1(TV128);
+  e1(32); e1(0);                                         // one lane after the other
+  h = 0;
+  while h < 4 {
+    var k: i64 = 0;
+    while k < 3 { e1(32); e1(k); wa_v(31); e1(h); k = k + 1; }
+    wa_call(GX[K_RT_FMA32]);
+    wa_v(32); e1(h);
+    h = h + 1;
+  }
+  e1(5);
+  e1(32); e1(3); wa_v(94); e1(32); e1(4); wa_v(94); wa_shuffle(145);
+  e1(11);
+  e1(11);
+  wa_patch5(size, CN0 - (size + 5));
+}
+fn sb(v: i64) { if SBN > 2999990 { fail(22); } SPH[SBN] = v & 255; SBN = SBN + 1; }
+fn sbu(v0: i64) { var v: i64 = v0; while v > 127 { sb((v & 127) | 128); v = v >> 7; } sb(v); }
+fn sbs(v0: i64) { var v: i64 = v0; while (v > 63) || (v < (0 - 64)) { sb((v & 127) | 128); v = v >> 7; } sb(v & 127); }
+fn section(id: i64, more: i64) uses write {
+  // writes the bytes in SPH as a section; 'more' bytes of it follow
+  HN = 0;
+  h1(id);
+  var v: i64 = SBN + more;
+  while v > 127 { h1((v & 127) | 128); v = v >> 7; }
+  h1(v);
+  put_all(0, HN);
+  put_all(3, SBN);
+  SBN = 0;
+}
+fn sigtype(f: i64) {
+  wa_sig(f);
+  sb(96);
+  sbu(NSGP);
+  var i: i64 = 0;
+  while i < NSGP { sb(SGP[i]); i = i + 1; }
+  sbu(NSGR);
+  i = 0;
+  while i < NSGR { sb(SGR[i]); i = i + 1; }
+}
+fn wa_module() uses write {
+  // number the functions: those of the host, ours, the start, the one for vectors
+  var hosts: i64 = 0;
+  var i: i64 = 0;
+  while i < HOSTN { if WHU[i] == 1 { hosts = hosts + 1; WHU[i] = hosts; } i = i + 1; }
+  let bodies: i64 = CN0;
+  i = 0;
+  while i < NW { FAD[WORK[i]] = hosts + i; i = i + 1; }
+  let start: i64 = hosts + NW;
+  // start: rt_start(0)
+  let size: i64 = CN0;
+  e4(0); e1(0); e1(0);
+  wa_i64(0); wa_call(GX[K_RT_START]); e1(11);
+  wa_patch5(size, CN0 - (size + 5));
+  var count: i64 = NW + 1;
+  if WFV == 1 { wa_fmav(); count = count + 1; }
+  i = 0;
+  while i < NCX {
+    var to: i64 = start + 1;
+    if CXF[i] >= 0 { to = FAD[CXF[i]]; } else if CXF[i] > (0 - 1000) { to = WHU[(0 - 1) - CXF[i]] - 1; }
+    wa_patch5(CXS[i], to);
+    i = i + 1;
+  }
+  // the first section only tells the build driver, at byte 208, how long the payload is
+  HN = 0;
+  h4(1836278016); h4(1); h1(0); h1(205); h1(1); h1(3); h1('o'); h1('r'); h1('e');
+  while HN < 208 { h1(0); }
+  h8(PAYN);
+  put_all(0, HN);
+  // types: 0 for invoke, those of the host functions, then one for each function
+  SBN = 0;
+  sbu((hosts + count) + 1);
+  sb(96); sb(2); sb(TI64); sb(TI64); sb(0);
+  var at: i64 = 0;
+  i = 0;
+  while i < HOSTN {
+    while HOSTF[at] != ' ' { at = at + 1; }
+    at = at + 1;
+    var n: i64 = 0;
+    while HOSTF[at + n] != ' ' { n = n + 1; }
+    if WHU[i] > 0 {
+      sb(96); sbu(n);
+      var k: i64 = 0;
+      while k < n { if HOSTF[at + k] == 'i' { sb(TI32); } else { sb(TI64); } k = k + 1; }
+      if HOSTF[(at + n) + 1] == 'r' { sb(1); sb(TI32); } else { sb(0); }
+    }
+    at = (at + n) + 3;
+    i = i + 1;
+  }
+  i = 0;
+  while i < NW { sigtype(WORK[i]); i = i + 1; }
+  sb(96); sb(0); sb(0);
+  if WFV == 1 { sb(96); sb(3); sb(TV128); sb(TV128); sb(TV128); sb(1); sb(TV128); }
+  section(1, 0);
+  // imports
+  sbu(hosts);
+  at = 0;
+  i = 0;
+  while i < HOSTN {
+    var n: i64 = 0;
+    while HOSTF[at + n] != ' ' { n = n + 1; }
+    if WHU[i] > 0 {
+      sb(22);
+      var k: i64 = 0;
+      while k < 22 { sb(HOSTM[k]); k = k + 1; }
+      sbu(n);
+      k = 0;
+      while k < n { sb(HOSTF[at + k]); k = k + 1; }
+      sb(0); sbu(WHU[i]);
+    }
+    while HOSTF[at] != ',' { at = at + 1; }
+    at = at + 1;
+    i = i + 1;
+  }
+  section(2, 0);
+  // functions, by type
+  sbu(count);
+  i = 0;
+  while i < count { sbu((hosts + 1) + i); i = i + 1; }
+  section(3, 0);
+  // the table for invoke: function f is at f + 1
+  sb(1); sb(112); sb(0); sbu(NF + 1);
+  section(4, 0);
+  let pages: i64 = ((BEND + PAYN) + 131071) / 65536;
+  if pages > 65536 { P = NT - 1; fail(22); }
+  sb(1); sb(0); sbu(pages);
+  section(5, 0);
+  sb(2);
+  sb(6); sb('m'); sb('e'); sb('m'); sb('o'); sb('r'); sb('y'); sb(2); sb(0);
+  sb(6); sb('_'); sb('s'); sb('t'); sb('a'); sb('r'); sb('t'); sb(0); sbu(start);
+  section(7, 0);
+  var n: i64 = 0;
+  i = 0;
+  while i < NF { n = n + WTB[i]; i = i + 1; }
+  sbu(n);
+  i = 0;
+  while i < NF { if WTB[i] == 1 { sb(0); sb(65); sbs(i + 1); sb(11); sb(1); sbu(FAD[i]); } i = i + 1; }
+  section(9, 0);
+  sbu(count);
+  section(10, CN0);
+  put_all(1, CN0);
+  // data; the payload is put behind the file
+  var dn: i64 = DN;
+  while dn > 0 { if DATA[dn - 1] != 0 { n = dn; dn = 0; } else { dn = dn - 1; n = 0; } }
+  if PAYN > 0 { sb(2); } else { sb(1); }
+  sb(0); sb(65); sbs(DBASE); sb(11); sbu(n);
+  i = 0;
+  while i < n { sb(DATA[i]); i = i + 1; }
+  if PAYN > 0 { sb(0); sb(65); sbs(((PBASE & 4294967295) ^ 2147483648) - 2147483648); sb(11); sbu(PAYN); }
+  section(11, PAYN);
+}
