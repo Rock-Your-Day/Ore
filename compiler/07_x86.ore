@@ -59,13 +59,15 @@ fn modmem(reg: i64, n: i64) {
 fn hi(r: i64) -> i64 { if r < 0 { return 0; } return (r >> 3) & 1; }
 // Legacy encoding. w: 1 = 64-bit; two = 1 for the 0F map; force = REX needed for byte registers
 fn opr(w: i64, two0: i64, opc: i64, reg: i64, rm: i64) {
-  e1(((64 + (w * 8)) + (hi(reg) * 4)) + hi(rm));
+  let x: i64 = ((w * 8) + (hi(reg) * 4)) + hi(rm);
+  if ((x > 0) || (two0 == 1)) || ((opc & 1) == 0) { e1(64 + x); }       // an odd one works on no byte registers
   if two0 == 1 { e1(15); }
   e1(opc);
   e1((192 + ((reg & 7) * 8)) + (rm & 7));
 }
 fn opm(w: i64, two0: i64, opc: i64, reg: i64) {
-  e1((((64 + (w * 8)) + (hi(reg) * 4)) + (hi(MXR) * 2)) + hi(MBR));
+  let x: i64 = (((w * 8) + (hi(reg) * 4)) + (hi(MXR) * 2)) + hi(MBR);
+  if (x > 0) || ((opc & 1) == 0) { e1(64 + x); }        // odd ones work on no byte registers
   if two0 == 1 { e1(15); }
   e1(opc);
   modmem(reg, 1);
@@ -234,14 +236,15 @@ fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
       if (k >= (0 - 128)) && (k < 128) { opr(OPW, 0, 131, ext, q); e1(k & 255); }
       else { opr(OPW, 0, 129, ext, q); e4(k); }
       done(d, q);
+      setflags(d, q, ext);
       return;
     }
   }
-  if VK[b] == 0 { if VLOC[b] >= 100 { rto(q, a); slot(b); opm(OPW, 0, opc + 2, q); done(d, q); return; } }
+  if VK[b] == 0 { if VLOC[b] >= 100 { rto(q, a); slot(b); opm(OPW, 0, opc + 2, q); done(d, q); setflags(d, q, ext); return; } }
   let y: i64 = ri(b, 1);
   let x: i64 = ri(a, 0);
   if q == y {
-    if comm { opr(OPW, 0, opc, x, q); done(d, q); return; }
+    if comm { opr(OPW, 0, opc, x, q); done(d, q); setflags(d, q, ext); return; }
     movr(0, x);
     opr(OPW, 0, opc, y, 0);
     movr(q, 0);
@@ -251,6 +254,12 @@ fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
   movr(q, x);
   opr(OPW, 0, opc, y, q);
   done(d, q);
+  setflags(d, q, ext);
+}
+fn setflags(d: i64, q: i64, ext: i64) {
+  // the flags now tell about q. After a sum or difference that may overflow, and for 32 bits, only whether it is 0
+  if VLOC[d] != q { return; }
+  if ((ext == 0) || (ext == 5)) || (OPW == 0) { flags(q, 1); } else { flags(q, 0); }
 }
 fn addop(d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
@@ -341,8 +350,49 @@ fn divop(o: i64, d: i64, a: i64, b: i64) {
   if o == O_DIV { movr(q, 0); } else { movr(q, 2); }
   done(d, q);
 }
+global FLR: i64;           // the flags are those of the value in this register, if FLC is the current place
+global FLC: i64;
+global FLK: i64;           // 1 = for == and != only
+fn flags(q: i64, k: i64) { FLR = q; FLC = CN0; FLK = k; }
+fn before0(i: i64) -> i64 {
+  // the instruction that comes right before i
+  var j: i64 = i - 1;
+  while j >= 0 { if IO[j] != O_NOP { return j; } j = j - 1; }
+  return 0 - 1;
+}
+fn after0(i: i64) -> i64 {
+  var j: i64 = i + 1;
+  while j < NI { if IO[j] != O_NOP { return j; } j = j + 1; }
+  return 0 - 1;
+}
+fn bitsonly(p: i64, i: i64) -> bool {
+  // is the result of p, a & b, only compared with 0 by the next instruction i?
+  if (p < 0) || (i < 0) { return 1 == 0; }
+  if (IO[p] != O_AND) || ((IX[p] != (0 - 2)) || (IX[i] != (0 - 2))) { return 1 == 0; }
+  if (IO[i] != O_BRC) && (IO[i] != O_TRC) { return 1 == 0; }
+  if (IA[i] != ID[p]) || (ID[i] > C_NE) { return 1 == 0; }
+  if (IT[i] != Y_I64) || (VK[IB[i]] != 1) { return 1 == 0; }
+  if (VLO[IB[i]] != 0) || ((VS0[ID[p]] != p) || (VE0[ID[p]] != i)) { return 1 == 0; }
+  if (VK[IA[p]] == 1) || (VLOC[ID[p]] < 0) { return 1 == 0; }
+  if VK[IB[p]] == 1 { return (VLO[IB[p]] >= 0) && (VLO[IB[p]] < 2147483648); }
+  return IT[p] == Y_I64;
+}
 fn cmpof(i: i64) {
   // compares the operands of instruction i
+  let p: i64 = before0(i);
+  if bitsonly(p, i) {
+    let x: i64 = ri(IA[p], 0);
+    if VK[IB[p]] == 0 { opr(1, 0, 133, ri(IB[p], 1), x); }
+    else if VLO[IB[p]] < 128 { opr(0, 0, 246, 0, x); e1(VLO[IB[p]]); }
+    else { opr(0, 0, 247, 0, x); e4(VLO[IB[p]]); }
+    return;
+  }
+  if ((FLC == CN0) && (IX[i] == (0 - 2))) && ((IO[i] == O_BRC) || (IO[i] == O_TRC)) {
+    let v: i64 = IA[i];
+    if (VK[v] == 0) && (VK[IB[i]] == 1) {
+      if (VLOC[v] == FLR) && (VLO[IB[i]] == 0) { if (ID[i] <= C_NE) || ((FLK == 0) && (ID[i] <= C_GE)) { return; } }
+    }
+  }
   if IX[i] == (0 - 2) { cmp(IA[i], IB[i]); return; }
   let a: i64 = IA[i];
   if VK[a] == 0 { if VLOC[a] < 100 { mem(IX[i], IY[i], IZ[i]); opm(1, 0, 59, VLOC[a]); return; } }
@@ -439,7 +489,8 @@ fn x_epilogue() {
     if USED[r] == 1 { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k; opm(1, 0, 139, r); k = k + 8; }
     r = r + 1;
   }
-  if FRAME > 0 { opr(1, 0, 129, 0, 4); e4(FRAME); }
+  if (FRAME > 0) && (FRAME < 128) { opr(1, 0, 131, 0, 4); e1(FRAME); }
+  else if FRAME > 0 { opr(1, 0, 129, 0, 4); e4(FRAME); }
   e1(195);
 }
 fn x_float(i: i64) {
@@ -889,6 +940,7 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_ADD { addop(d, a, b); }
   else if o == O_SUB { alu(41, 5, d, a, b, 1 == 0); }
+  else if (o == O_AND) && bitsonly(i, after0(i)) { }
   else if o == O_AND { alu(33, 4, d, a, b, 1 == 1); }
   else if o == O_OR { alu(9, 1, d, a, b, 1 == 1); }
   else if o == O_XOR { alu(49, 6, d, a, b, 1 == 1); }
@@ -914,7 +966,8 @@ fn x_ins(i: i64, f: i64) {
     movr(rd(d, q), q);
     done(d, q);
   }
-  else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
+  else if o == O_LABEL { mark(k, 0); FLC = 0 - 1; }
+  else if o == O_LOOP { mark(k, inmost(i)); FLC = 0 - 1; }
   else if o == O_BR { if no(nextis(i, k)) { e1(233); fixup(k); } }
   else if o == O_BRC { x_branch(i); }
   else if o == O_TRC { cmpof(i); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
@@ -943,7 +996,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_PAUSE { e2(243, 144); }
   else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
   else if o == O_RET { x_epilogue(); }
-  else if o == O_SYS { e1(232); e4(SYSAD - (CN0 + 4)); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
+  else if o == O_SYS { callto(0 - 1); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
   else if o == O_OUTB { rto(2, a); rto(0, b); e1(238); }
   else if o == O_INB { rto(2, a); e1(236); let q: i64 = rd(d, 0); opr(0, 1, 182, q, 0); done(d, q); }
   else if (o >= O_TCFG) && (o <= O_TREL) { x_tile(o, i); }
@@ -955,16 +1008,21 @@ fn stacklow() -> i64 {
 }
 fn x_fn(f: i64) {
   NFX = 0;
+  FLC = 0 - 1;
   GEND = 0;
   NTR = 0;
-  while (CN0 & 15) != 0 { e1(204); }
+  NLE = 0;
+  while (CN0 & 31) != 0 { e1(204); }
+  let start: i64 = CN0;
+  let call0: i64 = NCX;
   FAD[f] = CN0;
   SPB = NOUT * 8;
   FRAME = SPB + (NSPILL * 8);
   var r: i64 = 0;
   while r < 16 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
   if FRAME > 65000 { P = FTK[f]; fail(22); }
-  if FRAME > 0 { opr(1, 0, 129, 5, 4); e4(FRAME); }
+  if (FRAME > 0) && (FRAME < 128) { opr(1, 0, 131, 5, 4); e1(FRAME); }
+  else if FRAME > 0 { opr(1, 0, 129, 5, 4); e4(FRAME); }
   if OSV == 1 {
     // no guard page here: compare rsp with the limit
     opr(1, 0, 129, 7, 4);
@@ -988,7 +1046,7 @@ fn x_fn(f: i64) {
       i = n;
       while i < NTR {
         if TRF[i] == g {
-          LAB[TRK[i]] = CN0;
+          mark(TRK[i], 0);
           // no room left on the main stack: the message starts again from the top
           if (TRC[i] >> 24) == R_STACK { e1(188); e4(BEND - 65600); }
           movi(1, TRC[i]);
@@ -997,7 +1055,7 @@ fn x_fn(f: i64) {
         }
         i = i + 1;
       }
-      LAB[common] = CN0;
+      mark(common, 0);
       // rt_trap(code, function name, name length) never returns
       opr(1, 0, 131, 5, 4); e1(40);
       movi(2, DBASE + FNS[g]);
@@ -1006,6 +1064,5 @@ fn x_fn(f: i64) {
     }
     n = n + 1;
   }
-  i = 0;
-  while i < NFX { patch4(FXS[i], LAB[FXL[i]] - (FXS[i] + 4)); i = i + 1; }
+  relax(start, call0);
 }

@@ -110,6 +110,77 @@ fn isexit(i0: i64, l: i64) -> i64 {
   }
   return 0 - 1;
 }
+global LVP: [i64: 60000];  // where a label is, and how many instructions go there
+global LBR: [i64: 60000];
+fn goesout(i0: i64) -> i64 {
+  // the branch at i0 jumps over a block with calls that ends the function and is entered nowhere else: its end, or -1
+  let e: i64 = LVP[IK[i0]] - 1;
+  if (e <= (i0 + 1)) || ((IO[e] != O_RET) && (IO[e] != O_TRAP)) { return 0 - 1; }
+  var calls: bool = 1 == 0;
+  var ok: bool = 1 == 1;
+  var j: i64 = i0 + 1;
+  while j <= e {
+    let o: i64 = IO[j];
+    if (o == O_CALL) || (o == O_CALLI) { calls = 1 == 1; }
+    if ((o == O_BR) || (o == O_BRC)) || (o == O_KBR) {
+      if (LVP[IK[j]] <= i0) || (LVP[IK[j]] > e) { ok = 1 == 0; } else { LBR[IK[j]] = LBR[IK[j]] - 1; }
+    }
+    j = j + 1;
+  }
+  j = i0 + 1;
+  while j <= e { if (IO[j] == O_LABEL) && (LBR[IK[j]] > 0) { ok = 1 == 0; } j = j + 1; }
+  j = i0 + 1;
+  while j <= e { if ((IO[j] == O_BR) || (IO[j] == O_BRC)) || (IO[j] == O_KBR) { LBR[IK[j]] = LBR[IK[j]] + 1; } j = j + 1; }
+  if ok && calls { return e; }
+  return 0 - 1;
+}
+fn leaving() {
+  // Blocks with calls that end the function move out of all loops: calls cost the values around them their registers
+  loops();
+  if (NOL == 0) || (NI > (MAXI - 1000)) { return; }
+  var i: i64 = 0;
+  while i < NLAB { LVP[i] = 0 - 1; LBR[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if (o == O_LABEL) || (o == O_LOOP) { LVP[IK[i]] = i; }
+    if ((o == O_BR) || (o == O_BRC)) || (o == O_KBR) { LBR[IK[i]] = LBR[IK[i]] + 1; }
+    i = i + 1;
+  }
+  NCD = 0;
+  NJ = 0;
+  i = 0;
+  while i < NI {
+    var next: i64 = i + 1;
+    var e: i64 = 0 - 1;
+    if (IO[i] == O_BRC) && ((OLI[i] >= 0) && (NCD < 250)) { e = goesout(i); }
+    if e > 0 {
+      CDA[NCD] = i + 1; CDZ[NCD] = e; CDB[NCD] = label();
+      jput(O_BRC, IT[i], opposite(i), IA[i], IB[i], IC[i], CDB[NCD], i);
+      NCD = NCD + 1;
+      next = e + 1;
+    }
+    else { jcopy(i); }
+    if (IO[i] == O_ENDL) && (NCD > 0) {
+      if OLI[i] < 0 { fail(22); }
+      if OLP[OLI[i]] < 0 {
+        let over: i64 = label();
+        jput(O_BR, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, over, i);
+        var k: i64 = 0;
+        while k < NCD {
+          jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, CDB[k], i);
+          var j: i64 = CDA[k];
+          while j <= CDZ[k] { jcopy(j); j = j + 1; }
+          k = k + 1;
+        }
+        NCD = 0;
+        jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, over, i);
+      }
+    }
+    i = next;
+  }
+  jdone();
+}
 fn tally(i: i64, n: i64) {
   // counts what instruction i reads n times
   if IA[i] >= 0 { UCT[IA[i]] = UCT[IA[i]] + n; }
@@ -836,11 +907,32 @@ fn sameval(a: i64, b: i64) -> bool {
 }
 fn beside(j: i64, i: i64) -> bool {
   // does store j leave the element that load i reads as it is?
-  if (IB[j] >= 0) || (IB[i] >= 0) { return 1 == 0; }
+  if no(sameval(IB[j], IB[i])) || ((IK[j] & 15) != (IK[i] & 15)) { return 1 == 0; }
   if (IA[j] != IA[i]) || (IO[j] != O_ST) { return 1 == 0; }
   let p: i64 = IK[j] >> 4;
   let q: i64 = IK[i] >> 4;
   return ((p + esize(IT[j])) <= q) || ((q + esize(IT[i])) <= p);
+}
+fn whole(t: i64) -> bool { return ((t == Y_I64) || (t == Y_F64)) || ((t == Y_F32) || (t == Y_VF)); }
+fn stored(i: i64) -> i64 {
+  // the store that has put into memory what load i reads, if the value is still there; or -1
+  if no(whole(IT[i])) { return 0 - 1; }
+  var j: i64 = i - 1;
+  while (j >= 0) && (j > (i - 100)) {
+    let q: i64 = IO[j];
+    if ((q == O_LABEL) || (q == O_LOOP)) || ((q == O_ENDL) || ends_(q)) { return 0 - 1; }
+    if no(isplain(q)) && (q != O_BRC) { return 0 - 1; }
+    if q == O_ST {
+      if ((IT[j] == IT[i]) && (IK[j] == IK[i])) && (sameval(IA[j], IA[i]) && sameval(IB[j], IB[i])) {
+        if no(unchanged(IC[j], j, i)) || (VC[IC[j]] != VC[ID[i]]) { return 0 - 1; }
+        return j;
+      }
+      if no(beside(j, i)) { return 0 - 1; }
+    }
+    if hasd(q) { if (ID[j] == IA[i]) || (ID[j] == IB[i]) { return 0 - 1; } }
+    j = j - 1;
+  }
+  return 0 - 1;
 }
 fn earlier(i: i64) -> i64 {
   // an instruction that has just done what i does, with the same operands, or -1
@@ -866,9 +958,41 @@ fn again(j: i64, i: i64) -> i64 {
   if (VM[ID[j]] != 0) || ((DCT[ID[j]] != 1) || (VC[ID[j]] != VC[ID[i]])) { return 0 - 1; }
   return j;
 }
+global LMN: [i64: 60000];  // the first jump forward to a label
+fn passed(i: i64) -> bool {
+  // has every way to check i passed the same check or a test that says the same, with the same values?
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  if no((VK[a] == 1) || (DCT[a] == 1)) || no((VK[b] == 1) || (DCT[b] == 1)) { return 1 == 0; }
+  var first: i64 = i;                  // the first jump into what lies between
+  var j: i64 = i - 1;
+  while (j >= 0) && (j > (i - 4000)) {
+    let o: i64 = IO[j];
+    if (o == O_LABEL) || (o == O_LOOP) { if LMN[IK[j]] < first { first = LMN[IK[j]]; } }
+    else if ((o == O_TRC) || (o == O_BRC)) && (first > j) {
+      if (sameval(IA[j], a) && sameval(IB[j], b)) && (isflt(IT[j]) == isflt(IT[i])) {
+        if (o == O_TRC) && (ID[j] == ID[i]) { return 1 == 1; }
+        if ((o == O_BRC) && no(isflt(IT[j]))) && (ID[j] == ID[i]) { return 1 == 1; }
+      }
+    }
+    j = j - 1;
+  }
+  return 1 == 0;
+}
+fn entries() {
+  var i: i64 = 0;
+  while i < NLAB { LMN[i] = MAXI; i = i + 1; }
+  i = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if ((o == O_BR) || (o == O_BRC)) || (o == O_KBR) { if i < LMN[IK[i]] { LMN[IK[i]] = i; } }
+    i = i + 1;
+  }
+}
 fn repeats() {
   // a result that is still there is used again; a check that has just been passed is passed again
   definitions();
+  entries();
   var i: i64 = 0;
   while i < NVR { RNM[i] = 0 - 1; i = i + 1; }
   i = 0;
@@ -877,13 +1001,22 @@ fn repeats() {
     IA[i] = standsfor(IA[i]);
     if o != O_LOOP { IB[i] = standsfor(IB[i]); }
     IC[i] = standsfor(IC[i]);
-    if ((o >= O_ADD) && (o <= O_LASTPURE)) || (o == O_TRC) {
+    if o == O_LD {
+      let s: i64 = stored(i);
+      if s >= 0 {
+        let c: i64 = IC[s];
+        if ((VM[ID[i]] == 0) && (DCT[ID[i]] == 1)) && ((VK[c] == 1) || ((VM[c] == 0) && (DCT[c] == 1))) { RNM[ID[i]] = c; IO[i] = O_NOP; }
+        else { IO[i] = O_MOV; IA[i] = c; IB[i] = 0 - 1; IK[i] = 0; }
+      }
+    }
+    if ((IO[i] >= O_ADD) && (o <= O_LASTPURE)) || (o == O_TRC) {
       let d: i64 = ID[i];
       var ok: bool = o == O_TRC;
       if no(ok) { ok = (VM[d] == 0) && (DCT[d] == 1); }
       if ok {
         let j: i64 = earlier(i);
         if j >= 0 { if o != O_TRC { RNM[d] = ID[j]; } IO[i] = O_NOP; }
+        else if o == O_TRC { if passed(i) { IO[i] = O_NOP; } }
       }
     }
     i = i + 1;
@@ -923,7 +1056,31 @@ fn source(v: i64, i: i64) -> i64 {
   if IB[j] >= 0 { if no(unchanged(IB[j], j, i)) { return 0 - 1; } }
   return j;
 }
+fn constright() {
+  // a constant belongs on the right side of a comparison
+  var i: i64 = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if ((o == O_BRC) || (o == O_TRC)) || (o == O_SET) {
+      if no(isflt(IT[i])) && ((VK[IA[i]] == 1) && (VK[IB[i]] == 0)) {
+        let k: i64 = VLO[IA[i]];
+        var c: i64 = ID[i];
+        if o == O_SET { c = IK[i]; }
+        var r: i64 = IA[i];
+        if c == C_LT { c = C_GT; } else if c == C_GT { c = C_LT; }
+        else if c == C_LE { c = C_GE; } else if c == C_GE { c = C_LE; }
+        else if (c == C_ULT) || (c == C_UGE) {
+          // k < x is x >= k + 1, except for the highest k
+          if k == (0 - 1) { r = 0 - 1; } else { r = kc(k + 1); c = c ^ 1; }
+        }
+        if r >= 0 { IA[i] = IB[i]; IB[i] = r; if o == O_SET { IK[i] = c; } else { ID[i] = c; } }
+      }
+    }
+    i = i + 1;
+  }
+}
 fn sources() {
+  constright();
   var i: i64 = 0;
   while i < NI { IX[i] = 0 - 2; i = i + 1; }
   if ARCHV != 0 { return; }
@@ -950,6 +1107,7 @@ fn sources() {
 }
 fn optimize() {
   jumps();
+  leaving();
   vectorize();
   halves();
   into();

@@ -706,8 +706,12 @@ fn wbuild(l: i64) {
   let a: i64 = OLA[l];
   let z: i64 = OLZ[l];
   let plain: i64 = label();
-  let tail: bool = wmasks();
+  var tail: bool = wmasks();
   var i: i64 = a + 1;
+  // the last few rounds with a mask: not for stores of so few elements, as reading them soon after would have to wait
+  var few: bool = 1 == 0;
+  while i < z { if (IO[i] == O_ST) && (WN < 16) { tail = 1 == 0; few = WN > 4; } i = i + 1; }
+  i = a + 1;
   NSP = 0;
   // where the first round is that would stop the program
   var top: i64 = WH;
@@ -735,6 +739,7 @@ fn wbuild(l: i64) {
   let n: i64 = jnew(O_SUB, Y_I64, 0, top, WI, 0, a);
   var least: i64 = WN;
   if tail { least = WN / 2; }
+  else if few { least = WN * 2; }
   jput(O_BRC, Y_I64, C_ULT, n, kc(least), 0 - 1, plain, a);
   if NPR > 0 {
     wrange(top, plain, a);
