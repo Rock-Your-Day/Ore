@@ -1,0 +1,28 @@
+// Floats two at a time: fields next to each other, divisions and roots of different steps, places that may be the same,
+// loops without rounds, results that are stored several times
+//= 4600890637725127620 4607794012690351372 4611686092565683115 4415259934720 4415262165502 4431267239876 4430473699851 4448345166405 4448009218004 4447983715555 4452341739100 4479876431701 4410160407881 4437616404902 4442126267325 4442586792530 4438835535212 4422516581939 4423637823502 4419275618245 4405029904328 4404825148782 4400790910252 4400442884786 4400442884786 4402582457278 4398075564953 4395750005927 8629468369880350022
+struct P { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64 }
+fn pull[r](b: [P]@r, dt: f64) {
+  for i in 0..len(b) { for j in (i + 1)..len(b) {
+    let dx: f64 = b[i].x - b[j].x; let dy: f64 = b[i].y - b[j].y; let dz: f64 = b[i].z - b[j].z;
+    let d: f64 = ((dx * dx) + (dy * dy)) + (dz * dz); let g: f64 = dt / (d * sqrt(d));
+    b[i].vx = b[i].vx - (dx * (b[j].m * g)); b[i].vy = b[i].vy - (dy * (b[j].m * g)); b[i].vz = b[i].vz - (dz * (b[j].m * g));
+    b[j].vx = b[j].vx + (dx * (b[i].m * g)); b[j].vy = b[j].vy + (dy * (b[i].m * g)); b[j].vz = b[j].vz + (dz * (b[i].m * g));
+  } }
+  for i in 0..len(b) { b[i].x = b[i].x + (dt * b[i].vx); b[i].y = b[i].y + (dt * b[i].vy); b[i].z = b[i].z + (dt * b[i].vz); }
+}
+fn four(x: f64) -> f64 { region r { let b: [P]@r = new(r, [P], 4); for i in 0..4 { let q: f64 = f64(i) + x; b[i] = P(q, q * q, 1.0 / q, 0.1, -0.1, 0.2, 2.0 - (q / 9.0)); } for k in 0..50 { pull(b, 0.01); } return (b[0].x + (b[1].vy * 3.0)) + (b[3].z - b[2].vx); } }
+fn same[r](a: [f64]@r, i: i64, j: i64) -> f64 {
+  a[i] = a[j] + 1.0; a[i + 1] = a[j + 1] + 1.0; let x: f64 = a[2] * a[2]; let y: f64 = a[3] * a[3]; a[j] = x / a[i]; a[j + 1] = y / a[i + 1];
+  a[4] = sqrt(a[i]); a[5] = sqrt(a[j] + 2.0); return (x + y) + (a[i] / a[4]);
+}
+fn turn(n: i64) -> f64 { var a: f64 = 1.0; var b: f64 = 2.0; for i in 0..n { let t: f64 = (a * 0.5) - (b * 0.25); b = (b * 0.5) + (a * 0.25); a = t + 1.0; } return a / b; }
+fn main() -> i64 uses write {
+  region r {
+    print_int(bits(four(0.5))); print(" "); print_int(bits(four(1.25))); print(" "); print_int(bits(turn(20))); print(" ");
+    let a: [f64]@r = new(r, [f64], 8); for i in 0..8 { a[i] = f64(i) * 1.5; }
+    for i in 0..5 { for j in 0..5 { print_int(bits(same(a, i, j)) >> 20); print(" "); } }
+    var t: i64 = 0; for i in 0..8 { t = (t * 31) + bits(a[i]); } print_int(t); print("\n");
+  }
+  return 0;
+}

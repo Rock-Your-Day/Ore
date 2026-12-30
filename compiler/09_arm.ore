@@ -263,6 +263,9 @@ fn a_vx(i: i64) {
     else if k == X_LSHR { a3(1862272000, q, x, 128 - m); }
     else if k == X_I2F { a3(1315035136, q, x, 0); }
     else if k == X_F2I { a3(1323415552, q, x, 0); }
+    else if k == X_LOW { a_fmov(q, x, 3); }
+    else if k == X_HIGH { a3(1578632192, q, x, 0); }                 // dup d, v.d[1]
+    else if k == X_JOIN { a3(1321220096, q, x, a_rf(IB[i], F2)); }   // zip1 v.2d
     else {
       let y: i64 = a_rf(IB[i], F2);
       if k == X_ADD { a3(1323336704, q, x, y); }

@@ -64,6 +64,7 @@ fn slotfor(v: i64) {
   // the first slots that are free from the start to the end of v
   var n: i64 = 1;
   if (VC[v] == 2) || (VC[v] == 4) { n = VLV / 2; }
+  if VC[v] == 5 { n = 2; }
   var s: i64 = 0;
   var k: i64 = 0;
   while k < n {

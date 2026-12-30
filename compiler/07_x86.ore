@@ -140,7 +140,7 @@ fn rd(v: i64, s: i64) -> i64 {
 fn done(v: i64, r: i64) { if VLOC[v] >= 100 { slot(v); opm(1, 0, 137, r); } }
 // Float operands; l = vector length code of the class
 fn vl(c: i64) -> i64 { if (c != 2) && (c != 4) { return 0; } if VLV == 16 { return 2; } return 1; }
-fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } if c == 4 { return PS66 + 8; } return PS0; }
+fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } if c >= 4 { return PS66 + 8; } return PS0; }
 fn fmovr(d: i64, a: i64, c: i64) { if d != a { vr(PS0, vl(c), 40, d, 0, a); } }
 fn fconst(s: i64, b: i64, c: i64) {
   if (b == 0) && (s < 8) { vr(PS0, 0, 87, s, s, s); }
@@ -152,7 +152,7 @@ fn rf(v: i64, s: i64) -> i64 {
   if VLOC[v] >= 100 { slot(v); vm(fps(c), vl(c), 16, s, 0, esize0(c)); return s; }
   return VLOC[v] - 32;
 }
-fn esize0(c: i64) -> i64 { if c == 1 { return 4; } if c == 3 { return 8; } return VLV * 4; }
+fn esize0(c: i64) -> i64 { if c == 1 { return 4; } if c == 3 { return 8; } if c == 5 { return 16; } return VLV * 4; }
 fn rfd(v: i64, s: i64) -> i64 {
   if (VLOC[v] >= 100) || (VLOC[v] < 0) { return s; }
   return VLOC[v] - 32;
@@ -697,6 +697,16 @@ fn x_vx(i: i64) {
     return;
   }
   let q: i64 = rfd(d, 0);
+  if (VC[d] == 5) || (k >= X_JOIN) {
+    // pairs: vunpcklpd, vunpckhpd
+    let x: i64 = rf(a, 1);
+    if k == X_LOW { fmovr(q, x, 3); }
+    else if k == X_HIGH { vr(PS66 + 8, 0, 21, q, x, x); }
+    else if k == X_JOIN { vr(PS66 + 8, 0, 20, q, x, rf(IB[i], 2)); }
+    else { vr(PS66 + 8, 0, 20, q, x, x); }
+    fdone(d, q);
+    return;
+  }
   if k <= X_MAX {
     let x: i64 = rf(a, 1);
     if (k >= X_SHL) && (k <= X_LSHR) {
@@ -777,6 +787,8 @@ fn x_wmem(i: i64) {
   var q: i64 = 0;
   if IO[i] == O_WST { q = rf(IC[i], 0); } else { q = rfd(ID[i], 0); }
   mem(IA[i], IB[i], IK[i]);
+  if IO[i] == O_WST { if VC[IC[i]] == 5 { vm(PS66 + 8, 0, 17, q, 0, 16); return; } }
+  else if VC[ID[i]] == 5 { vm(PS66 + 8, 0, 16, q, 0, 16); fdone(ID[i], q); return; }
   if IT[i] > 63 { EVM = 1; if IO[i] == O_WLD { EVM = 129; } }
   if IO[i] == O_WST {
     if t == Y_F32 { vm(PS0, l, 17, q, 0, VLV * 4); }
