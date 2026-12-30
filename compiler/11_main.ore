@@ -28,6 +28,7 @@ fn layout() {
   BEND = align(BBASE + BSSN, 4096) + STACK;
   if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
   PBASE = align(BEND, 4096);
+  if OSV == 3 { IDATA = PBASE; PBASE = IDATA + IDSIZE; }
   // the large ones come last, so that most addresses fit into an instruction
   var i: i64 = 0;
   var at: i64 = BBASE;
@@ -176,9 +177,10 @@ fn main() -> i64 uses read, write {
   let clen: i64 = align(CN0, 4096);
   if OSV == 1 { finish_info(clen); }
   let dlen: i64 = align(DN, 4096);
-  header(clen, dlen);
+  if OSV == 3 { w_header(clen, dlen); } else { header(clen, dlen); }
   put_all(0, 4096);
   put_all(1, clen);
   put_all(2, dlen);
+  if OSV == 3 { put_all(3, IDSIZE); }
   return 0;
 }

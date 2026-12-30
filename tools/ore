@@ -11,6 +11,7 @@
 # the first FILE. A package whose files changed since it was added is refused.
 #
 # TARGET: "x86_avx512 linux" (default if the CPU has it), "x86_avx2 linux", "arm64 linux", "riscv64 linux", "wasm wasi",
+#         "x86_avx2 windows", "x86_avx512 windows",
 #         "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "spirv"
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,7 +46,7 @@ esac; done
 [ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first"
 [ $# -gt 0 ] || die "no source file"
 [ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
-tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi fmt "
+tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi windows fmt "
 file() { echo "//@+$1"; cat "$1"; echo; }
 uses() { sed -n 's/^use \([a-z0-9_, ]*\);.*$/\1/p' "$1" | tr ',' ' '; }
 load() {
@@ -67,7 +68,7 @@ load() {
   n=$1; shift 3; packages="$packages package $n $(($(wc -c < "$tmp.one"))) $*;"
 }
 # files up to '--' are the program, the rest are its arguments
-: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/bare.ore" "$root/lib/wasi.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
+: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/bare.ore" "$root/lib/wasi.ore" "$root/lib/windows.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
 while [ $# -gt 0 ]; do
   f=$1; shift; [ "$f" != -- ] || break
   [ -f "$f" ] || die "no such file: $f"
@@ -93,6 +94,8 @@ if [ "$target" != spirv ]; then       # and at the same place in the first secti
   [ "$need" = "$have" ] || die "the program declares a payload of $need bytes but was given $have"
 fi
 [ -z "$payload" ] || cat "$payload" >> "$tmp"
+# sections of Windows programs are multiples of 512 bytes
+[ -z "$payload" ] || case $target in *windows) head -c $(((512 - have % 512) % 512)) /dev/zero >> "$tmp";; esac
 chmod +x "$tmp"; mv "$tmp" "$out"
 [ "$cmd" != run ] || [ "$target" != "wasm wasi" ] || exec node "$root/tools/wasm.mjs" "$out" "$@"
 [ "$cmd" != run ] || { case $out in /*) exec "$out" "$@";; *) exec "./$out" "$@";; esac; }

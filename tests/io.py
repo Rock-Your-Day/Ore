@@ -146,7 +146,7 @@ def target(t):
         s.close(); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"200", b"404", b"200", b"200"], f"{t}: four requests on one connection, {cut} bytes at a time", r)
     two = [b"Content-Length: 5\r\nContent-Length: 6\r\n", b"Transfer-Encoding: chunked\r\n", b"Content-Length : 5\r\n", b" Content-Length: 5\r\n", b"Content-Length: +5\r\n", b"Content-Length: 5, 5\r\n", b"Content-Length:\r\n", b"Content-Length: 99999999999999999999\r\n", b"Content-Length: 70000\r\n", b"no colon\r\n"]
     got = [raw(b"GET / HTTP/1.1\r\n" + h + b"\r\n" + b"12345") for h in two]; ok(all(g[9:10] in b"45" and g.count(b"HTTP/1.1") == 1 for g in got), f"{t}: {len(two)} unclear requests refused", got)
-    evil = [b"/../secret.txt", b"/sub/../../secret.txt", b"/..%2fsecret.txt", b"/%2e%2e/secret.txt", b"/.git/config", b"//etc/passwd", b"/sub/..\0", b"secret.txt", b"/./../secret.txt", b"/..\\secret.txt", d.encode() + b"/secret.txt", b""]
+    evil = [b"/../secret.txt", b"/sub/../../secret.txt", b"/..%2fsecret.txt", b"/%2e%2e/secret.txt", b"/.git/config", b"//etc/passwd", b"/sub/..\0", b"secret.txt", b"/./../secret.txt", b"/..\\secret.txt", b"/con", b"/sub/nul", b"/com1.txt", d.encode() + b"/secret.txt", b""]
     got = [get(e) for e in evil]; ok(all(g.startswith(b"HTTP/1.1 4") and b"secret" not in g for g in got), f"{t}: {len(evil)} ways out of the directory refused", got)
     rnd = random.Random(2); junk = [rnd.randbytes(rnd.randrange(1, 6000)) + b"\n" for _ in range(200)]
     ok(all(not g or g.startswith(b"HTTP/1.1 4") for g in map(raw, junk)) and p.poll() is None, f"{t}: 200 junk requests")

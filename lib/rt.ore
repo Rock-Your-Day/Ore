@@ -2,7 +2,7 @@
 // Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
 // Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
 const RT_CORES: i64 = 128;      // threads at most, the main one included
-global RT_HEAP: [i64: (((HEAP_BYTES / 8) * i64(OS != 1)) + 1)];      // bare machines use all the memory there is
+global RT_HEAP: [i64: (((HEAP_BYTES / 8) * i64((OS & 1) == 0)) + 1)];      // bare machines use all the memory there is, and Windows is asked for it
 global RT_TOP: i64;             // bytes of the heap handed out so far
 const RT_LARGE: i64 = 10;       // size classes from here on (64 KB) are shared
 global RT_BIG: [i64: 64];       // free blocks of these
@@ -24,6 +24,7 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
     }
     if OS == 1 { bare_start(sp); }
     if OS == 2 { wasi_start(); }
+    if OS == 3 { win_start(); }
   }
   exit(main());
 }
@@ -265,7 +266,7 @@ fn rt_take(n: i64) -> i64 uses sys {
       if busy { rt_lock(addr(RT_JOB) + 640); }
       let size: i64 = (64 << c) + 64;
       var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
-      if OS == 1 { start = RT_FROM; room = RT_ROOM; }
+      if (OS & 1) == 1 { start = RT_FROM; room = RT_ROOM; }
       var k: i64 = 64;
       if (c >= RT_LARGE) || ((RT_TOP + size) > room) { k = max(c, RT_LARGE); if RT_BIG[k] == 0 { k = 64; } }
       if (k == 64) && ((RT_TOP + size) > room) {
@@ -284,6 +285,7 @@ fn rt_take(n: i64) -> i64 uses sys {
       else {
         p = start + RT_TOP;
         RT_TOP = RT_TOP + size;
+        if OS == 3 { if !win_grow(RT_TOP) { if busy { rt_unlock(addr(RT_JOB) + 640); } rt_trap(150994944, 0, 0); } }
         if busy { rt_unlock(addr(RT_JOB) + 640); }
         if (OS == 0) && (size >= 4194304) { rt_large(p, p + size); }
         poke(i64, p + 24, 1);
@@ -305,10 +307,11 @@ fn rt_extend(h: i64, n: i64) -> bool uses sys {
     let busy: bool = RT_JOB[0] != 0;
     if busy { rt_lock(addr(RT_JOB) + 640); }
     var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
-    if OS == 1 { start = RT_FROM; room = RT_ROOM; }
+    if (OS & 1) == 1 { start = RT_FROM; room = RT_ROOM; }
     let top: i64 = start + RT_TOP;
     let by: i64 = (64 << c) - (64 << old);
-    let ok: bool = (((h + 64) + (64 << old)) == top) && ((RT_TOP + by) <= room);
+    var ok: bool = (((h + 64) + (64 << old)) == top) && ((RT_TOP + by) <= room);
+    if ok && (OS == 3) { ok = win_grow(RT_TOP + by); }
     if ok { RT_TOP = RT_TOP + by; poke(i64, h, c); }
     if busy { rt_unlock(addr(RT_JOB) + 640); }
     if ok && (OS == 0) { rt_large(top, top + by); }
@@ -589,7 +592,7 @@ fn rt_lock(w: i64) uses sys {
     while atomic_swap(w, 1) != 0 {
       var k: i64 = 0;
       while (peek(i64, w) != 0) && (k < 200) { pause(); k = k + 1; }
-      if (k == 200) && (OS == 0) { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
+      if (k == 200) && (OS != 1) { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
     }
   }
 }
@@ -719,6 +722,7 @@ fn rt_helper() uses sys {
     }
   }
 }
+fn rt_thread(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 uses sys { raw { if OS == 3 { return win_threads(n, a, b, c); } return syscall(n, a, b, c, d, -1, 0); } }
 fn rt_helpers() -> i64 uses sys {
   raw {
     if RT_JOB[1] > 0 { return RT_JOB[1] - 1; }
@@ -726,23 +730,23 @@ fn rt_helpers() -> i64 uses sys {
     // cores this process may use
     region r {
       let set: [i64]@r = new(r, [i64], 128);
-      let got: i64 = syscall(rt_nr(204, 123), 0, 1024, addr(set));
+      let got: i64 = rt_thread(rt_nr(204, 123), 0, 1024, addr(set), 0);
       var cores: i64 = 0;
       if got > 0 { for i in 0..(min(got, 1024) / 8) { var b: i64 = set[i]; while b != 0 { b = b & (b - 1); cores = cores + 1; } } }
       RT_JOB[1] = 1;
       let all: i64 = RT_STACK * (min(cores, RT_CORES) - 1);
       if all <= 0 { return 0; }
-      var s: i64 = syscall(rt_nr(9, 222), 0, all, 3, 16418, -1, 0);        // mmap: private, no memory reserved
+      var s: i64 = rt_thread(rt_nr(9, 222), 0, all, 3, 16418);        // mmap: private, no memory reserved
       if (s < 0) && (s > -4096) { return 0; }
       RT_JOB[88] = s;
       RT_JOB[89] = s + all;
       while s < RT_JOB[89] {
-        if syscall(rt_nr(10, 226), s, 131072, 0) != 0 { break; }
+        if rt_thread(rt_nr(10, 226), s, 131072, 0, 0) != 0 { break; }
         // the new thread leaves the system-call stub into rt_helper: see 08_entry and 09_arm
         let top: i64 = (s + RT_STACK) - 4096;
         poke(i64, top + 48, entry(rt_helper));
         poke(i64, top + 56, entry(rt_helper));
-        if syscall(rt_nr(56, 220), 331520, top, 0, 0, 0) < 0 { break; }        // clone, sharing everything
+        if rt_thread(rt_nr(56, 220), 331520, top, 0, 0) < 0 { break; }        // clone, sharing everything
         RT_JOB[1] = RT_JOB[1] + 1;
         s = s + RT_STACK;
       }

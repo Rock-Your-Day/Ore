@@ -20,6 +20,11 @@ global MDP: i64;
 global SYSAD: i64;         // code offset of the system-call stub
 global CBASE: i64;         // address of code offset 0
 
+// Windows only, see 08_windows
+global WTHR: i64;           // code offset where new threads start; number 63 stands for its address
+global WLAST: i64;          // the function that is about to be called
+global IDATA: i64;          // address of the import table: for function n the 16 bytes at n * 16 hold where it is, and 0
+const IDSIZE: i64 = 8192;
 fn e1(b: i64) { CODE[CN0] = b; CN0 = CN0 + 1; }
 fn e2(a: i64, b: i64) { e1(a); e1(b); }
 fn e3(a: i64, b: i64, c: i64) { e1(a); e1(b); e1(c); }
@@ -1018,6 +1023,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i], IF[i])); }
   else if ((o == O_PARAM) || (o == O_ARG)) || ((o == O_GETR) || (o == O_RETV)) { group(i); }
   else if o == O_SARG {
+    if (OSV == 3) && (k == 0) { w_uses(a); }
     if (VK[a] == 1) && small(VLO[a]) { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 199, 0); e4(VLO[a]); }
     else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
   }
@@ -1040,6 +1046,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_PAUSE { e2(243, 144); }
   else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
   else if o == O_RET { x_epilogue(); }
+  else if (o == O_SYS) && ((OSV == 3) && (WLAST == 63)) { let q: i64 = rd(d, 0); opr(1, 0, 199, 0, q); e4(CBASE + WTHR); done(d, q); }
   else if o == O_SYS { callto(0 - 1); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
   else if o == O_OUTB { rto(2, a); rto(0, b); e1(238); }
   else if o == O_INB { rto(2, a); e1(236); let q: i64 = rd(d, 0); opr(0, 1, 182, q, 0); done(d, q); }

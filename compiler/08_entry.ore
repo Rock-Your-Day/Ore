@@ -49,6 +49,7 @@ fn x_boot() {
 }
 fn x_entry() {
   if OSV == 1 { x_boot(); return; }
+  if OSV == 3 { x_windows(); return; }
   // Linux: rsp points at argc. Hand that address to rt_start on an aligned stack.
   ENTRY = CN0;
   opr(1, 0, 139, 1, 4);                 // mov rcx, rsp

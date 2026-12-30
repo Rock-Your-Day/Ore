@@ -1187,6 +1187,7 @@ fn d_target() {
   if isk(K_LINUX) { OSV = 0; }
   else if isk(K_BARE) { OSV = 1; AMXV = 0; }
   else if ARCHV == 4 { OSV = 2; }
+  else if isk(K_WINDOWS) && (ARCHV == 0) { OSV = 3; AMXV = 0; }
   else { fail(1); }
   P = P + 1;
   bases();

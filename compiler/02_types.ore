@@ -39,7 +39,7 @@ global CN: [i64: 4];       // dimensions being parsed
 
 // target
 global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm
-global OSV: i64;           // 0 linux, 1 bare
+global OSV: i64;           // 0 linux, 1 bare, 2 wasi, 3 windows
 global VLV: i64;           // f32 lanes in vf32
 global AMXV: i64;
 
