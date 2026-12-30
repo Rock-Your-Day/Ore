@@ -6,6 +6,19 @@ that compiles itself. No C, LLVM, assembler or library underneath. Keep it that 
 - `docs/SPEC.md` is the whole language. **Read it before writing any Ore**; do not guess syntax from Rust or C.
 - `README.md` says what Ore is and what it cannot do. `bench/README.md` has all measurements.
 
+## Workflow
+
+All updates go through a branch and a detailed pull request. Nothing goes directly to `main`.
+
+1. Start from an up-to-date `main` and create a focused branch.
+2. Commit on that branch, never directly on `main`; do not push unbranched work to `main` or merge a local branch into `main` to bypass a pull request.
+3. Run the relevant checks below before opening the pull request.
+4. Push the branch and open a pull request against `main`. Describe the problem, approach, tests and their results, measurements where relevant, documentation changes, risks, and follow-up work. Include enough detail to review without the chat transcript.
+5. Address review comments on the branch. Merge the pull request into `main` after the checks pass; do not rewrite shared `main` history.
+6. Sync local `main` from `origin/main` after the merge.
+
+This applies to code, tests, benchmarks, documentation, and Kiro configuration. `.kiro/steering/` holds Kiro's version of these rules; keep it consistent with this file.
+
 ## Commands
 
 ```
@@ -85,7 +98,7 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 ## Known gaps, best first
 
-1. `match` over many cases is a row of comparisons: use a jump table or a tree (`bench/unseen/machine`: 1.8 times the time of Rust).
-2. Arithmetic on bytes does not become vectors of bytes (`bench/unseen/life`: 4 times the time of Rust).
+1. Arithmetic on bytes does not become vectors of bytes (`bench/unseen/life`: 4 times the time of Rust).
+2. A dense `match` is a tree of comparisons, not a jump table; SPIR-V still uses the linear form. `bench/unseen/machine` guided the tree work, so it is no longer an unseen program.
 3. No target for macOS, iOS, Android or BSD. ARM, RISC-V and Windows have only run in QEMU and Wine, never on real machines.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.

@@ -248,6 +248,331 @@ fn s_if() {
 // match v { Circle(r) { ... } Rect(w, h) { ... } else { ... } }     match n { 1, 2 { ... } else { ... } }
 global ARM: [i64: 4096];   // cases seen so far in the open match statements
 global NARM: i64;
+// The arms of one match, collected before any code is written so that the tests can be a tree
+// instead of a row. They live on a stack because a body may contain another match.
+const MDMAX: i64 = 16;
+global MA_N: i64;                 // arms
+global MA_BODY: [i64: 4096];      // token of the '{' of each arm
+global MA_PARAM: [i64: 4096];     // token of the '(' of an enum case, or -1
+global MA_V: [i64: 4096];         // enum: the case; i64: unused
+global MA_LAB: [i64: 4096];       // label of each arm's body
+global MA_END: i64;               // token of the '}' after all arms
+global MA_ELSE: i64;              // 1 if there is an else
+global MA_ELSE_BODY: i64;
+global MA_ELSE_LAB: i64;
+global MP_N: i64;                 // (case, arm) pairs
+global MP_V: [i64: 4096];
+global MP_A: [i64: 4096];
+global MD: i64;                   // nesting of tree matches
+global MS_N: [i64: 16];
+global MS_END: [i64: 16];
+global MS_ELSE: [i64: 16];
+global MS_ELSE_BODY: [i64: 16];
+global MS_ELSE_LAB: [i64: 16];
+global MS_BODY: [i64: 65536];
+global MS_PARAM: [i64: 65536];
+global MS_V: [i64: 65536];
+global MS_LAB: [i64: 65536];
+fn mpush() {
+  if MD >= MDMAX { fail(22); }
+  let o: i64 = MD * 4096;
+  MS_N[MD] = MA_N;
+  MS_END[MD] = MA_END;
+  MS_ELSE[MD] = MA_ELSE;
+  MS_ELSE_BODY[MD] = MA_ELSE_BODY;
+  MS_ELSE_LAB[MD] = MA_ELSE_LAB;
+  var i: i64 = 0;
+  while i < MA_N {
+    MS_BODY[o + i] = MA_BODY[i];
+    MS_PARAM[o + i] = MA_PARAM[i];
+    MS_V[o + i] = MA_V[i];
+    MS_LAB[o + i] = MA_LAB[i];
+    i = i + 1;
+  }
+  MD = MD + 1;
+}
+fn mpop() {
+  MD = MD - 1;
+  let o: i64 = MD * 4096;
+  MA_N = MS_N[MD];
+  MA_END = MS_END[MD];
+  MA_ELSE = MS_ELSE[MD];
+  MA_ELSE_BODY = MS_ELSE_BODY[MD];
+  MA_ELSE_LAB = MS_ELSE_LAB[MD];
+  var i: i64 = 0;
+  while i < MA_N {
+    MA_BODY[i] = MS_BODY[o + i];
+    MA_PARAM[i] = MS_PARAM[o + i];
+    MA_V[i] = MS_V[o + i];
+    MA_LAB[i] = MS_LAB[o + i];
+    i = i + 1;
+  }
+}
+fn match_to_brace() -> bool {
+  // skip to the '{' of a case body; false at the end of the source
+  var d: i64 = 0;
+  while TK[P] != T_EOF {
+    let k: i64 = TK[P];
+    if (k == '(') || (k == '[') { d = d + 1; }
+    else if (k == ')') || (k == ']') { d = d - 1; }
+    else if (k == '{') && (d == 0) { return 1 == 1; }
+    P = P + 1;
+  }
+  return 1 == 0;
+}
+fn match_skip_body() -> bool {
+  if TK[P] != '{' { return 1 == 0; }
+  var d: i64 = 1;
+  P = P + 1;
+  while d > 0 {
+    if TK[P] == T_EOF { return 1 == 0; }
+    if TK[P] == '{' { d = d + 1; }
+    if TK[P] == '}' { d = d - 1; }
+    P = P + 1;
+  }
+  return 1 == 1;
+}
+fn match_dup(v: i64) -> bool {
+  var i: i64 = 0;
+  while i < MP_N { if MP_V[i] == v { return 1 == 1; } i = i + 1; }
+  return 1 == 0;
+}
+fn match_case_value(s: i64) -> i64 {
+  // case named at P of enum s, or -1
+  var v: i64 = SVF[s];
+  while v < (SVF[s] + SVN[s]) { if VNM[v] == TV[P] { return v; } v = v + 1; }
+  return 0 - 1;
+}
+fn match_collect(t: i64, base: i64) -> i64 {
+  // Looks at the arms and their cases without compiling the bodies or reporting their errors.
+  // Returns 1 only if the linear form can be replaced safely: simple literal cases, no duplicates,
+  // and an else (or every enum case). Anything else is left to arms_linear(), which reports errors
+  // in the same order as before. P is at the first arm.
+  MA_N = 0;
+  MP_N = 0;
+  MA_ELSE = 0;
+  MA_ELSE_BODY = 0 - 1;
+  while TK[P] != T_EOF {
+    if is('}') {
+      MA_END = P;
+      if MA_ELSE == 0 {
+        if no(isenum(t)) { return 0; }
+        if MP_N != SVN[YE[t]] { return 0; }
+      }
+      return 1;
+    }
+    if isk(K_ELSE) {
+      P = P + 1;
+      if MA_ELSE == 1 { return 0; }
+      MA_ELSE = 1;
+      MA_ELSE_BODY = P;
+      if no(match_skip_body()) { return 0; }
+      if no(is('}')) { return 0; }
+    }
+    else {
+      if MA_N >= 4090 { return 0; }
+      let a: i64 = MA_N;
+      MA_N = MA_N + 1;
+      MA_PARAM[a] = 0 - 1;
+      MA_V[a] = 0 - 1;
+      if t == Y_I64 {
+        var n: i64 = 0;
+        while no(is('{')) {
+          if TK[P] != T_INT { return 0; }
+          let x: i64 = TV[P];
+          P = P + 1;
+          if match_dup(x) { return 0; }
+          if MP_N >= 4090 { return 0; }
+          MP_V[MP_N] = x;
+          MP_A[MP_N] = a;
+          MP_N = MP_N + 1;
+          n = n + 1;
+          if is(',') { P = P + 1; } else if no(is('{')) { return 0; }
+        }
+        if n == 0 { return 0; }
+      }
+      else {
+        let s: i64 = YE[t];
+        if (TK[P] == T_NAME) && (TK[P + 1] == '.') { P = P + 2; }
+        if TK[P] != T_NAME { return 0; }
+        let v: i64 = match_case_value(s);
+        if v < 0 { return 0; }
+        P = P + 1;
+        if match_dup(v - SVF[s]) { return 0; }
+        MA_V[a] = v;
+        if MP_N >= 4090 { return 0; }
+        MP_V[MP_N] = v - SVF[s];
+        MP_A[MP_N] = a;
+        MP_N = MP_N + 1;
+        if is('(') { MA_PARAM[a] = P; if no(match_to_brace()) { return 0; } }
+      }
+      if no(is('{')) { return 0; }
+      MA_BODY[a] = P;
+      if no(match_skip_body()) { return 0; }
+    }
+  }
+  return 0;
+}
+fn match_sort(lo: i64, hi: i64) {
+  // quicksort of the (case, arm) pairs, by case
+  if (hi - lo) < 2 { return; }
+  let p: i64 = MP_V[(lo + hi) / 2];
+  var i: i64 = lo;
+  var j: i64 = hi - 1;
+  while i <= j {
+    while MP_V[i] < p { i = i + 1; }
+    while MP_V[j] > p { j = j - 1; }
+    if i <= j {
+      let v: i64 = MP_V[i]; MP_V[i] = MP_V[j]; MP_V[j] = v;
+      let a: i64 = MP_A[i]; MP_A[i] = MP_A[j]; MP_A[j] = a;
+      i = i + 1;
+      j = j - 1;
+    }
+  }
+  if j >= lo { match_sort(lo, j + 1); }
+  if i < hi { match_sort(i, hi); }
+}
+fn match_build_eq(tag: i64, lo: i64, hi: i64, dflt: i64) {
+  // for a few cases: an equality test on the way finds the common ones early
+  if lo >= hi { jump(dflt); return; }
+  let mid: i64 = (lo + hi) / 2;
+  let arm: i64 = MP_A[mid];
+  emit(O_BRC, Y_I64, C_EQ, tag, kc(MP_V[mid]), 0 - 1, MA_LAB[arm]);
+  if (hi - lo) == 1 { jump(dflt); return; }
+  let left: i64 = label();
+  let right: i64 = label();
+  emit(O_BRC, Y_I64, C_LT, tag, kc(MP_V[mid]), 0 - 1, left);
+  jump(right);
+  setlab(left);
+  match_build_eq(tag, lo, mid, dflt);
+  setlab(right);
+  match_build_eq(tag, mid + 1, hi, dflt);
+}
+fn match_build(tag: i64, lo: i64, hi: i64, dflt: i64) {
+  // binary search for the case; one comparison per level, and one for the value found
+  if lo >= hi { jump(dflt); return; }
+  if (hi - lo) == 1 {
+    emit(O_BRC, Y_I64, C_EQ, tag, kc(MP_V[lo]), 0 - 1, MA_LAB[MP_A[lo]]);
+    jump(dflt);
+    return;
+  }
+  let mid: i64 = (lo + hi) / 2;
+  let left: i64 = label();
+  let right: i64 = label();
+  emit(O_BRC, Y_I64, C_LT, tag, kc(MP_V[mid]), 0 - 1, left);
+  jump(right);
+  setlab(left);
+  match_build(tag, lo, mid, dflt);
+  setlab(right);
+  match_build(tag, mid, hi, dflt);
+}
+fn match_arm(t: i64, r: i64, arm: i64, sbase: i64, nbase: i64) {
+  // one arm in source order: restore the ownership state, bind payloads, compile the body
+  setlab(MA_LAB[arm]);
+  restore(sbase, nbase);
+  NL = nbase;
+  REACH = 1;
+  if t != Y_I64 {
+    let v: i64 = MA_V[arm];
+    if MA_PARAM[arm] >= 0 {
+      P = MA_PARAM[arm];
+      P = P + 1;
+      var i: i64 = 0;
+      while no(is(')')) {
+        if i >= VFN[v] { fail(16); }
+        let q: i64 = VFB[v] + i;
+        let b: i64 = agnew(leaves(VPT[q]) + 1);
+        var j: i64 = 0;
+        while j < leaves(VPT[q]) { AG[b + j] = AG[r + VPX[VPB[q] + j]]; j = j + 1; }
+        take(resub(VPT[q], SRG[YE[t]], YR[t]), b);
+        var w: i64 = K_UNDER;
+        if isk(K_UNDER) { P = P + 1; } else { w = name(); }
+        bind(w, ET, ER, ES, 0);
+        i = i + 1;
+        comma(')');
+      }
+      if i < VFN[v] { fail(16); }
+      P = P + 1;
+    }
+  }
+  P = MA_BODY[arm];
+  block();
+  NL = nbase;
+}
+fn match_tree(t: i64, r: i64, tag: i64, base: i64) {
+  // balanced tests first, then the bodies in source order
+  var i: i64 = 0;
+  while i < MA_N { MA_LAB[i] = label(); i = i + 1; }
+  let le: i64 = label();
+  var dflt: i64 = 0;
+  if MA_ELSE == 1 { MA_ELSE_LAB = label(); dflt = MA_ELSE_LAB; }
+  else { dflt = MA_LAB[MA_N - 1]; }
+  if MA_ELSE == 0 {
+    // the last case of a complete enum needs no test: nothing else can arrive here
+    let last: i64 = MA_N - 1;
+    i = 0;
+    while i < MP_N {
+      if MP_A[i] == last {
+        MP_N = MP_N - 1;
+        MP_V[i] = MP_V[MP_N];
+        MP_A[i] = MP_A[MP_N];
+      }
+      i = i + 1;
+    }
+  }
+  match_sort(0, MP_N);
+  if MP_N <= 16 { match_build_eq(tag, 0, MP_N, dflt); }
+  else { match_build(tag, 0, MP_N, dflt); }
+  let sbase: i64 = save();
+  let nbase: i64 = NL;
+  var have: i64 = 0;
+  var post: i64 = 0;
+  var live: i64 = 0;
+  i = 0;
+  while i < MA_N {
+    mpush();
+    match_arm(t, r, i, sbase, nbase);
+    mpop();
+    let rr: i64 = REACH;
+    let ll: i64 = REACH - BDEAD;
+    live = live | ll;
+    if rr == 1 {
+      let s1: i64 = save();
+      if have == 0 { have = 1; post = s1; }
+      else { agree(post, nbase); }
+      jump(le);
+    }
+    i = i + 1;
+  }
+  if MA_ELSE == 1 {
+    mpush();
+    setlab(MA_ELSE_LAB);
+    restore(sbase, nbase);
+    NL = nbase;
+    REACH = 1;
+    P = MA_ELSE_BODY;
+    block();
+    NL = nbase;
+    mpop();
+    let rr: i64 = REACH;
+    let ll: i64 = REACH - BDEAD;
+    live = live | ll;
+    if rr == 1 {
+      let s1: i64 = save();
+      if have == 0 { have = 1; post = s1; }
+      else { agree(post, nbase); }
+      jump(le);
+    }
+  }
+  setlab(le);
+  REACH = have;
+  if have == 1 { restore(post, nbase); }
+  BDEAD = 0;
+  if (REACH == 1) && (live <= 0) { BDEAD = 1; }
+  SNN = sbase;
+  NL = nbase;
+  P = MA_END;
+}
 fn s_match() {
   P = P + 1;
   expr();
@@ -260,7 +585,15 @@ fn s_match() {
   if VK[tag] == 1 { tag = nv(0); mov(tag, ER, Y_I64); if t != Y_I64 { IA[NI - 1] = AG[r]; } }
   eat('{');
   let base: i64 = NARM;
-  arms(t, r, tag, base);
+  let first: i64 = P;
+  let mok: i64 = match_collect(t, base);
+  if (((ARCHV != 2) && (mok == 1)) && (MD < MDMAX)) && (MP_N >= 4) { match_tree(t, r, tag, base); }
+  else {
+    // the simple form is better for a few cases and is all that SPIR-V's structured control flow needs
+    P = first;
+    NARM = base;
+    arms_linear(t, r, tag, base);
+  }
   NARM = base;
   eat('}');
 }
@@ -276,7 +609,7 @@ fn missing(t: i64, base: i64) {
   if isenum(t) { FE = YE[t] + 1; FB = base; }
   fail(35);
 }
-fn arms(t: i64, r: i64, tag: i64, base: i64) {
+fn arms_linear(t: i64, r: i64, tag: i64, base: i64) {
   // the rest of a match, from the next case on
   if isk(K_ELSE) { P = P + 1; block(); if no(is('}')) { fail(1); } return; }
   if is('}') { missing(t, base); }
@@ -346,7 +679,7 @@ fn arms(t: i64, r: i64, tag: i64, base: i64) {
   if r1 == 1 { jump(le); }
   setlab(lf);
   restore(s0, n);
-  arms(t, r, tag, base);
+  arms_linear(t, r, tag, base);
   let r2: i64 = REACH;
   let l2: i64 = REACH - BDEAD;
   if ARCHV == 2 { jump(le); }
