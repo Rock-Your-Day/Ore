@@ -1,5 +1,5 @@
 # The checks for every pull request; the same as tests/all.py on your own machine, and programs on real ARM and Windows
-# machines. Two of Linux's jobs take most of the time, the others about a minute each.
+# machines. The program job takes about half an hour, the others a few minutes each.
 name: checks
 on:
   pull_request:
@@ -17,7 +17,7 @@ jobs:
   programs:
     name: Programs on every target
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
