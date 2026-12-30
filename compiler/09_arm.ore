@@ -250,6 +250,33 @@ fn a_vx(i: i64) {
     a_done(d, r);
     return;
   }
+  if k >= X_ADD16 {
+    // lanes of 16 bits
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = F0; }
+    if k == X_SPLAT16 {
+      a3(1308756992, q, a_ri(a, S0), 0);                               // dup v.8h, w
+      a_fdone(d, q);
+      return;
+    }
+    let x: i64 = a_rf(a, F1);
+    if k == X_SET16 {
+      let y: i64 = a_rf(IB[i], F2);
+      a3(1851821056, q, x, y);                                         // cmeq v.8h
+      if m == C_NE { a3(1847613440, q, q, 0); }                        // mvn v.16b
+      a3(1863386112, q, q, 0);                                         // ushr v.8h, #15
+      a_fdone(d, q);
+      return;
+    }
+    let y: i64 = a_rf(IB[i], F2);
+    if k == X_ADD16 { a3(1314948096, q, x, y); }
+    else if k == X_SUB16 { a3(1851819008, q, x, y); }
+    else if k == X_AND16 { a3(1310727168, q, x, y); }
+    else if k == X_OR16 { a3(1319115776, q, x, y); }
+    else { a3(1847598080, q, x, y); }
+    a_fdone(d, q);
+    return;
+  }
   var q: i64 = VLOC[d] - 32;
   if VLOC[d] >= 100 { q = F0; }
   if k == X_STEP { a_movi(S0, m); a_fconst(q, 0, 4); a3(1310202880, q, S0, 0); }       // ins v.d[1], x
@@ -349,10 +376,27 @@ fn a_ins(i: i64) {
     var q: i64 = VLOC[d] - 32;
     if VLOC[d] >= 100 { q = F0; }
     a_mem(a, b, k);
-    a_fls(0, 2, q);
+    if (IT[i] & W16) != 0 {
+      let t: i64 = IT[i] & 63;
+      a_fls(0, 3, q);
+      if t == Y_I8 { a3(252224512, q, q, 0); }                              // sshll v.8h, v.8b, #0
+      else { a3(789095424, q, q, 0); }                                     // ushll v.8h, v.8b, #0
+    }
+    else { a_fls(0, 2, q); }
     a_fdone(d, q);
   }
-  else if o == O_WST { let q: i64 = a_rf(IC[i], F0); a_mem(a, b, k); a_fls(1, 2, q); }
+  else if o == O_WST {
+    let q: i64 = a_rf(IC[i], F0);
+    a_mem(a, b, k);
+    if (IT[i] & W16) != 0 {
+      var t: i64 = F1;
+      if q == F1 { t = F0; }
+      a3(1319115776, t, q, q);                                             // mov v.16b: the source must survive the loop
+      a3(237053952, t, t, 0);                                              // xtn v.8b, v.8h
+      a_fls(1, 3, t);
+    }
+    else { a_fls(1, 2, q); }
+  }
   else if o == O_VDOT {
     // products of bytes fit in 16 bits; pairs are added up in 32, first for the low half of every group
     let w: i64 = a_ri(a, S0);

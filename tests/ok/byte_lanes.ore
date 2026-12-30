@@ -1,0 +1,98 @@
+//@tests/ok/byte_lanes.ore
+// Byte loops: 16-bit lanes where they are exact, and the old path where they are not.
+fn add[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] + y[i]; }
+}
+fn minus[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] - y[i]; }
+}
+fn band[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] & y[i]; }
+}
+fn bor[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] | y[i]; }
+}
+fn bxor[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] ^ y[i]; }
+}
+fn eq[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = i64(x[i] == y[i]); }
+}
+fn ne[a, b, c](dst: [u8]@a, x: [u8]@b, y: [u8]@c, n: i64) {
+  for i in 0..n { dst[i] = i64(x[i] != y[i]); }
+}
+fn neg[a, b](dst: [u8]@a, x: [u8]@b, n: i64) {
+  for i in 0..n { dst[i] = 0 - x[i]; }
+}
+fn addk[a, b](dst: [u8]@a, x: [u8]@b, k: i64, n: i64) {
+  for i in 0..n { dst[i] = x[i] + k; }
+}
+fn copyb[a, b](dst: [u8]@a, x: [u8]@b, n: i64) {
+  for i in 0..n { dst[i] = x[i]; }
+}
+fn fill[a](dst: [u8]@a, v: i64, n: i64) {
+  for i in 0..n { dst[i] = v; }
+}
+fn i8load[a, b, c](dst: [u8]@a, x: [i8]@b, y: [i8]@c, n: i64) {
+  for i in 0..n { dst[i] = x[i] - y[i]; }
+}
+fn i8store[a, b](dst: [i8]@a, x: [i8]@b, n: i64) {
+  for i in 0..n { dst[i] = x[i] + 1; }
+}
+fn mul[a, b](dst: [u8]@a, x: [u8]@b, n: i64) {
+  for i in 0..n { dst[i] = x[i] * 3; }
+}
+fn shift[a, b](dst: [u8]@a, x: [u8]@b, n: i64) {
+  for i in 0..n { dst[i] = x[i] << 1; }
+}
+fn total[a](x: [u8]@a, n: i64) -> i64 {
+  var s: i64 = 0;
+  for i in 0..n { s = s + x[i]; }
+  return s;
+}
+fn total8[a](x: [i8]@a, n: i64) -> i64 {
+  var s: i64 = 0;
+  for i in 0..n { s = s + x[i]; }
+  return s;
+}
+fn checksum[a](x: [u8]@a, n: i64) -> i64 {
+  var s: i64 = 0;
+  for i in 0..n { s = (s * 3) + x[i]; }
+  return s;
+}
+fn main() -> i64 uses write {
+  region r {
+    let n: i64 = 257;
+    let a: [u8]@r = new(r, [u8], n);
+    let b: [u8]@r = new(r, [u8], n);
+    let c: [u8]@r = new(r, [u8], n);
+    let s: [i8]@r = new(r, [i8], n);
+    let t: [i8]@r = new(r, [i8], n);
+    let u: [i8]@r = new(r, [i8], n);
+    for i in 0..n { a[i] = (i * 7) + 3; b[i] = (i * 13) + 1; s[i] = i - 200; t[i] = i * 3; }
+    var h: i64 = 0;
+    add(c, a, b, n); h = (h * 31) + checksum(c, n);
+    minus(c, a, b, n); h = (h * 31) + checksum(c, n);
+    band(c, a, b, n); h = (h * 31) + checksum(c, n);
+    bor(c, a, b, n); h = (h * 31) + checksum(c, n);
+    bxor(c, a, b, n); h = (h * 31) + checksum(c, n);
+    eq(c, a, b, n); h = (h * 31) + checksum(c, n);
+    ne(c, a, b, n); h = (h * 31) + checksum(c, n);
+    neg(c, a, n); h = (h * 31) + checksum(c, n);
+    addk(c, a, 300, n); h = (h * 31) + checksum(c, n);
+    copyb(c, a, n); h = (h * 31) + checksum(c, n);
+    fill(c, 300, n); h = (h * 31) + checksum(c, n);
+    i8load(c, s, t, n); h = (h * 31) + checksum(c, n);
+    i8store(u, s, n); h = (h * 31) + total8(u, n);
+    mul(c, a, n); h = (h * 31) + checksum(c, n);
+    shift(c, a, n); h = (h * 31) + checksum(c, n);
+    h = (h * 31) + total(a, n);
+    // overlapping views and empty loops keep their scalar meaning
+    add(sub(a, 1, n - 1), sub(a, 0, n - 1), sub(a, 2, n - 2), n - 2);
+    h = (h * 31) + checksum(a, n);
+    add(c, a, b, 0);
+    print_int(h); print("\n");
+  }
+  return 0;
+}
+//= -4836575569039111184
