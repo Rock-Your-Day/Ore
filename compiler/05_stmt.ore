@@ -416,6 +416,67 @@ fn s_for() {
     st = cexpr();
     if (st < 1) || (st > 65536) { P = P - 1; fail(30); }
   }
+  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NLP > 0) && (ARCHV != 2)) {
+    let m: i64 = P;
+    if unrolls((VLO[hi] - VLO[lo]) + (st - 1), st) {
+      // checked once as a loop, then written out
+      let ni: i64 = NI;
+      let nv_: i64 = NVR;
+      UNO = UNO + 1;
+      loopbody(np, n, lo, hi, st);
+      UNO = UNO - 1;
+      NI = ni;
+      NVR = nv_;
+      P = m;
+      written(np, n, VLO[lo], ((VLO[hi] - VLO[lo]) + (st - 1)) / st, st);
+      return;
+    }
+  }
+  loopbody(np, n, lo, hi, st);
+}
+// ---- short loops ----
+// A loop inside another one that runs a few times, a number known here, is written out: its body is parsed that often.
+global UNO: i64;           // > 0 while such a body is only checked
+global UNR: i64;           // > 0 while it is written out
+const UNTIMES: i64 = 7;    // times
+const UNTOKENS: i64 = 1500; // tokens in all
+fn unrolls(d: i64, st: i64) -> bool {
+  if ((UNO > 0) || (NOEMIT > 0)) || ((d < st) || (d >= ((UNTIMES + 1) * st))) { return 1 == 0; }
+  if (NI > 20000) || (NVR > 15000) { return 1 == 0; }
+  var i: i64 = P;
+  var depth: i64 = 0;
+  while ((depth > 0) || (i == P)) && (i < NT) {
+    if TK[i] == '{' { depth = depth + 1; }
+    if TK[i] == '}' { depth = depth - 1; }
+    if TK[i] == T_NAME { if TV[i] == K_PARALLEL { return 1 == 0; } }
+    i = i + 1;
+  }
+  return ((i - P) * (d / st)) <= UNTOKENS;
+}
+fn written(np: i64, n: i64, lo: i64, times: i64, st: i64) {
+  let lb: i64 = label();
+  let at: i64 = P;
+  let nl: i64 = NL;
+  var k: i64 = 0;
+  UNR = UNR + 1;
+  while k < times {
+    let lc: i64 = label();
+    P = np;
+    bind(n, Y_I64, kc(lo + (k * st)), 0 - 1, 0);
+    P = at;
+    pushloop(lc, lb);
+    block();
+    poploop();
+    NL = nl;
+    REACH = 1;
+    setlab(lc);
+    k = k + 1;
+  }
+  UNR = UNR - 1;
+  setlab(lb);
+}
+fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st: i64) {
+  var hi: i64 = hi0;
   if VM[hi] == 1 { let h: i64 = nv(0); mov(h, hi, Y_I64); hi = h; }
   VPIN[hi] = 1;
   let i: i64 = nv(0);
@@ -629,10 +690,12 @@ fn measure(f: i64) {
   }
   FSZ[f] = FSZ[f] + (P - FTK[f]);
 }
+global NCALL: [i64: 16384]; // how often a name stands in the source: 2 = a function that is called in one place
+fn countnames() { var i: i64 = 0; while i < NT { if TK[i] == T_NAME { NCALL[TV[i]] = NCALL[TV[i]] + 1; } i = i + 1; } }
 fn inlinable(f: i64) -> bool {
   if ((ARCHV == 2) || (NOEMIT > 0)) || ((PASS == 1) || (INL > 4)) { return 1 == 0; }
   var most: i64 = INMAX;
-  if NLP > 0 { most = 2 * INMAX; }
+  if NLP > 0 { most = 2 * INMAX; if NCALL[FNM[f]] == 2 { most = 20 * INMAX; } }
   if ((FSZ[f] > most) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
   // small recursive functions are unrolled a little
   var i: i64 = 0;

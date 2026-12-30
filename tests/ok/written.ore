@@ -1,0 +1,26 @@
+// Short loops inside others are written out: break, continue, regions, nested loops, steps, wrong indexes in dead branches
+//= 258 27 7 90 12
+fn walk[r](a: [i64]@r) -> i64 {
+  var s: i64 = 0;
+  for i in 0..5 { for j in (i + 1)..5 { if j == 3 { continue; } if (i + j) == 6 { break; } a[j] = a[j] + (a[i] * j); s = s + a[j]; } }
+  return s;
+}
+fn stops[r](a: [i64]@r, at: i64) -> i64 { for i in 0..5 { if i == at { return a[i] * 3; } } return -1; }
+fn guarded[r](a: [i64]@r) -> i64 { var s: i64 = 0; for i in 0..7 { if i < 5 { s = s + a[i]; } else { s = s + 1; } } return s; }
+fn main() -> i64 uses write {
+  region r {
+    let a: [i64]@r = new(r, [i64], 5);
+    var all: i64 = 0; var some: i64 = 0; var g: i64 = 0; var steps: i64 = 0; var rooms: i64 = 0;
+    for round in 0..3 {
+      for i in 0..5 { a[i] = i + round; }
+      all = all + walk(a);
+      for i in 0..5 { a[i] = i + round; }
+      for k in 1..4 { if k == 2 { some = some + stops(a, k); } if k == 3 { break; } }
+      g = guarded(a);
+      for i in 10..31 step 5 { steps = steps + (i / 5); if i > 20 { break; } }
+      for i in 0..4 { region t { let b: [i64]@t = new(t, [i64], i + 1); b[i] = 1; rooms = rooms + b[i]; } }
+    }
+    print_int(all); print(" "); print_int(some + 0); print(" "); print_int(steps / 6); print(" "); print_int(g + 68); print(" "); print_int(rooms); print("\n");
+  }
+  return 0;
+}

@@ -220,7 +220,7 @@ fn emit(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64) {
 global INL: i64;           // depth of inlined functions
 fn wrong(code: i64, kind: i64) {
   if NOEMIT > 0 { return; }
-  if INL == 0 { fail(code); }
+  if (INL + UNR) == 0 { fail(code); }
   emit(O_TRAP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kind);
 }
 fn setlab(l: i64) { emit(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); }
