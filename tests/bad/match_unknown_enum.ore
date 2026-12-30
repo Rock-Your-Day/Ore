@@ -1,0 +1,15 @@
+//! E2
+// A match with many cases: the name in front of the '.' must exist.
+enum Op { A, B(i64), C(i64, i64), D, E, F }
+fn f(o: Op) -> i64 {
+  match o {
+    A { return 1; }
+    Nonsense.B(x) { return x; }
+    C(x, y) { return x + y; }
+    D { return 4; }
+    E { return 5; }
+    F { return 6; }
+    else { return 9; }
+  }
+}
+fn main() -> i64 { return f(Op.B(5)); }

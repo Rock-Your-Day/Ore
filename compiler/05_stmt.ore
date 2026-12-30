@@ -308,15 +308,14 @@ fn mpop() {
     i = i + 1;
   }
 }
-fn match_to_brace() -> bool {
-  // skip to the '{' of a case body; false at the end of the source
+fn match_skip_names() -> bool {
+  // from the '(' of a case to behind its ')'; false at the end of the source
   var d: i64 = 0;
   while TK[P] != T_EOF {
-    let k: i64 = TK[P];
-    if (k == '(') || (k == '[') { d = d + 1; }
-    else if (k == ')') || (k == ']') { d = d - 1; }
-    else if (k == '{') && (d == 0) { return 1 == 1; }
+    if TK[P] == '(' { d = d + 1; }
+    if TK[P] == ')' { d = d - 1; }
     P = P + 1;
+    if d == 0 { return 1 == 1; }
   }
   return 1 == 0;
 }
@@ -393,7 +392,7 @@ fn match_collect(t: i64, base: i64) -> i64 {
       }
       else {
         let s: i64 = YE[t];
-        if (TK[P] == T_NAME) && (TK[P + 1] == '.') { P = P + 2; }
+        if (TK[P] == T_NAME) && (TK[P + 1] == '.') { if gl(TV[P]) != SNM[s] { return 0; } P = P + 2; }
         if TK[P] != T_NAME { return 0; }
         let v: i64 = match_case_value(s);
         if v < 0 { return 0; }
@@ -404,7 +403,7 @@ fn match_collect(t: i64, base: i64) -> i64 {
         MP_V[MP_N] = v - SVF[s];
         MP_A[MP_N] = a;
         MP_N = MP_N + 1;
-        if is('(') { MA_PARAM[a] = P; if no(match_to_brace()) { return 0; } }
+        if is('(') { MA_PARAM[a] = P; if no(match_skip_names()) { return 0; } }
       }
       if no(is('{')) { return 0; }
       MA_BODY[a] = P;
