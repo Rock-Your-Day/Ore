@@ -2,7 +2,7 @@
 """Random parallel blocks compared with a sequential model in Python: overlapping and disjoint views,
 wrong item counts, items that fail, calls, allocation and nesting, on different numbers of cores.
 A block must stop exactly when the model says memory is shared, and otherwise give the model's result.
-Usage: tests/fuzz_parallel.py COUNT [SEED [TARGET ...]]"""
+Usage: tests/fuzz_parallel.py [COUNT] [SEED] [TARGET ...]"""
 import concurrent.futures as cf, os, random, re, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); M = 2**64
 from targets import RUN as T
@@ -79,21 +79,23 @@ def program(seed):
         out.append(str(h))
     return HEAD + "".join(fns) + "fn main() -> i64 uses write {\n  region r {\n    let a: [i64]@r = new(r, [i64], 400);\n" + "\n".join(main) + "\n  }\n  return 0;\n}\n", out, trap
 MSG = {"3": "assertion failed", "7": "do not cover the split memory", "8": "can reach its split memory another way", None: ""}
+LAST = os.cpu_count() - 1; CORES = list(dict.fromkeys([f"0-{min(3, LAST)}", f"0-{min(1, LAST)}", str(min(2, LAST))]))       # four cores, two and one, as far as there are any
 def job(seed):
     src, out, trap = program(seed); t = list(T)[seed % len(T)] if not want else want[seed % len(want)]; p = f"{tmp}/{seed}"
     open(p + ".ore", "w").write(src)
     b = subprocess.run([root + "/tools/ore", "build", "-H", "16777216", "-t", t, "-o", p, p + ".ore"], capture_output=True, text=True)
     if b.returncode: return seed, f"does not compile: {b.stderr}", trap
     res = "" 
-    for cores in ("0-3", "0-1", "2"):
+    for cores in CORES:
         q = subprocess.run(["taskset", "-c", cores] + T[t] + [p], capture_output=True, text=True, timeout=60)
         if q.stdout.split() != out or MSG[trap] not in q.stderr or (q.returncode != 0) != (trap is not None): res = f"{t} cores {cores}: exit {q.returncode} {q.stderr.strip()}; {len(q.stdout.split())} lines, want {len(out)}, trap {trap}"; break
     if not res: os.remove(p); os.remove(p + ".ore")
     return seed, res, trap
-n = int(sys.argv[1]); first = int(sys.argv[2]) if len(sys.argv) > 2 else 1; want = sys.argv[3:]; tmp = tempfile.mkdtemp(); bad = 0; traps = {}
-with cf.ThreadPoolExecutor(3) as ex:
-    for seed, res, trap in ex.map(job, range(first, first + n)):
-        traps[trap] = traps.get(trap, 0) + 1
-        if res: bad += 1; print("seed", seed, res, f"({tmp}/{seed}.ore)")
-print(f"{n - bad}/{n} random parallel programs agree; ended by: " + ", ".join(f"{MSG[k] or 'normal exit'} {v}" for k, v in sorted(traps.items(), key=str)))
-sys.exit(bad > 0)
+if __name__ == "__main__":
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 100; first = int(sys.argv[2]) if len(sys.argv) > 2 else 1; want = sys.argv[3:]; tmp = tempfile.mkdtemp(); bad = 0; traps = {}
+    with cf.ThreadPoolExecutor(3) as ex:
+        for seed, res, trap in ex.map(job, range(first, first + n)):
+            traps[trap] = traps.get(trap, 0) + 1
+            if res: bad += 1; print("seed", seed, res, f"({tmp}/{seed}.ore)")
+    print(f"{n - bad}/{n} random parallel programs agree; ended by: " + ", ".join(f"{MSG[k] or 'normal exit'} {v}" for k, v in sorted(traps.items(), key=str)))
+    sys.exit(bad > 0)

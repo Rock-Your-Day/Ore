@@ -1,0 +1,68 @@
+# The checks for every pull request; the same as tests/all.py on your own machine, and programs on real ARM and Windows
+# machines. Two of Linux's jobs take most of the time, the others about a minute each.
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SEED: ${{ github.run_number }}0000       # other random programs in every run; the output says how to repeat them
+jobs:
+  programs:
+    name: Programs on every target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends qemu-user qemu-system-x86 qemu-system-arm valgrind > /dev/null
+      - run: ./bootstrap.sh --cross
+      - run: tests/all.py programs
+  random:
+    name: Messages and random programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends qemu-user > /dev/null
+      - run: ./bootstrap.sh
+      - run: tests/all.py messages random --seed "$SEED"
+  pack:
+    name: Programs for the real machines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ./bootstrap.sh
+      - run: tests/elsewhere.py make arm "$SEED" "arm64 linux"
+      - run: tests/elsewhere.py make windows "$SEED" "x86_sse2 windows" "x86_avx2 windows" "x86_avx512 windows"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: arm, path: arm, retention-days: 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows, path: windows, retention-days: 1 }
+  arm:
+    name: A real ARM machine
+    needs: pack
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: arm, path: arm }
+      - run: python3 arm/elsewhere.py run arm
+  windows:
+    name: A real Windows machine
+    needs: pack
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows, path: windows }
+      - run: python windows/elsewhere.py run windows

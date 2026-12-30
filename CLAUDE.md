@@ -12,9 +12,12 @@ All updates go through a branch and a detailed pull request. Nothing goes direct
 
 1. Start from an up-to-date `main` and create a focused branch.
 2. Commit on that branch, never directly on `main`; do not push unbranched work to `main` or merge a local branch into `main` to bypass a pull request.
-3. Run the relevant checks below before opening the pull request.
+3. Run `./bootstrap.sh --cross`, `tests/all.py` and the relevant checks below before opening the pull request.
 4. Push the branch and open a pull request against `main`. Describe the problem, approach, tests and their results, measurements where relevant, documentation changes, risks, and follow-up work. Include enough detail to review without the chat transcript.
-5. Address review comments on the branch. Merge the pull request into `main` after the checks pass; do not rewrite shared `main` history.
+5. GitHub runs `.github/workflows/checks.yml` for every pull request, within minutes. **Wait for it: merge only when every job is green**, and never in the
+   seconds after opening. A warning "No AVX-512" means that this part was not tested; after changes to the optimizer or `compiler/07_x86.ore` someone has to run it on such a machine.
+   If the text of the pull request says that something could not be tested, it stays open until somebody has.
+   Address review comments on the branch; do not rewrite shared `main` history.
 6. Sync local `main` from `origin/main` after the merge.
 
 This applies to code, tests, benchmarks, documentation, and Kiro configuration. `.kiro/steering/` holds Kiro's version of these rules; keep it consistent with this file.
@@ -70,7 +73,8 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 
 | Changed | Run |
 |---|---|
-| anything | `./bootstrap.sh --cross`, `tests/run.py` |
+| anything | `./bootstrap.sh --cross`, `tests/all.py` (the same as on GitHub: programs, messages and all `tests/fuzz_*.py`, 5 minutes) |
+| a target for ARM, RISC-V or Windows | `tests/elsewhere.py`: builds programs here, runs them on a real machine that has only Python |
 | optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
 | byte vectorization | `tests/bytes.py`, `tests/run.py` |
 | types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
