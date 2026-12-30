@@ -1,0 +1,11 @@
+//@tests/io/http_get.ore
+// client for tests/io.py: one plain HTTP request
+use io, text, http, http_client;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let x: HttpResponse@r = http_get(r, arg(r, 1), int_or(arg(r, 2), 0), arg(r, 3), 10000, 1000000);
+    print_int(x.error); print(" "); print_int(x.status); print(" "); print_int(len(x.body)); print("\n");
+    if x.error == 0 { print(x.body); }
+  }
+  return 0;
+}
