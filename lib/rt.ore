@@ -61,7 +61,7 @@ fn rt_rules(perms: i64) {
     let all: i64 = 4294967295;
     let stream_: i64 = perms & 48;                 // file or net
     rt_bpf(32, 0, 0, 4);
-    if ARCH == 0 { rt_bpf(21, 1, 0, 3221225534); } else { rt_bpf(21, 1, 0, 3221225655); }
+    if ARCH == 0 { rt_bpf(21, 1, 0, 3221225534); } else if ARCH == 3 { rt_bpf(21, 1, 0, 3221225715); } else { rt_bpf(21, 1, 0, 3221225655); }
     rt_bpf(6, 0, 0, 2147483648);                   // calls made in the manner of another processor
     rt_bpf(32, 0, 0, 0);
     // most frequent first
@@ -100,7 +100,7 @@ fn rt_rules(perms: i64) {
       rt_allow(rt_nr(74, 82));                                            // fsync
       rt_allow(rt_nr(263, 35));                                           // unlinkat
       rt_allow(rt_nr(258, 34));                                           // mkdirat
-      rt_allow(rt_nr(264, 38));                                           // renameat
+      rt_allow(rt_nr(316, 276));                                          // renameat2
     }
     rt_allow(444); rt_allow(445); rt_allow(446);                          // Landlock: gives up even more
     // threads: a stack that cannot hold code, its guard, and clone with exactly these flags

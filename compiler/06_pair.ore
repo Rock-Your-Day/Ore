@@ -328,7 +328,7 @@ fn started(i: i64) {
   }
 }
 fn pairs() {
-  if ARCHV == 2 { return; }
+  if ARCHV > 1 { return; }
   definitions();
   var i: i64 = 0;
   while i < NVR { UCT[i] = 0; PLD[i] = 0 - 1; i = i + 1; }

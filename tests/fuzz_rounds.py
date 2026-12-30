@@ -5,7 +5,7 @@ compiler and by the same compiler without its optimizer; both must print the sam
 Usage: tests/fuzz_rounds.py [COUNT] [SEED] [TARGET ...]"""
 import concurrent.futures as cf, os, random, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fuzz_loops import plain, root as ROOT
+from fuzz_loops import RUN, plain, root as ROOT
 
 M = "4294967295"
 class Gen:
@@ -102,7 +102,7 @@ def job(a):
         out = f"{tmp}/r{seed}.{len(res)}"; env = dict(os.environ); env.update({"OREC": orec} if orec else {})
         b = subprocess.run([f"{ROOT}/tools/ore", "build", "-t", t, "-o", out, src], capture_output=True, text=True, env=env)
         if b.returncode: return seed, "build", f"{t}: {b.stdout + b.stderr}"[:300]
-        try: p = subprocess.run((["qemu-aarch64"] if t.startswith("arm64") else []) + [out], capture_output=True, text=True, timeout=60)
+        try: p = subprocess.run(RUN[t] + [out], capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired: return seed, "slow", t
         res.append((p.returncode, p.stdout if p.returncode == 0 else "", p.stderr)); os.unlink(out)
     if any(x != res[0] for x in res): return seed, "differs", str([(x[0], x[1][:80], x[2][:80]) for x in res])
@@ -110,7 +110,7 @@ def job(a):
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; first = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    ts = sys.argv[3:] or ["x86_avx512 linux", "x86_avx2 linux", "arm64 linux"]
+    ts = sys.argv[3:] or list(RUN)
     tmp = tempfile.mkdtemp(prefix="rounds."); old = plain(tmp); c = {}
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         for seed, k, why in ex.map(job, [(s, tmp, old, ts) for s in range(first, first + n)]):

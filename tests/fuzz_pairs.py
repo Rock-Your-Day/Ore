@@ -5,7 +5,7 @@ that may be the same. compiler/06_pair.ore does such steps two at a time and in 
 the compiler without its optimizer. Usage: tests/fuzz_pairs.py [COUNT] [SEED] [TARGET ...]"""
 import concurrent.futures as cf, os, random, re, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fuzz_loops import plain, root as ROOT
+from fuzz_loops import RUN, plain, root as ROOT
 
 F = ["x", "y", "z", "vx", "vy", "vz", "m"]
 class Gen:
@@ -96,7 +96,7 @@ def job(a):
         out = f"{tmp}/p{seed}.{len(res)}"; env = dict(os.environ); env.update({"OREC": orec} if orec else {})
         b = subprocess.run([f"{ROOT}/tools/ore", "build", "-t", t, "-o", out, src], capture_output=True, text=True, env=env)
         if b.returncode: return seed, "build", f"{t}: {b.stdout + b.stderr}"[:300], 0
-        try: p = subprocess.run((["qemu-aarch64"] if t.startswith("arm64") else []) + [out], capture_output=True, text=True, timeout=60)
+        try: p = subprocess.run(RUN[t] + [out], capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired: return seed, "slow", t, 0
         res.append((p.returncode, p.stdout if p.returncode == 0 else "", p.stderr)); os.unlink(out)
     if any(x != res[0] for x in res): return seed, "differs", str([(x[0], x[1][:80], x[2][:80]) for x in res]), 0
@@ -104,7 +104,7 @@ def job(a):
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; first = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    ts = sys.argv[3:] or ["x86_avx512 linux", "x86_avx2 linux", "arm64 linux"]
+    ts = sys.argv[3:] or list(RUN)
     tmp = tempfile.mkdtemp(prefix="pairs."); old = plain(tmp); c = {}
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         for seed, k, why, _ in ex.map(job, [(s, tmp, old, ts) for s in range(first, first + n)]):

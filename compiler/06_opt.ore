@@ -336,10 +336,11 @@ fn pressure() {
     i = i + 1;
   }
 }
+fn many() -> bool { return (ARCHV == 1) || (ARCHV == 3); }       // 32 registers of each kind
 fn room(c: i64, l: i64) -> bool {
   // is a register of class c likely to be free all through loop l?
-  if c == 0 { if ARCHV == 1 { return OLR[l] < 20; } return OLR[l] < 11; }
-  if (ARCHV == 1) || (VLV == 16) { return OLG[l] < 24; }
+  if c == 0 { if many() { return OLR[l] < 20; } return OLR[l] < 11; }
+  if many() || (VLV == 16) { return OLG[l] < 24; }
   return OLG[l] < 12;
 }
 fn movable(i: i64, l: i64) -> bool {
@@ -930,7 +931,7 @@ fn stored(i: i64) -> i64 {
   if no(whole(IT[i])) { return 0 - 1; }
   var j: i64 = i - 1;
   var far: i64 = i - 100;
-  if (ARCHV == 1) || (VLV == 16) { if VC[ID[i]] > 0 { far = i - 500; } }        // 32 registers
+  if many() || (VLV == 16) { if VC[ID[i]] > 0 { far = i - 500; } }        // 32 registers
   while (j >= 0) && (j > far) {
     let q: i64 = IO[j];
     if ((q == O_LABEL) || (q == O_LOOP)) || ((q == O_ENDL) || ends_(q)) { return 0 - 1; }

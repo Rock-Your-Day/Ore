@@ -2,8 +2,7 @@
 """Files and networking against independent peers written in Python. Usage: tests/io.py [target ...]"""
 import concurrent.futures as cf, os, random, socket, struct, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-T = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"]}
-if "avx512f" not in open("/proc/cpuinfo").read(): del T["x86_avx512 linux"]
+from targets import RUN as T
 tmp = tempfile.mkdtemp(); fails = 0
 def ok(good, what, got=""):
     global fails

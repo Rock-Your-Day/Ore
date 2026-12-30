@@ -1,0 +1,547 @@
+//@compiler/09_riscv.ore
+// RISC-V code generation, for every 64-bit processor that runs Linux (RV64G: no vectors, no bit instructions).
+// A vf32 has one lane here. Scratch: x30 x31 x3 x1 and f29 f30 f31; x1 also holds return addresses. x4 is never touched.
+// The first eight argument slots travel in x10 to x17 or f10 to f17, results in the same.
+// Calls preserve x8 x9 and x18 to x27.
+const R0: i64 = 30;
+const R1: i64 = 31;
+const R2: i64 = 3;
+const R3: i64 = 1;
+const RSP: i64 = 2;
+const G0: i64 = 29;
+const G1: i64 = 30;
+const G2: i64 = 31;
+global FXB: [i64: 60000];  // branch sites: number of the conditional branch, or -1
+global BFAR: [i64: 60000]; // 1: this branch does not reach 4 KB far and goes around a jump
+global NBR: i64;
+global AGAIN: i64;         // how often this function was generated before
+
+fn r_r(op: i64, f3: i64, f7: i64, d: i64, a: i64, b: i64) { e4((((op + (d * 128)) + (f3 * 4096)) + (a * 32768)) + ((b * 1048576) + (f7 * 33554432))); }
+fn r_i(op: i64, f3: i64, d: i64, a: i64, k: i64) { e4((((op + (d * 128)) + (f3 * 4096)) + (a * 32768)) + ((k & 4095) * 1048576)); }
+fn r_s(op: i64, f3: i64, a: i64, b: i64, k: i64) { e4((((op + ((k & 31) * 128)) + (f3 * 4096)) + (a * 32768)) + ((b * 1048576) + (((k >> 5) & 127) * 33554432))); }
+fn fits12(k: i64) -> bool { return (k >= (0 - 2048)) && (k < 2048); }
+fn low12(k: i64) -> i64 { return ((k & 4095) ^ 2048) - 2048; }
+fn r_op(f3: i64, d: i64, a: i64, b: i64) { r_r(51, f3, 0, d, a, b); }          // add sll slt sltu xor srl or and
+fn r_shl(d: i64, a: i64, k: i64) { r_i(19, 1, d, a, k); }
+fn r_shr(d: i64, a: i64, k: i64) { r_i(19, 5, d, a, k); }                       // logical
+fn r_mv(d: i64, a: i64) { if d != a { r_i(19, 0, d, a, 0); } }
+fn r_movi(r: i64, v: i64) {
+  if fits12(v) { r_i(19, 0, r, 0, v); return; }
+  let l: i64 = low12(v);
+  var h: i64 = (v - l) >> 12;
+  if small(v) {
+    e4((55 + (r * 128)) + ((h & 1048575) * 4096));        // lui
+    if l != 0 { r_i(27, 0, r, r, l); }                    // addiw
+    return;
+  }
+  var s: i64 = 12;
+  while (h & 1) == 0 { h = h >> 1; s = s + 1; }
+  r_movi(r, h);
+  r_shl(r, r, s);
+  if l != 0 { r_i(19, 0, r, r, l); }
+}
+fn r_addi(d: i64, a: i64, k: i64, t: i64) {
+  // d = a + k; t is a scratch register different from a
+  if fits12(k) { if (k != 0) || (d != a) { r_i(19, 0, d, a, k); } }
+  else { r_movi(t, k); r_op(0, d, a, t); }
+}
+fn r_near(free: i64) {
+  // makes the offset of the memory operand fit into an instruction; free: a register to use if it is not the base
+  if fits12(AMO) { return; }
+  var t: i64 = free;
+  if AMR == free { t = R0; if AMR == R0 { t = R1; } }
+  let l: i64 = low12(AMO);
+  r_movi(t, AMO - l);
+  r_op(0, t, t, AMR);
+  AMR = t;
+  AMO = l;
+}
+fn r_ld(f3: i64, r: i64) { r_near(r); r_i(3, f3, r, AMR, AMO); }
+fn r_sd(f3: i64, r: i64) { r_near(R0); r_s(35, f3, AMR, r, AMO); }
+fn r_fld(c: i64, r: i64) { r_near(R0); if c == 3 { r_i(7, 3, r, AMR, AMO); } else { r_i(7, 2, r, AMR, AMO); } }
+fn r_fsd(c: i64, r: i64) { r_near(R0); if c == 3 { r_s(39, 3, AMR, r, AMO); } else { r_s(39, 2, AMR, r, AMO); } }
+fn r_slot(v: i64) { AMR = RSP; AMO = SPB + ((VLOC[v] - 100) * 8); }
+fn r_ri(v: i64, s: i64) -> i64 {
+  if VK[v] == 1 { if VLO[v] == 0 { return 0; } r_movi(s, VLO[v]); return s; }
+  if VLOC[v] >= 100 { r_slot(v); r_ld(3, s); return s; }
+  return VLOC[v];
+}
+fn r_done(v: i64, r: i64) { if VLOC[v] >= 100 { r_slot(v); r_sd(3, r); } }
+fn dbl7(c: i64) -> i64 { if c == 3 { return 1; } return 0; }
+fn r_fmov(d: i64, a: i64, c: i64) { if d != a { r_r(83, 0, 16 + dbl7(c), d, a, a); } }        // fsgnj
+fn r_fconst(s: i64, b: i64, c: i64) {
+  var t: i64 = 0;
+  if b != 0 { t = R0; r_movi(t, b); }
+  if c == 3 { r_r(83, 0, 121, s, t, 0); } else { r_r(83, 0, 120, s, t, 0); }
+}
+fn r_rf(v: i64, s: i64) -> i64 {
+  if VK[v] == 1 { r_fconst(s, VLO[v], VC[v]); return s; }
+  if VLOC[v] >= 100 { r_slot(v); r_fld(VC[v], s); return s; }
+  return VLOC[v] - 32;
+}
+fn r_fdone(v: i64, r: i64) { if VLOC[v] >= 100 { r_slot(v); r_fsd(VC[v], r); } }
+fn r_into(v: i64, r: i64) {
+  // the value of v in register r, numbered as in VLOC
+  if VC[v] == 0 { let q: i64 = r_ri(v, r); r_mv(r, q); }
+  else { let q: i64 = r_rf(v, r - 32); r_fmov(r - 32, q, VC[v]); }
+}
+fn r_mem(a: i64, b: i64, k: i64) {
+  var base: i64 = R0;
+  var d: i64 = k >> 4;
+  let sc: i64 = log2(k & 15);
+  if VK[a] == 1 { let l: i64 = low12(VLO[a] + d); r_movi(R0, (VLO[a] + d) - l); d = l; } else { base = r_ri(a, R0); }
+  if b >= 0 {
+    var x: i64 = r_ri(b, R1);
+    if sc > 0 { r_shl(R1, x, sc); x = R1; }
+    r_op(0, R0, base, x);
+    base = R0;
+  }
+  AMR = base;
+  AMO = d;
+}
+// Branch sites carry the instruction; the distance is filled in at the end of the function.
+fn r_fix(l: i64, n: i64) { FXS[NFX] = CN0; FXL[NFX] = l; FXB[NFX] = n; NFX = NFX + 1; }
+fn r_jump(l: i64) { r_fix(l, 0 - 1); e4(111); }
+fn r_jcc(f3: i64, x: i64, y: i64, l: i64) {
+  let n: i64 = NBR;
+  NBR = NBR + 1;
+  if n > 59990 { fail(22); }
+  if AGAIN == 0 { BFAR[n] = 0; }
+  if BFAR[n] == 1 { r_s(99, f3 ^ 1, x, y, 8); r_jump(l); return; }
+  r_fix(l, n);
+  r_s(99, f3, x, y, 0);
+}
+fn r_test(c: i64, x: i64, y: i64, l: i64) {
+  // to l if x c y
+  if c == C_EQ { r_jcc(0, x, y, l); }
+  else if c == C_NE { r_jcc(1, x, y, l); }
+  else if c == C_LT { r_jcc(4, x, y, l); }
+  else if c == C_GE { r_jcc(5, x, y, l); }
+  else if c == C_GT { r_jcc(4, y, x, l); }
+  else if c == C_LE { r_jcc(5, y, x, l); }
+  else if c == C_ULT { r_jcc(6, x, y, l); }
+  else { r_jcc(7, x, y, l); }
+}
+fn r_fset(c: i64, d: i64, a: i64, b: i64) -> i64 {
+  // d = a c b for floats, or its opposite: then the result is 1. False when either side is NaN, except for !=
+  let x: i64 = r_rf(a, G1);
+  let y: i64 = r_rf(b, G2);
+  let f: i64 = 80 + dbl7(VC[a]);
+  if (c == C_EQ) || (c == C_NE) { r_r(83, 2, f, d, x, y); if c == C_NE { return 1; } }
+  else if c == C_LT { r_r(83, 1, f, d, x, y); }
+  else if c == C_LE { r_r(83, 0, f, d, x, y); }
+  else if c == C_GT { r_r(83, 1, f, d, y, x); }
+  else { r_r(83, 0, f, d, y, x); }
+  return 0;
+}
+fn r_call(f: i64) {
+  // auipc x1, then jalr; see r_patch
+  if NCX > 59990 { fail(22); }
+  CXS[NCX] = CN0;
+  CXF[NCX] = f;
+  NCX = NCX + 1;
+  e4(151);
+  e4(32999);
+}
+fn r_patch(at: i64, to: i64) {
+  let w: i64 = to - at;
+  let near: i64 = w - 4;
+  if ((CODE[at + 4] & 127) == 103) && ((near >= (0 - 1048576)) && (near < 1048576)) {
+    patch4(at, 19);                                            // nop, then jal x1
+    patch4(at + 4, 239 + jaldist(near));
+    return;
+  }
+  let l: i64 = low12(w);
+  patch4(at, (CODE[at] + (CODE[at + 1] * 256)) + ((((w - l) >> 12) & 1048575) * 4096));
+  patch4(at + 4, ((CODE[at + 4] + (CODE[at + 5] * 256)) + (CODE[at + 6] * 65536)) + ((l & 4095) * 1048576));
+}
+fn jaldist(w: i64) -> i64 {
+  return ((((w >> 12) & 255) * 4096) + (((w >> 11) & 1) * 1048576)) + ((((w >> 1) & 1023) * 2097152) + (((w >> 20) & 1) * 2147483648));
+}
+fn bccdist(w: i64) -> i64 {
+  return ((((w >> 1) & 15) * 256) + (((w >> 11) & 1) * 128)) + ((((w >> 5) & 63) * 33554432) + (((w >> 12) & 1) * 2147483648));
+}
+fn r_low32(q: i64) { r_shl(q, q, 32); r_shr(q, q, 32); }      // the upper half becomes 0
+
+fn r_int(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  var q: i64 = VLOC[d];
+  if q >= 100 { q = R2; }
+  if (IK[i] > 0) && ((o == O_LSHR) || (o == O_AND)) {
+    // turned right by b, in 32 or 64 bits; or b without a
+    let x: i64 = r_ri(a, R0);
+    if o == O_AND { r_i(19, 4, R1, x, 4095); let y: i64 = r_ri(b, R0); r_op(7, q, R1, y); }
+    else if IK[i] == 1 {
+      r_i(27, 5, R1, x, VLO[b] & 31);                         // srliw, slliw
+      r_i(27, 1, q, x, (32 - VLO[b]) & 31);
+      r_op(6, q, q, R1);
+      r_low32(q);
+    }
+    else { r_shr(R1, x, VLO[b] & 63); r_shl(q, x, (64 - VLO[b]) & 63); r_op(6, q, q, R1); }
+    r_done(d, q);
+    return;
+  }
+  if VK[b] == 1 {
+    let k: i64 = VLO[b];
+    var f: i64 = 0 - 1;
+    var im: i64 = k;
+    if (o == O_ADD) && fits12(k) { f = 0; }
+    if (o == O_AND) && fits12(k) { f = 7; }
+    if (o == O_OR) && fits12(k) { f = 6; }
+    if (o == O_XOR) && fits12(k) { f = 4; }
+    if o == O_SHL { f = 1; im = k & 63; }
+    if o == O_LSHR { f = 5; im = k & 63; }
+    if o == O_SHR { f = 5; im = (k & 63) + 1024; }
+    if f >= 0 {
+      let x: i64 = r_ri(a, R0);
+      if (o == O_AND) && (k == 255) { r_i(19, 7, q, x, 255); }
+      else { r_i(19, f, q, x, im); }
+      if IT[i] == Y_U32 { r_low32(q); }
+      r_done(d, q);
+      return;
+    }
+    if (o == O_AND) && (k == 4294967295) { let x: i64 = r_ri(a, R0); r_shl(q, x, 32); r_shr(q, q, 32); r_done(d, q); return; }
+  }
+  let x: i64 = r_ri(a, R0);
+  let y: i64 = r_ri(b, R1);
+  if o == O_ADD { r_op(0, q, x, y); }
+  else if o == O_SUB { r_r(51, 0, 32, q, x, y); }
+  else if o == O_MUL { r_r(51, 0, 1, q, x, y); }
+  else if o == O_AND { r_op(7, q, x, y); }
+  else if o == O_OR { r_op(6, q, x, y); }
+  else if o == O_XOR { r_op(4, q, x, y); }
+  else if o == O_SHL { r_op(1, q, x, y); }
+  else if o == O_LSHR { r_op(5, q, x, y); }
+  else if o == O_SHR { r_r(51, 5, 32, q, x, y); }
+  else if o == O_DIV { r_r(51, 4, 1, q, x, y); }
+  else if o == O_REM { r_r(51, 6, 1, q, x, y); }
+  else {
+    // the smaller or larger: x, or around one instruction y
+    r_mv(R3, x);
+    if o == O_MIN { r_s(99, 5, y, x, 8); } else { r_s(99, 5, x, y, 8); }
+    r_i(19, 0, R3, y, 0);
+    r_mv(q, R3);
+  }
+  if IT[i] == Y_U32 { r_low32(q); }
+  r_done(d, q);
+}
+fn r_float(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let c: i64 = VC[d];
+  let z: i64 = dbl7(c);
+  var q: i64 = VLOC[d] - 32;
+  if VLOC[d] >= 100 { q = G0; }
+  if o == O_MOV {
+    if VK[IA[i]] == 1 { r_fconst(q, VLO[IA[i]], c); } else { let x: i64 = r_rf(IA[i], q); r_fmov(q, x, c); }
+    r_fdone(d, q);
+    return;
+  }
+  let a: i64 = r_rf(IA[i], G1);
+  if o == O_SQRT { r_r(83, 7, 44 + z, q, a, 0); r_fdone(d, q); return; }
+  let b: i64 = r_rf(IB[i], G2);
+  if o == O_ADD { r_r(83, 7, z, q, a, b); }
+  else if o == O_SUB { r_r(83, 7, 4 + z, q, a, b); }
+  else if o == O_MUL { r_r(83, 7, 8 + z, q, a, b); }
+  else if o == O_DIV { r_r(83, 7, 12 + z, q, a, b); }
+  else if o == O_FMA { let e: i64 = r_rf(IC[i], G0); r_r(67, 7, (e * 4) + z, q, a, b); }
+  else {
+    // min(a, b) is exactly a < b ? a : b
+    if o == O_MIN { r_r(83, 1, 80 + z, R0, a, b); } else { r_r(83, 1, 80 + z, R0, b, a); }
+    r_fmov(G0, a, c);
+    r_s(99, 1, R0, 0, 8);
+    r_r(83, 0, 16 + z, G0, b, b);
+    r_fmov(q, G0, c);
+  }
+  r_fdone(d, q);
+}
+fn r_load(i: i64) {
+  let t: i64 = IT[i];
+  let d: i64 = ID[i];
+  r_mem(IA[i], IB[i], IK[i]);
+  if VC[d] > 0 {
+    var q: i64 = VLOC[d] - 32;
+    if VLOC[d] >= 100 { q = G0; }
+    if t == Y_VCV { r_ld(2, R0); r_r(83, 7, 104, q, R0, 0); }           // lw, fcvt.s.w
+    else { r_fld(VC[d], q); }
+    r_fdone(d, q);
+    return;
+  }
+  var q: i64 = VLOC[d];
+  if q >= 100 { q = R2; }
+  if (t == Y_U8) || (t == Y_BOOL) { r_ld(4, q); }
+  else if t == Y_I8 { r_ld(0, q); }
+  else if t == Y_I32 { r_ld(2, q); }
+  else if t == Y_U32 { r_ld(6, q); }
+  else { r_ld(3, q); }
+  r_done(d, q);
+}
+fn r_store(i: i64) {
+  let t: i64 = IT[i];
+  let v: i64 = IC[i];
+  if VC[v] > 0 { let q: i64 = r_rf(v, G0); r_mem(IA[i], IB[i], IK[i]); r_fsd(VC[v], q); return; }
+  let q: i64 = r_ri(v, R2);
+  r_mem(IA[i], IB[i], IK[i]);
+  if esize(t) == 1 { r_sd(0, q); } else if esize(t) == 4 { r_sd(2, q); } else { r_sd(3, q); }
+}
+fn r_swap(m: i64, s: i64) {
+  // in R0 the bits of mask m change places with those s places higher
+  r_movi(R2, m);
+  r_shr(R1, R0, s);
+  r_op(7, R1, R1, R2);
+  r_op(7, R0, R0, R2);
+  r_shl(R0, R0, s);
+  r_op(6, R0, R0, R1);
+}
+fn r_ones(q: i64) {
+  // q = how many bits of R0 are 1
+  r_movi(R2, 6148914691236517205); r_shr(R1, R0, 1); r_op(7, R1, R1, R2); r_r(51, 0, 32, R0, R0, R1);
+  r_movi(R2, 3689348814741910323); r_shr(R1, R0, 2); r_op(7, R1, R1, R2); r_op(7, R0, R0, R2); r_op(0, R0, R0, R1);
+  r_movi(R2, 1085102592571150095); r_shr(R1, R0, 4); r_op(0, R0, R0, R1); r_op(7, R0, R0, R2);
+  r_movi(R2, 72340172838076673); r_r(51, 0, 1, R0, R0, R2); r_shr(q, R0, 56);
+}
+fn r_count(k: i64, x: i64, q: i64) {
+  if k == 0 { r_i(19, 0, R1, x, 0 - 1); r_i(19, 4, R0, x, 0 - 1); r_op(7, R0, R0, R1); r_ones(q); }      // the zeros below the lowest 1
+  else if k == 1 {
+    // all bits below the highest 1 become 1; the others are the zeros above it
+    r_mv(R0, x);
+    var s: i64 = 1;
+    while s < 64 { r_shr(R1, R0, s); r_op(6, R0, R0, R1); s = s * 2; }
+    r_i(19, 4, R0, R0, 0 - 1);
+    r_ones(q);
+  }
+  else if k == 2 { r_mv(R0, x); r_ones(q); }
+  else {
+    r_mv(R0, x);
+    r_swap(71777214294589695, 8);
+    r_swap(281470681808895, 16);
+    r_shr(R1, R0, 32);
+    if k == 3 { r_shl(q, R0, 32); r_shr(q, q, 32); }
+    else { r_shl(R0, R0, 32); r_op(6, q, R0, R1); }
+  }
+}
+fn r_epilogue() {
+  var r: i64 = 0;
+  var k: i64 = SPB + (NSPILL * 8);
+  while r < 32 {
+    if (USED[r] == 1) || (r == 1) { AMR = RSP; AMO = k; r_ld(3, r); k = k + 8; }
+    r = r + 1;
+  }
+  r_addi(RSP, RSP, FRAME, R0);
+  e4(32871);                                                     // ret
+}
+fn r_ins(i: i64) {
+  let o: i64 = IO[i];
+  let d: i64 = ID[i];
+  let a: i64 = IA[i];
+  let b: i64 = IB[i];
+  let k: i64 = IK[i];
+  // where a result goes: its register, or a scratch register and then its slot
+  var q: i64 = 0;
+  var p: i64 = 0;
+  if hasd(o) { q = VLOC[d]; p = q - 32; if q >= 100 { q = R2; p = G0; } }
+  if ((o == O_NOP) || (o == O_ENDL)) || (o == O_IF) { }
+  else if hasd(o) && ((VLOC[d] < 0) && (o <= O_LASTPURE)) { }
+  else if o == O_LD { r_load(i); }
+  else if o == O_ST { r_store(i); }
+  else if o == O_VDOT {
+    r_mv(R3, 0);
+    var g: i64 = 0;
+    while g < (4 * k) {
+      let w: i64 = r_ri(a, R0); AMR = w; AMO = g; r_ld(4, R2);
+      let x: i64 = r_ri(b, R1); AMR = x; AMO = g; r_ld(0, R1);
+      r_r(51, 0, 1, R2, R2, R1);
+      r_op(0, R3, R3, R2);
+      g = g + 1;
+    }
+    r_r(83, 7, 104, p, R3, 0);
+    r_fdone(d, p);
+  }
+  else if o == O_COUNT { let x: i64 = r_ri(a, R0); r_count(k, x, q); r_done(d, q); }
+  else if o == O_MULHI { let x: i64 = r_ri(a, R0); let y: i64 = r_ri(b, R1); r_r(51, 3 - (k * 2), 1, q, x, y); r_done(d, q); }
+  else if o == O_VINT {
+    let x: i64 = r_rf(a, G1);
+    var y: i64 = 0;
+    if k < 2 { y = r_rf(b, G2); }
+    r_r(83, 0, 112, R0, x, 0);                                   // fmv.x.w
+    if k < 2 { r_r(83, 0, 112, R1, y, 0); if k == 0 { r_op(0, R0, R0, R1); } else { r_op(4, R0, R0, R1); } }
+    else { r_i(27, 1, R1, R0, (k - 64) & 31); r_i(27, 5, R0, R0, (96 - k) & 31); r_op(6, R0, R0, R1); }
+    r_r(83, 0, 120, p, R0, 0);
+    r_fdone(d, p);
+  }
+  else if (o == O_VSUM) || (o == O_SPLAT) { let x: i64 = r_rf(a, p); r_fmov(p, x, 1); r_fdone(d, p); }
+  else if o == O_I2F { let x: i64 = r_ri(a, R0); r_r(83, 7, 104 + dbl7(VC[d]), p, x, 2); r_fdone(d, p); }
+  else if o == O_FBITS { let x: i64 = r_ri(a, R0); r_r(83, 0, 120 + dbl7(VC[d]), p, x, 0); r_fdone(d, p); }
+  else if o == O_F2I {
+    // what is not a number becomes 0: all bits of the result, or none
+    let x: i64 = r_rf(a, G1);
+    r_r(83, 2, 80 + dbl7(VC[a]), R1, x, x);
+    r_r(51, 0, 32, R1, 0, R1);
+    r_r(83, 1, 96 + dbl7(VC[a]), q, x, 2);
+    r_op(7, q, q, R1);
+    r_done(d, q);
+  }
+  else if o == O_BITS { let x: i64 = r_rf(a, G1); r_r(83, 0, 112 + dbl7(VC[a]), q, x, 0); if VC[a] != 3 { r_low32(q); } r_done(d, q); }
+  else if o == O_CVT { let x: i64 = r_rf(a, G1); if VC[d] == 3 { r_r(83, 0, 33, p, x, 0); } else { r_r(83, 7, 32, p, x, 1); } r_fdone(d, p); }
+  else if o == O_SET {
+    if isflt(IT[i]) { if r_fset(k, q, a, b) == 1 { r_i(19, 4, q, q, 1); } }
+    else {
+      let x: i64 = r_ri(a, R0);
+      var y: i64 = 0;
+      var im: bool = 1 == 0;
+      if VK[b] == 1 { im = ((k == C_LT) || (k == C_GE)) && fits12(VLO[b]); }
+      if im { r_i(19, 2, q, x, VLO[b]); if k == C_GE { r_i(19, 4, q, q, 1); } }
+      else {
+        y = r_ri(b, R1);
+        if (k == C_EQ) || (k == C_NE) {
+          if y != 0 { r_r(51, 0, 32, R0, x, y); } else { r_mv(R0, x); }
+          if k == C_EQ { r_i(19, 3, q, R0, 1); } else { r_op(3, q, 0, R0); }
+        }
+        else if (k == C_LT) || (k == C_GE) { r_op(2, q, x, y); }
+        else if (k == C_GT) || (k == C_LE) { r_op(2, q, y, x); }
+        else { r_op(3, q, x, y); }
+        if ((k == C_GE) || (k == C_LE)) || (k == C_UGE) { r_i(19, 4, q, q, 1); }
+      }
+    }
+    r_done(d, q);
+  }
+  else if o == O_LEA { r_mem(a, b, k); r_near(R0); r_i(19, 0, q, AMR, AMO); r_done(d, q); }
+  else if (o <= O_FMA) && (VC[d] > 0) { r_float(i); }
+  else if o == O_MOV { let x: i64 = r_ri(a, q); r_mv(q, x); r_done(d, q); }
+  else if o <= O_MAX { r_int(i); }
+  else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
+  else if o == O_BR { if no(nextis(i, k)) { r_jump(k); } }
+  else if o == O_BRC {
+    if isflt(IT[i]) {
+      let n: i64 = r_fset(d & 7, R0, a, b);
+      if (n ^ (d >> 3)) == 1 { r_jcc(0, R0, 0, k); } else { r_jcc(1, R0, 0, k); }
+    }
+    else { let x: i64 = r_ri(a, R0); let y: i64 = r_ri(b, R1); r_test(d, x, y, k); }
+  }
+  else if o == O_TRC { let x: i64 = r_ri(a, R0); let y: i64 = r_ri(b, R1); r_test(d, x, y, trapto(k, IL[i], IF[i])); }
+  else if o == O_TRAP { r_jump(trapto(k, IL[i], IF[i])); }
+  else if ((o == O_PARAM) || (o == O_ARG)) || ((o == O_GETR) || (o == O_RETV)) { group(i); }
+  else if o == O_SARG { let x: i64 = r_ri(a, R2); AMR = RSP; AMO = k * 8; r_sd(3, x); }
+  else if o == O_CALL { r_call(k); }
+  else if o == O_CALLI { let x: i64 = r_ri(a, R0); r_i(103, 0, 1, x, 0); }
+  else if o == O_FADR {
+    if q < 0 { q = R2; }
+    if NCX > 59990 { fail(22); }
+    CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
+    r_r(23, 0, 0, q, 0, 0); r_i(19, 0, q, q, 0);                  // auipc, addi
+    r_done(d, q);
+  }
+  else if (o == O_XADD) || (o == O_XCHG) {
+    let n: i64 = r_ri(a, R0);
+    let v: i64 = r_ri(b, R1);
+    if o == O_XADD { r_r(47, 3, 3, R2, n, v); } else { r_r(47, 3, 7, R2, n, v); }       // amoadd.d.aqrl, amoswap.d.aqrl
+    if VLOC[d] >= 0 { if VLOC[d] < 100 { r_mv(VLOC[d], R2); } r_done(d, R2); }
+  }
+  else if o == O_SP { if q < 0 { q = R2; } r_mv(q, RSP); r_done(d, q); }
+  else if o == O_PAUSE { e4(16777231); }
+  else if o == O_RET { r_epilogue(); }
+  else if o == O_SYS {
+    r_call(0 - 1);
+    if VLOC[d] >= 0 { if VLOC[d] < 100 { r_mv(VLOC[d], R2); } r_done(d, R2); }
+  }
+  else { fail(22); }
+}
+fn r_body(f: i64) {
+  FAD[f] = CN0;
+  r_addi(RSP, RSP, 0 - FRAME, R0);
+  var r: i64 = 0;
+  var k: i64 = SPB + (NSPILL * 8);
+  while r < 32 {
+    if (USED[r] == 1) || (r == 1) { AMR = RSP; AMO = k; r_sd(3, r); k = k + 8; }
+    r = r + 1;
+  }
+  var i: i64 = 0;
+  while i < NI { r_ins(i); i = i + 1; }
+  var n: i64 = 0;
+  while n < NTR {
+    let g: i64 = TRF[n];
+    if g >= 0 {
+      let common: i64 = label();
+      i = n;
+      while i < NTR {
+        if TRF[i] == g { LAB[TRK[i]] = CN0; r_movi(10, TRC[i]); r_jump(common); TRF[i] = 0 - 1; }
+        i = i + 1;
+      }
+      LAB[common] = CN0;
+      r_addi(RSP, RSP, 0 - 32, R0);
+      r_movi(11, DBASE + FNS[g]);
+      r_movi(12, NLEN[FNM[g]]);
+      r_call(GX[K_RT_TRAP]);
+    }
+    n = n + 1;
+  }
+}
+fn r_fn(f: i64) {
+  while (CN0 & 15) != 0 { e4(19); }
+  SPB = NOUT * 8;
+  FRAME = (SPB + (NSPILL * 8)) + 8;
+  var r: i64 = 0;
+  while r < 32 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
+  FRAME = align(FRAME, 16);
+  if FRAME > 32000 { fail(22); }
+  // again until every branch reaches its place
+  let start: i64 = CN0;
+  let calls: i64 = NCX;
+  AGAIN = 0;
+  var open: bool = 1 == 1;
+  while open {
+    CN0 = start; NCX = calls; NFX = 0; NBR = 0; NTR = 0; GEND = 0;
+    r_body(f);
+    open = 1 == 0;
+    var j: i64 = 0;
+    while j < NFX {
+      let w: i64 = LAB[FXL[j]] - FXS[j];
+      if (FXB[j] >= 0) && ((w > 4090) || (w < (0 - 4090))) { BFAR[FXB[j]] = 1; open = 1 == 1; }
+      if (w > 1048570) || (w < (0 - 1048570)) { fail(22); }
+      j = j + 1;
+    }
+    AGAIN = AGAIN + 1;
+  }
+  var i: i64 = 0;
+  while i < NFX {
+    let at: i64 = FXS[i];
+    let w: i64 = LAB[FXL[i]] - at;
+    let op: i64 = ((CODE[at] + (CODE[at + 1] * 256)) + (CODE[at + 2] * 65536)) + (CODE[at + 3] * 16777216);
+    if FXB[i] < 0 { patch4(at, op + jaldist(w)); } else { patch4(at, op + bccdist(w)); }
+    i = i + 1;
+  }
+}
+fn r_entry() {
+  ENTRY = CN0;
+  r_mv(10, RSP);
+  r_i(19, 0, RSP, RSP, 0 - 64);
+  r_call(GX[K_RT_START]);
+  e4(1048691);                          // ebreak
+  // system-call stub: arguments in the caller's outgoing slots, result in x3; nothing else changes
+  SYSAD = CN0;
+  r_i(19, 0, RSP, RSP, 0 - 64);
+  AMR = RSP;
+  var i: i64 = 0;
+  while i < 6 { AMO = i * 8; r_sd(3, 10 + i); i = i + 1; }
+  AMO = 48;
+  r_sd(3, 17);
+  AMO = 56;
+  r_sd(3, 1);                           // a new thread starts at the address stored here
+  AMO = 64;
+  r_ld(3, 17);
+  i = 0;
+  while i < 6 { AMO = 72 + (i * 8); r_ld(3, 10 + i); i = i + 1; }
+  e4(115);                              // ecall: x17 = number, x10.. = arguments
+  r_mv(R2, 10);
+  i = 0;
+  while i < 6 { AMO = i * 8; r_ld(3, 10 + i); i = i + 1; }
+  AMO = 48;
+  r_ld(3, 17);
+  AMO = 56;
+  r_ld(3, 1);
+  r_i(19, 0, RSP, RSP, 64);
+  e4(32871);
+}

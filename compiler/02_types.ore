@@ -38,7 +38,7 @@ global NREG: i64;          // region ids handed out so far
 global CN: [i64: 4];       // dimensions being parsed
 
 // target
-global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv
+global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv, 3 riscv64
 global OSV: i64;           // 0 linux, 1 bare
 global VLV: i64;           // f32 lanes in vf32
 global AMXV: i64;
@@ -209,7 +209,7 @@ fn isown(t: i64) -> bool { return isblock(t) || (t == Y_HANDLE); }
 fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isblock(t); }   // needs two registers
 fn slots(t: i64) -> i64 {
   // 8-byte argument slots taken by the first part of a value
-  if t == Y_VF { return VLV / 2; }
+  if t == Y_VF { return (VLV + 1) / 2; }
   return 1;
 }
 fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }

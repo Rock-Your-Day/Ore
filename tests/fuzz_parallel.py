@@ -5,8 +5,7 @@ A block must stop exactly when the model says memory is shared, and otherwise gi
 Usage: tests/fuzz_parallel.py COUNT [SEED [TARGET ...]]"""
 import concurrent.futures as cf, os, random, re, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); M = 2**64
-T = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"]}
-if "avx512f" not in open("/proc/cpuinfo").read(): del T["x86_avx512 linux"]
+from targets import RUN as T
 wrap = lambda v: (v + M // 2) % M - M // 2
 HEAD = """//@fuzz.ore
 global G: [i64: 400];

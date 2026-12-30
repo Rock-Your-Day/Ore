@@ -63,7 +63,7 @@ fn path_call[p](nr: i64, path: [u8]@p, a: i64, b: i64) -> i64 uses file {
     copy(sub(z, 0, len(path)), path);
     raw {
       var n: i64 = -4;
-      while n == -4 { n = syscall(nr, -100, addr_ro(z), a, b); }
+      while n == -4 { n = syscall(nr, -100, addr_ro(z), a, b, 0); }
       return n;
     }
   }
@@ -109,7 +109,7 @@ fn rename_file[a, b](from: [u8]@a, to: [u8]@b) -> i64 uses file {
     let z: [u8]@r = new(r, [u8], len(to) + 1);
     for i in 0..len(to) { if to[i] == 0 { return -22; } }
     copy(sub(z, 0, len(to)), to);
-    raw { return path_call(rt_nr(264, 38), from, -100, addr_ro(z)); }
+    raw { return path_call(rt_nr(316, 276), from, -100, addr_ro(z)); }
   }
 }
 // Replaces a file in one step: readers see the old contents or the new, never a part, even after a

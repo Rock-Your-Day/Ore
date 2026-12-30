@@ -21,19 +21,21 @@ fn main() -> i64 uses write {
   print_f32(((B[0] + B[63]) + B[10]) + vsum(abs(splat(-1.0) / splat(f32(VL)))), 1); print("\n");
   print_f32(fma(3.0, 4.0, 5.0), 1); print("\n");
   // more live vectors than registers forces spills
-  let a0: vf32 = splat(1.0); let a1: vf32 = splat(2.0); let a2: vf32 = splat(3.0); let a3: vf32 = splat(4.0);
-  let a4: vf32 = vload(A, 1); let a5: vf32 = vload(A, 2); let a6: vf32 = vload(A, 3); let a7: vf32 = vload(A, 4);
-  let b0: vf32 = a0 + a4; let b1: vf32 = a1 + a5; let b2: vf32 = a2 + a6; let b3: vf32 = a3 + a7;
-  let c0: vf32 = a0 * a4; let c1: vf32 = a1 * a5; let c2: vf32 = a2 * a6; let c3: vf32 = a3 * a7;
-  let d0: vf32 = a0 - a4; let d1: vf32 = a1 - a5; let d2: vf32 = a2 - a6; let d3: vf32 = a3 - a7;
-  let e0: vf32 = b0 * c3; let e1: vf32 = b1 * c2; let e2: vf32 = b2 * c1; let e3: vf32 = b3 * c0;
-  let f0: vf32 = b0 * d3; let f1: vf32 = b1 * d2; let f2: vf32 = b2 * d1; let f3: vf32 = b3 * d0;
-  let g0: vf32 = c0 * d3; let g1: vf32 = c1 * d2; let g2: vf32 = c2 * d1; let g3: vf32 = c3 * d0;
-  let s1: vf32 = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7));
-  let s2: vf32 = ((b0 + b1) + (b2 + b3)) + ((c0 + c1) + (c2 + c3));
-  let s3: vf32 = ((d0 + d1) + (d2 + d3)) + ((e0 + e1) + (e2 + e3));
-  let s4: vf32 = ((f0 + f1) + (f2 + f3)) + ((g0 + g1) + (g2 + g3));
-  vstore((s1 + s2) + (s3 + s4), B, 0);
+  for i in 0..4 step VL {
+    let a0: vf32 = splat(1.0); let a1: vf32 = splat(2.0); let a2: vf32 = splat(3.0); let a3: vf32 = splat(4.0);
+    let a4: vf32 = vload(A, i + 1); let a5: vf32 = vload(A, i + 2); let a6: vf32 = vload(A, i + 3); let a7: vf32 = vload(A, i + 4);
+    let b0: vf32 = a0 + a4; let b1: vf32 = a1 + a5; let b2: vf32 = a2 + a6; let b3: vf32 = a3 + a7;
+    let c0: vf32 = a0 * a4; let c1: vf32 = a1 * a5; let c2: vf32 = a2 * a6; let c3: vf32 = a3 * a7;
+    let d0: vf32 = a0 - a4; let d1: vf32 = a1 - a5; let d2: vf32 = a2 - a6; let d3: vf32 = a3 - a7;
+    let e0: vf32 = b0 * c3; let e1: vf32 = b1 * c2; let e2: vf32 = b2 * c1; let e3: vf32 = b3 * c0;
+    let f0: vf32 = b0 * d3; let f1: vf32 = b1 * d2; let f2: vf32 = b2 * d1; let f3: vf32 = b3 * d0;
+    let g0: vf32 = c0 * d3; let g1: vf32 = c1 * d2; let g2: vf32 = c2 * d1; let g3: vf32 = c3 * d0;
+    let s1: vf32 = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7));
+    let s2: vf32 = ((b0 + b1) + (b2 + b3)) + ((c0 + c1) + (c2 + c3));
+    let s3: vf32 = ((d0 + d1) + (d2 + d3)) + ((e0 + e1) + (e2 + e3));
+    let s4: vf32 = ((f0 + f1) + (f2 + f3)) + ((g0 + g1) + (g2 + g3));
+    vstore((s1 + s2) + (s3 + s4), B, i);
+  }
   print_f32(B[0], 1); print(" "); print_f32(B[3], 1); print("\n");
   return 0;
 }

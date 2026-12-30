@@ -7,7 +7,7 @@ Usage: tests/fuzz_nests.py [COUNT] [SEED] [TARGET ...]"""
 import concurrent.futures as cf, os, random, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import glob
-from fuzz_loops import plain, root as ROOT
+from fuzz_loops import RUN, plain, root as ROOT
 
 def changed(tmp, name, old, new):
     text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [ROOT + "/lib/rt.ore", ROOT + "/lib/bare.ore", *sorted(glob.glob(ROOT + "/compiler/*.ore"))])
@@ -84,7 +84,7 @@ def job(a):
         b = subprocess.run([f"{ROOT}/tools/ore", "build", "-t", t, "-o", out, src], capture_output=True, text=True, env=env)
         if b.returncode: return seed, "build", f"{t}: {b.stdout + b.stderr}"[:300], 0
         if t == ts[0]: made[k] = open(out, "rb").read()
-        try: p = subprocess.run((["qemu-aarch64"] if t.startswith("arm64") else []) + [out], capture_output=True, text=True, timeout=60)
+        try: p = subprocess.run(RUN[t] + [out], capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired: return seed, "slow", t, 0
         res.append((p.returncode, p.stdout if p.returncode == 0 else "", p.stderr)); os.unlink(out)
     new = made["never"] != made["always"]
@@ -93,7 +93,7 @@ def job(a):
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; first = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    ts = sys.argv[3:] or ["x86_avx512 linux", "x86_avx2 linux", "arm64 linux"]
+    ts = sys.argv[3:] or list(RUN)
     tmp = tempfile.mkdtemp(prefix="nests."); least = "const TILEMIN: i64 = 32768;"; c = {}; many = 0
     orecs = {"plain": plain(tmp), "always": changed(tmp, "always", least, "const TILEMIN: i64 = 1;"), "never": changed(tmp, "never", "  if st < 0 { return 0 - 1; }", "  if st < 60000 { return 0 - 1; }")}
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:

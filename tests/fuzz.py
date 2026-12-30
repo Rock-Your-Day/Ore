@@ -148,7 +148,8 @@ def gpu(seed, ore, exp, tmp):
     if r.returncode < 0: return "driver crash"
     if r.returncode or got != exp.split(): return f"rc={r.returncode} {r.stdout}{r.stderr} first difference at {next((i for i, (a, b) in enumerate(zip(got, exp.split())) if a != b), '?')}"
     for x in (".g.ore", ".spv", ".G", ".O"): os.remove(f + x)
-RUN = {"x86_avx512 linux": [], "x86_avx2 linux": [], "arm64 linux": ["qemu-aarch64", "-cpu", "max"]}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from targets import RUN
 def one(seed, targets, tmp):
     ore, py = gen(seed); env = dict(w=w, dv=dv, rm=rm, shl=shl, shr=shr, lshr=lshr, f32=f32, bits=bits, fmin=fmin, fmax=fmax)
     exec(py, env); exp = "".join(f"{x}\n" for x in env["out"]); src = f"{tmp}/{seed}.ore"; open(src, "w").write(ore)

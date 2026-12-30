@@ -60,11 +60,12 @@ fn header(clen: i64, dlen: i64) {
   HN = 0;
   h4(1179403647); h1(2); h1(1); h1(1); h1(0); h8(0);
   h1(2); h1(0);
-  if ARCHV == 0 { h1(62); } else { h1(183); }
+  if ARCHV == 0 { h1(62); } else if ARCHV == 3 { h1(243); } else { h1(183); }
   h1(0);
   h4(1);
   h8(CBASE + ENTRY);
-  h8(64); h8(0); h4(0);
+  h8(64); h8(0);
+  if ARCHV == 3 { h4(4); } else { h4(0); }          // floats travel in float registers
   h1(64); h1(0); h1(56); h1(0); h1(6); h1(0); h1(64); h1(0); h4(0);
   phdr(1, 5, 4096, CBASE, clen, clen, 4096);
   let ro: i64 = align(LITN, 4096);         // text literals cannot be written
@@ -108,7 +109,7 @@ fn genfn(f: i64) {
   optimize();
   allocate();
   if ARCHV != 2 { if reload() { allocate(); } }
-  if ARCHV == 0 { x_fn(f); } else { a_fn(f); }
+  if ARCHV == 0 { x_fn(f); } else if ARCHV == 3 { r_fn(f); } else { a_fn(f); }
 }
 fn main() -> i64 uses read, write {
   // the keyword list is lexed first, so keyword k gets name id k
@@ -147,6 +148,7 @@ fn main() -> i64 uses read, write {
   if FPN[GX[K_MAIN]] != 0 { P = FTK[GX[K_MAIN]]; fail(16); }
   if FRT[GX[K_MAIN]] != Y_I64 { P = FTK[GX[K_MAIN]]; fail(4); }
   if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } RSOME = 2; x_entry(); }
+  else if ARCHV == 3 { MASKI = 1073741792; MASKS = 268174080; MASKF = 536870911; RSOME = 0 - 1; r_entry(); }
   else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; RSOME = 0 - 1; a_entry(); }
   i = 0;
   while i < NW {
@@ -164,7 +166,7 @@ fn main() -> i64 uses read, write {
     let at: i64 = CXS[i];
     var to: i64 = SYSAD;
     if CXF[i] >= 0 { to = FAD[CXF[i]]; }
-    if ARCHV == 0 { patch4(at, to - (at + 4)); } else { a_patchcall(at, to); }
+    if ARCHV == 0 { patch4(at, to - (at + 4)); } else if ARCHV == 3 { r_patch(at, to); } else { a_patchcall(at, to); }
     i = i + 1;
   }
   let clen: i64 = align(CN0, 4096);

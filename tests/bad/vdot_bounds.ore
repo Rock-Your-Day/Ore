@@ -1,2 +1,2 @@
 //! E19
-fn main() -> i64 { region r { let a: [u8]@r = new(r, [u8], 99); let b: [i8]@r = new(r, [i8], 32); let v: vf32 = vdot(a, 0, b, 0, 8); return i64(vsum(v)); } }
+fn main() -> i64 { region r { let a: [u8]@r = new(r, [u8], 99); let b: [i8]@r = new(r, [i8], 128); let v: vf32 = vdot(a, 0, b, 0, 25); return i64(vsum(v)); } }

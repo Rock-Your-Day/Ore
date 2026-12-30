@@ -1179,6 +1179,7 @@ fn d_target() {
   if isk(K_X86_AVX512) { ARCHV = 0; VLV = 16; AMXV = 1; }
   else if isk(K_X86_AVX2) { ARCHV = 0; VLV = 8; AMXV = 0; }
   else if isk(K_ARM64) { ARCHV = 1; VLV = 4; AMXV = 0; }
+  else if isk(K_RISCV64) { ARCHV = 3; VLV = 1; AMXV = 0; if TV[P + 1] != K_LINUX { P = P + 1; fail(1); } }
   else if isk(K_SPIRV) { ARCHV = 2; VLV = 4; AMXV = 0; P = P + 1; eat(';'); return; }
   else { fail(1); }
   P = P + 1;
