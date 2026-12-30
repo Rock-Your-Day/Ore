@@ -84,9 +84,15 @@ class G:
                 o.append("}")
             elif k < .87 and depth and len(ix) < 3:
                 # as an insertion sort does it: the test looks at the element before
-                j = "j" + g.name(); o.append(f"var {j}: i64 = {r.choice(['7', 'k', '20', ix[-1]])}; while {j} > 0 {{ if {g.c(vs, [f'({j} - 1)', *ix], 1)} {{ break; }}")
+                j = "j" + g.name(); o.append(f"var {j}: i64 = {r.choice(['7', 'k', '20', ix[-1]])}; while {j} > 0 {{")
+                it = [f"({j} - 1)", *ix][:3]; vs2 = list(vs)
+                for _ in range(r.randint(0, 2)): v = g.name(); t2 = r.choice(g.types); o.append(f"let {v}: {t2} = {g.e(t2, vs2, it, 1)};"); vs2.append((v, t2))
+                o.append(f"if {g.c(vs, it, 1)} {{ break; }}")
+                for v, t2 in vs2[len(vs):]:
+                    a = [a for a in g.arrs if (ARR[a] if ARR[a] in ("f32", "f64") else "i64") == t2]
+                    if a: o.append(f"{r.choice(a)}[{j}] = {v};")
                 if r.random() < .5: o.append(f"q[{j} & 31] = q[({j} - 1) & 31];")
-                o += g.body(vs, [f"({j} - 1)", *ix][:3], 0, False); o.append(f"{j} = {j} - 1; }}")
+                o += g.body(vs2, it, 0, False); o.append(f"{j} = {j} - 1; }}")
             elif k < .89: o.append(f"q[({g.index(ix)}) & 31] = q[({g.index(ix)}) & 31];")
             elif depth and len(ix) < 3:
                 j = "j" + g.name(); o.append(g.head(j, r.choice(["0", "0", "1", "k"]), r.choice(["3", "k", "7", "hi", "20"])))
