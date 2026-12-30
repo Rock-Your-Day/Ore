@@ -72,7 +72,8 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 |---|---|
 | anything | `./bootstrap.sh --cross`, `tests/run.py` |
 | optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
-| byte vectorization | `tests/bytes.py`, `tests/run.py` |
+| byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |
+| `match` | `tests/fuzz_match.py 2000 SEED` |
 | types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
 | files, network, runtime | `tests/io.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
 | encryption | `tests/tls/*.py` |

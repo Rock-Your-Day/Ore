@@ -1,0 +1,25 @@
+// Loops over bytes that write at a fixed distance, followed by a loop with lanes of 64 bits. The distance once
+// depended on that later loop (on AVX-512): the bytes went into the array behind.
+fn shift[a, b](d: [u8]@a, x: [u8]@b, n: i64) { for i in 0..n { d[i + 40] = x[i] + 1; } }
+fn both[a, b, c](d: [u8]@a, x: [u8]@b, y: [i8]@c, n: i64) { for i in 0..n { d[i] = x[i + 8] - y[i + 24]; d[i + 16] = 7; } }
+fn other[a](o: [u8]@a) -> i64 { var c: i64 = 0; for i in 0..64 { if o[i] != 200 { c = c + 1; } } return c; }
+fn total[a](o: [u8]@a) -> i64 { var s: i64 = 0; for i in 0..len(o) { s = ((s * 31) + o[i]) & 1048575; } return s; }
+fn main() -> i64 uses write {
+  region r {
+    let x: [u8]@r = new(r, [u8], 64);
+    let y: [i8]@r = new(r, [i8], 64);
+    let d: [u8]@r = new(r, [u8], 56);
+    let behind: [u8]@r = new(r, [u8], 64);
+    for i in 0..64 { x[i] = i; y[i] = 2 - i; behind[i] = 200; }
+    shift(d, x, 16);
+    print_int(d[39]); print(" "); print_int(d[40]); print(" "); print_int(d[55]); print(" "); print_int(other(behind)); print("\n");
+    shift(d, x, 15);
+    both(d, x, y, 33);
+    print_int(total(d)); print(" ");
+    both(d, x, y, 40);
+    print_int(total(d)); print(" "); print_int(other(behind)); print("\n");
+  }
+  return 0;
+}
+//= 0 1 16 0
+//= 566191 963112 0

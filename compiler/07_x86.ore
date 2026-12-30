@@ -915,7 +915,7 @@ fn x_vcmp(t: i64, c: i64, a: i64, b: i64) {
 fn x_wmem(i: i64) {
   // vectors from and to memory; small numbers fill lanes of 64 bits, or of 16 when W16 is set
   let t: i64 = IT[i] & 63;
-  let w16: bool = (IT[i] & W16) != 0;
+  let w16: bool = (IT[i] & W16) != 0;       // always 16 bytes of memory; WN is gone here: it belongs to the last loop that became vectors
   let l: i64 = vl(2);
   var q: i64 = 0;
   if IO[i] == O_WST { q = rf(IC[i], 0); } else { q = rfd(ID[i], 0); }
@@ -927,7 +927,7 @@ fn x_wmem(i: i64) {
     if w16 {
       if VLV == 16 {
         EVF = 1;
-        vm(PS38 + 1, 1, 48, q, 0, WN);                                  // vpmovwb, masked if EVM
+        vm(PS38 + 1, 1, 48, q, 0, 16);                                  // vpmovwb, masked if EVM
         EVF = 0;
       }
       else {
@@ -952,8 +952,8 @@ fn x_wmem(i: i64) {
   }
   if w16 {
     if VLV == 16 { EVF = 1; }
-    if t == Y_I8 { vm(PS38, 1, 32, q, 0, WN); }                          // vpmovsxbw
-    else { vm(PS38, 1, 48, q, 0, WN); }                                  // vpmovzxbw
+    if t == Y_I8 { vm(PS38, 1, 32, q, 0, 16); }                          // vpmovsxbw
+    else { vm(PS38, 1, 48, q, 0, 16); }                                  // vpmovzxbw
     EVF = 0;
     EVM = 0;
     fdone(ID[i], q);
