@@ -141,7 +141,7 @@ fn vl(c: i64) -> i64 { if (c != 2) && (c != 4) { return 0; } if VLV == 16 { retu
 fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } if c == 4 { return PS66 + 8; } return PS0; }
 fn fmovr(d: i64, a: i64, c: i64) { if d != a { vr(PS0, vl(c), 40, d, 0, a); } }
 fn fconst(s: i64, b: i64, c: i64) {
-  if b == 0 { vr(PS0, 0, 87, s & 7, s & 7, s & 7); if s > 7 { fail(22); } }
+  if (b == 0) && (s < 8) { vr(PS0, 0, 87, s, s, s); }
   else { movi(0, b); if c == 3 { vr(PS66 + 8, 0, 110, s, 0, 0); } else { vr(PS66, 0, 110, s, 0, 0); } }
 }
 fn rf(v: i64, s: i64) -> i64 {
@@ -871,31 +871,10 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_BRC { x_branch(i); }
   else if o == O_TRC { cmpof(i); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
   else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i], IF[i])); }
-  else if o == O_PARAM {
-    if (VLOC[d] >= 0) && (k < 2) {
-      // rcx rdx, or xmm1 xmm2
-      if VC[d] == 0 { let q: i64 = rd(d, k + 1); movr(q, k + 1); done(d, q); }
-      else { let q: i64 = rfd(d, k + 1); fmovr(q, k + 1, VC[d]); fdone(d, q); }
-    }
-    else if VLOC[d] >= 0 {
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME + 8) + (k * 8);
-      if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
-      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
-    }
-  }
-  else if (o == O_ARG) && (k < 2) {
-    if VC[a] == 0 { rto(k + 1, a); }
-    else { let q: i64 = rf(a, k + 1); fmovr(k + 1, q, VC[a]); }
-  }
-  else if (o == O_ARG) || (o == O_SARG) {
-    if VC[a] == 0 {
-      if (VK[a] == 1) && small(VLO[a]) {
-        MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8;
-        opm(1, 0, 199, 0); e4(VLO[a]);
-      }
-      else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
-    }
-    else { let q: i64 = rf(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
+  else if ((o == O_PARAM) || (o == O_ARG)) || ((o == O_GETR) || (o == O_RETV)) { group(i); }
+  else if o == O_SARG {
+    if (VK[a] == 1) && small(VLO[a]) { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 199, 0); e4(VLO[a]); }
+    else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
   }
   else if o == O_CALL { callto(k); }
   else if o == O_CALLI { rto(0, a); e2(255, 208); }
@@ -915,28 +894,6 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_PAUSE { e2(243, 144); }
   else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
-  else if (o == O_GETR) && (k > 1) {
-    if VLOC[d] >= 0 {
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (k - 2) * 8;
-      if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
-      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
-    }
-  }
-  else if (o == O_RETV) && (k > 1) {
-    // rax and rdx may already hold parts 0 and 1
-    if VC[a] == 0 { let q: i64 = ri(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); opm(1, 0, 137, q); }
-    else { let q: i64 = rf(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
-  }
-  else if o == O_GETR {
-    if VLOC[d] >= 0 {
-      if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }
-      else { let q: i64 = rfd(d, 0); fmovr(q, 0, VC[d]); fdone(d, q); }
-    }
-    else if VC[d] == 2 { fail(22); }
-  }
-  else if o == O_RETV {
-    if VC[a] == 0 { rto(k * 2, a); } else { let q: i64 = rf(a, 0); fmovr(0, q, VC[a]); }
-  }
   else if o == O_RET { x_epilogue(); }
   else if o == O_SYS { e1(232); e4(SYSAD - (CN0 + 4)); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
   else if o == O_OUTB { rto(2, a); rto(0, b); e1(238); }
@@ -950,6 +907,7 @@ fn stacklow() -> i64 {
 }
 fn x_fn(f: i64) {
   NFX = 0;
+  GEND = 0;
   NTR = 0;
   while (CN0 & 15) != 0 { e1(204); }
   FAD[f] = CN0;
@@ -995,9 +953,7 @@ fn x_fn(f: i64) {
       // rt_trap(code, function name, name length) never returns
       opr(1, 0, 131, 5, 4); e1(40);
       movi(2, DBASE + FNS[g]);
-      movi(0, NLEN[FNM[g]]);
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 16;
-      opm(1, 0, 137, 0);
+      movi(6, NLEN[FNM[g]]);
       callto(GX[K_RT_TRAP]);
     }
     n = n + 1;

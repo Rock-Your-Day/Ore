@@ -478,25 +478,8 @@ fn a_ins(i: i64) {
   }
   else if o == O_TRC { a_cmp(a, b); a_jcc(a_cc(d), trapto(k, IL[i], IF[i])); }
   else if o == O_TRAP { a_jump(trapto(k, IL[i], IF[i])); }
-  else if o == O_PARAM {
-    if (VLOC[d] >= 0) && (k < 2) {
-      if VC[d] == 0 { if VLOC[d] < 100 { a_mov(VLOC[d], k); } a_done(d, k); }
-      else { if VLOC[d] < 100 { a_fmov(VLOC[d] - 32, F1 + k, VC[d]); } a_fdone(d, F1 + k); }
-    }
-    else if VLOC[d] >= 0 {
-      AMR = SP;
-      AMO = FRAME + (k * 8);
-      if VC[d] == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } a_ls(4181721088, q, 8); a_done(d, q); }
-      else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } a_fls(0, VC[d], q); a_fdone(d, q); }
-    }
-  }
-  else if (o == O_ARG) && (k < 2) {
-    if VC[a] == 0 { a_mov(k, a_ri(a, k)); } else { a_fmov(F1 + k, a_rf(a, F1 + k), VC[a]); }
-  }
-  else if (o == O_ARG) || (o == O_SARG) {
-    if VC[a] == 0 { let q: i64 = a_ri(a, S2); AMR = SP; AMO = k * 8; a_ls(4177526784, q, 8); }
-    else { let q: i64 = a_rf(a, F0); AMR = SP; AMO = k * 8; a_fls(1, VC[a], q); }
-  }
+  else if ((o == O_PARAM) || (o == O_ARG)) || ((o == O_GETR) || (o == O_RETV)) { group(i); }
+  else if o == O_SARG { let q: i64 = a_ri(a, S2); AMR = SP; AMO = k * 8; a_ls(4177526784, q, 8); }
   else if o == O_CALL { a_call(k); }
   else if o == O_CALLI { a3(3594452992, 0, a_ri(a, S0), 0); }          // blr
   else if o == O_FADR {
@@ -519,33 +502,6 @@ fn a_ins(i: i64) {
   }
   else if o == O_SP { var q: i64 = VLOC[d]; if (q >= 100) || (q < 0) { q = S2; } e4(2432696320 + (q + (SP * 32))); a_done(d, q); }
   else if o == O_PAUSE { e4(3573751871); }                            // yield
-  else if (o == O_GETR) && (k > 1) {
-    if VLOC[d] >= 0 {
-      AMR = SP;
-      AMO = (k - 2) * 8;
-      if VC[d] == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } a_ls(4181721088, q, 8); a_done(d, q); }
-      else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } a_fls(0, VC[d], q); a_fdone(d, q); }
-    }
-  }
-  else if (o == O_RETV) && (k > 1) {
-    // x15 and x17 may already hold parts 0 and 1
-    if VC[a] == 0 { let q: i64 = a_ri(a, 0); AMR = SP; AMO = FRAME + ((k - 2) * 8); a_ls(4177526784, q, 8); }
-    else { let q: i64 = a_rf(a, F1); AMR = SP; AMO = FRAME + ((k - 2) * 8); a_fls(1, VC[a], q); }
-  }
-  else if o == O_GETR {
-    if VLOC[d] >= 0 {
-      if VC[d] == 0 {
-        let s: i64 = S2 + (k * 2);
-        if VLOC[d] < 100 { a_mov(VLOC[d], s); }
-        a_done(d, s);
-      }
-      else { if VLOC[d] < 100 { a_fmov(VLOC[d] - 32, F0, VC[d]); } a_fdone(d, F0); }
-    }
-  }
-  else if o == O_RETV {
-    if VC[a] == 0 { a_mov(S2 + (k * 2), a_ri(a, S2 + (k * 2))); }
-    else { a_fmov(F0, a_rf(a, F0), VC[a]); }
-  }
   else if o == O_RET { a_epilogue(); }
   else if o == O_SYS {
     e4(2483027968 + (((SYSAD - CN0) >> 2) & 67108863));
@@ -554,6 +510,7 @@ fn a_ins(i: i64) {
 }
 fn a_fn(f: i64) {
   NFX = 0;
+  GEND = 0;
   NTR = 0;
   while (CN0 & 15) != 0 { e4(3558866944); }
   FAD[f] = CN0;
@@ -596,9 +553,7 @@ fn a_fn(f: i64) {
       LAB[common] = CN0;
       a_addi(SP, SP, 0 - 32, S0);
       a_movi(1, DBASE + FNS[g]);
-      a_movi(S2, NLEN[FNM[g]]);
-      AMR = SP; AMO = 16;
-      a_ls(4177526784, S2, 8);
+      a_movi(2, NLEN[FNM[g]]);
       a_call(GX[K_RT_TRAP]);
     }
     n = n + 1;

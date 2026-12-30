@@ -546,11 +546,8 @@ fn s_return() {
   eat(';');
 }
 fn retval(t: i64, a: i64, b: i64) {
-  // structs are returned in memory, in the caller's argument slots; everything else in registers
-  var k: i64 = 0;
-  if isst(t) { k = 2; }
   var j: i64 = 0;
-  while j < leaves(t) { emit(O_RETV, valty(leafty(t, j)), 0 - 1, part(t, a, b, j), 0 - 1, 0 - 1, k + j); j = j + 1; }
+  while j < leaves(t) { emit(O_RETV, valty(leafty(t, j)), 0 - 1, part(t, a, b, j), 0 - 1, 0 - 1, j); j = j + 1; }
   emit(O_RET, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0);
 }
 fn s_jump(isbreak: i64) {

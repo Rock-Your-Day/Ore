@@ -4,31 +4,87 @@ fn up(a: i64, b: i64) -> bool { return a < b; }
 fn down(a: i64, b: i64) -> bool { return a > b; }
 fn up64(a: f64, b: f64) -> bool { return a < b; }
 fn down64(a: f64, b: f64) -> bool { return a > b; }
-// Stable: equal elements keep their order. Merges runs of 8 upwards.
+// Stable: equal elements keep their order.
 fn sort[T: type, a](x: [T]@a, before: fn(T, T) -> bool) {
   let n: i64 = len(x);
-  var s: i64 = 0;
-  while s < n {
-    for i in (s + 1)..min(s + 8, n) {
-      let v: T = x[i];
-      var j: i64 = i;
-      while j > s { if !before(v, x[j - 1]) { break; } x[j] = x[j - 1]; j = j - 1; }
-      x[j] = v;
-    }
-    s = s + 8;
+  // in order already, or all of it backwards?
+  var i: i64 = 1;
+  while i < n { if before(x[i], x[i - 1]) { break; } i = i + 1; }
+  if i >= n { return; }
+  if i == 1 {
+    while i < n { if !before(x[i], x[i - 1]) { break; } i = i + 1; }
+    if i == n { reverse(x); return; }
   }
-  if n <= 8 { return; }
+  if n <= 20 { insert_sort(x, before); return; }
+  if n >= 512 {
+    // numbers in their usual order need no comparisons
+    raw {
+      if same(before, up) { sort_digits(forge([i64]@a, addr(x), n), digits_up, up); return; }
+      if same(before, down) { sort_digits(forge([i64]@a, addr(x), n), digits_down, down); return; }
+      if same(before, up64) { sort_digits(forge([i64]@a, addr(x), n), digits_up64, bits_up64); return; }
+      if same(before, down64) { sort_digits(forge([i64]@a, addr(x), n), digits_down64, bits_down64); return; }
+    }
+  }
   region t {
-    let y: [T]@t = new(t, [T], n);
-    var w: i64 = 8;
-    var there: bool = false;       // the runs are in y
-    while w < n {
-      if there { merge_runs(y, x, w, before); } else { merge_runs(x, y, w, before); }
-      there = !there;
-      w = w * 2;
-    }
-    if there { copy(x, y); }
+    var depth: i64 = 4;
+    while (n >> (depth / 2)) > 1 { depth = depth + 2; }
+    sort_parts(x, new(t, [T], n), before, depth);
   }
+}
+fn insert_sort[T: type, a](x: [T]@a, before: fn(T, T) -> bool) {
+  for i in 1..len(x) {
+    let v: T = x[i];
+    var j: i64 = i;
+    while j > 0 { if !before(v, x[j - 1]) { break; } x[j] = x[j - 1]; j = j - 1; }
+    x[j] = v;
+  }
+}
+fn middle_of[T: type](a: T, b: T, c: T, before: fn(T, T) -> bool) -> T {
+  if before(b, a) {
+    if before(c, b) { return b; }
+    if before(c, a) { return c; }
+    return a;
+  }
+  if before(c, a) { return a; }
+  if before(c, b) { return c; }
+  return b;
+}
+// Splits x at an element p: first those that come before p, then the others, and sorts both parts. After too many
+// splits, which an unlucky order can cause, the rest is merged.
+fn sort_parts[T: type, a, b](x: [T]@a, y: [T]@b, before: fn(T, T) -> bool, depth: i64) requires (len(x) == len(y)) {
+  let n: i64 = len(x);
+  if n <= 20 { insert_sort(x, before); return; }
+  if depth == 0 { merge_sort(x, y, before); return; }
+  let q: i64 = n / 8;
+  var p: T = middle_of(x[q], x[4 * q], x[7 * q], before);
+  if n > 200 { p = middle_of(middle_of(x[0], x[q], x[2 * q], before), middle_of(x[3 * q], x[4 * q], x[5 * q], before), middle_of(x[6 * q], x[7 * q], x[n - 1], before), before); }
+  // every element is written to both places, but only one of them moves on: no jump depends on the data
+  var l: i64 = 0;
+  for i in 0..n { let v: T = x[i]; x[l] = v; y[i - l] = v; l = l + i64(before(v, p)); }
+  if l == 0 {
+    // p is one of the first, and all are in y: those that are equal to p are done
+    for i in 0..n { let v: T = y[i]; x[l] = v; y[i - l] = v; l = l + i64(!before(p, v)); }
+    copy(sub(x, l, n - l), sub(y, 0, n - l));
+  }
+  else {
+    copy(sub(x, l, n - l), sub(y, 0, n - l));
+    sort_parts(sub(x, 0, l), sub(y, 0, l), before, depth - 1);
+  }
+  sort_parts(sub(x, l, n - l), sub(y, l, n - l), before, depth - 1);
+}
+// Merges runs of 8 upwards; y is room of the same size.
+fn merge_sort[T: type, a, b](x: [T]@a, y: [T]@b, before: fn(T, T) -> bool) requires (len(x) == len(y)) {
+  let n: i64 = len(x);
+  var s: i64 = 0;
+  while s < n { insert_sort(sub(x, s, min(8, n - s)), before); s = s + 8; }
+  var w: i64 = 8;
+  var there: bool = false;       // the runs are in y
+  while w < n {
+    if there { merge_runs(y, x, w, before); } else { merge_runs(x, y, w, before); }
+    there = !there;
+    w = w * 2;
+  }
+  if there { copy(x, y); }
 }
 fn merge_runs[T: type, a, b](x: [T]@a, y: [T]@b, w: i64, before: fn(T, T) -> bool) requires (len(x) == len(y)) {
   let n: i64 = len(x);
@@ -45,6 +101,69 @@ fn merge_runs[T: type, a, b](x: [T]@a, y: [T]@b, w: i64, before: fn(T, T) -> boo
     }
     s = e;
   }
+}
+// Numbers by their digits. 'key' turns the bits of an element into a number without a sign that has the wanted order;
+// 'before' says the same as a comparison, for short pieces.
+const SIGN: i64 = -9223372036854775807 - 1;
+fn digits_up(v: i64) -> i64 { return v ^ SIGN; }
+fn digits_down(v: i64) -> i64 { return v ^ 9223372036854775807; }
+fn digits_up64(v: i64) -> i64 { let b: i64 = bits(from_bits64(v) + 0.0); return b ^ ((b >> 63) | SIGN); }       // 0.0 and -0.0 are equal
+fn digits_down64(v: i64) -> i64 { let b: i64 = bits(from_bits64(v) + 0.0); return b ^ (((b ^ -1) >> 63) & 9223372036854775807); }
+fn bits_up64(a: i64, b: i64) -> bool { return from_bits64(a) < from_bits64(b); }
+fn bits_down64(a: i64, b: i64) -> bool { return from_bits64(a) > from_bits64(b); }
+fn sort_digits[a](x: [i64]@a, key: fn(i64) -> i64, before: fn(i64, i64) -> bool) {
+  region t { digits_of(x, new(t, [i64], len(x)), new(t, [i64], 1024), key, before, false); }
+}
+// Sorts x with the room in y; the result goes to y if 'over' is true.
+fn digits_of[a, b, c](x: [i64]@a, y: [i64]@b, c: [i64]@c, key: fn(i64) -> i64, before: fn(i64, i64) -> bool, over: bool) requires ((len(x) == len(y)) && (len(c) == 1024)) {
+  let n: i64 = len(x);
+  if n < 200 {
+    if n > 1 { sort_parts(x, y, before, 16); }
+    if over { copy(y, x); }
+    return;
+  }
+  // only bits that are not the same everywhere count
+  let first: i64 = key(x[0]);
+  var d: i64 = 0;
+  for i in 0..n { d = d | (key(x[i]) ^ first); }
+  var lo: i64 = 0;
+  while (lo < 64) && ((lshr(d, lo & 63) & 1) == 0) { lo = lo + 1; }
+  var hi: i64 = 64;
+  while (hi > lo) && ((lshr(d, (hi - 1) & 63) & 1) == 0) { hi = hi - 1; }
+  if n > 100000 {
+    // too much for the cache: split by the highest 6 bits
+    if hi == lo { if over { copy(y, x); } return; }
+    by_digit(x, y, c, key, max(hi - 6, 0), 63);
+    region t {
+      let ends_at: [i64]@t = new(t, [i64], 64);
+      copy(ends_at, sub(c, 0, 64));
+      var s: i64 = 0;
+      for i in 0..64 { let m: i64 = ends_at[i] - s; digits_of(sub(y, s, m), sub(x, s, m), c, key, before, !over); s = s + m; }
+    }
+    return;
+  }
+  var most: i64 = 10;
+  if n < 4096 { most = 7; }
+  let passes: i64 = ((hi - lo) + (most - 1)) / most;
+  var there: bool = false;        // the numbers are in y
+  if passes > 0 {
+    let w: i64 = ((hi - lo) + (passes - 1)) / passes;
+    for i in 0..passes {
+      if there { by_digit(y, x, c, key, lo + (i * w), (1 << w) - 1); } else { by_digit(x, y, c, key, lo + (i * w), (1 << w) - 1); }
+      there = !there;
+    }
+  }
+  if there && !over { copy(x, y); }
+  if over && !there { copy(y, x); }
+}
+// Moves the elements of x to y, in the order of the digit (key >> s) & mask; then c[k] is where digit k ends.
+fn by_digit[a, b, c](x: [i64]@a, y: [i64]@b, c: [i64]@c, key: fn(i64) -> i64, s: i64, mask0: i64) requires ((len(x) == len(y)) && (len(c) == 1024)) {
+  let mask: i64 = mask0 & 1023;
+  for i in 0..mask + 1 { c[i] = 0; }
+  for i in 0..len(x) { let k: i64 = lshr(key(x[i]), s) & mask; c[k] = c[k] + 1; }
+  var at: i64 = 0;
+  for i in 0..mask + 1 { let k: i64 = c[i]; c[i] = at; at = at + k; }
+  for i in 0..len(x) { let v: i64 = x[i]; let k: i64 = lshr(key(v), s) & mask; let q: i64 = c[k]; c[k] = q + 1; y[q] = v; }
 }
 fn reverse[T: type, a](x: [T]@a) {
   for i in 0..len(x) / 2 { let t: T = x[i]; x[i] = x[(len(x) - 1) - i]; x[(len(x) - 1) - i] = t; }

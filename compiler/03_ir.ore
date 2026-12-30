@@ -40,10 +40,10 @@ const O_LOOP: i64 = 34;    // K = head label, D = end label, B = continue label
 const O_ENDL: i64 = 35;    // end of loop, K = head label
 const O_TRC: i64 = 36;     // trap if a cc b; cc in D, trap kind in K
 const O_TRAP: i64 = 37;
-const O_PARAM: i64 = 38;   // d = incoming slot K; slots 0 and 1 are registers
+const O_PARAM: i64 = 38;   // d = incoming slot K, see 09_calls.ore
 const O_ARG: i64 = 39;     // outgoing slot K = a; only other O_ARG may stand between this and the call
 const O_CALL: i64 = 40;    // K = function
-const O_GETR: i64 = 41;    // d = result part K; parts from 2 on use the argument slots K - 2
+const O_GETR: i64 = 41;    // d = result part K
 const O_RETV: i64 = 42;    // result part K = a
 const O_RET: i64 = 43;
 const O_SYS: i64 = 44;     // d = system call, arguments in outgoing slots

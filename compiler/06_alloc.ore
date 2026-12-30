@@ -154,10 +154,9 @@ fn allocate() {
       touch(IC[i], i, w);
       if IX[i] > (0 - 2) { touch(IX[i], i, w); touch(IY[i], i, w); }
       if hasd(o) { touch(ID[i], i, w); }
-      // the first two argument slots travel in registers
-      if (o == O_ARG) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
+      // the first parts of arguments and results travel in registers
+      if ((o == O_ARG) || (o == O_GETR)) && (IK[i] >= REGARGS) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
       if o == O_SARG { NOUT = maxi(NOUT, IK[i] + 1); }
-      if (o == O_GETR) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] - 1); }
       if (o == O_CALL) || (o == O_CALLI) { nc = nc + 1; }
     }
     CNC[i] = nc;
@@ -224,6 +223,12 @@ fn allocate() {
             // reuse the accumulator's register when it dies here
             let c: i64 = VLOC[IC[i]];
             if (c >= 0) && (c < 64) { if RFREE[c] < 0 { hint = c; } }
+          }
+          if ((o == O_PARAM) || (o == O_GETR)) && (IK[i] < REGARGS) { hint = argreg(IK[i], VC[q]); }
+          else if hint < 0 {
+            // where it is wanted at the end
+            let u: i64 = VE0[q];
+            if ((IO[u] == O_ARG) || (IO[u] == O_RETV)) && (IK[u] < REGARGS) { if IA[u] == q { hint = argreg(IK[u], VC[q]); } }
           }
           if VE0[q] > i { place(q, hint); if VLOC[q] < 32 { USED[VLOC[q]] = (MASKS >> VLOC[q]) & 1; } }
         }

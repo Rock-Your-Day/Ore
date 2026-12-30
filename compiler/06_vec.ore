@@ -56,14 +56,14 @@ global NMA: i64;
 global WOK: [i64: 4096];   // loops that get vector code
 
 fn wmasks() -> bool { return (ARCHV == 0) && (VLV == 16); }
-fn same(v: i64, n: i64) -> bool {
+fn alike(v: i64, n: i64) -> bool {
   // can v be computed before the loop?
   if fixed(v, WL) { return 1 == 1; }
   if (DCT[v] != 1) || (n == 0) { return 1 == 0; }
   let i: i64 = DPO[v];
   let o: i64 = IO[i];
   if ((o == O_LD) || (o > O_LASTPURE)) || (((o == O_DIV) || (o == O_REM)) && (VC[v] == 0)) { return 1 == 0; }
-  return same(IA[i], n - 1) && (same(IB[i], n - 1) && same(IC[i], n - 1));
+  return alike(IA[i], n - 1) && (alike(IB[i], n - 1) && alike(IC[i], n - 1));
 }
 fn jnew(o: i64, t: i64, c: i64, a: i64, b: i64, k: i64, like: i64) -> i64 {
   let r: i64 = nv(c);
@@ -92,8 +92,8 @@ fn along(v: i64, n: i64) -> bool {
   if (WD[v] == 0) || (DCT[v] != 1) { return 1 == 0; }
   let i: i64 = DPO[v];
   if IO[i] == O_MOV { return along(IA[i], n - 1); }
-  if IO[i] == O_ADD { return (along(IA[i], n - 1) && same(IB[i], 8)) || (along(IB[i], n - 1) && same(IA[i], 8)); }
-  if IO[i] == O_SUB { return along(IA[i], n - 1) && same(IB[i], 8); }
+  if IO[i] == O_ADD { return (along(IA[i], n - 1) && alike(IB[i], 8)) || (along(IB[i], n - 1) && alike(IA[i], 8)); }
+  if IO[i] == O_SUB { return along(IA[i], n - 1) && alike(IB[i], 8); }
   return 1 == 0;
 }
 fn ahead(v: i64) -> i64 {
@@ -117,12 +117,12 @@ fn counted(v: i64) -> i64 {
   if m < 0 { return m; }
   let z: i64 = OLZ[m];
   if (m == WL) || no((IO[z - 1] == O_BRC) && ((IA[z - 1] == v) && (ID[z - 1] == C_LT))) { return 0 - 1; }
-  if no(same(IB[z - 1], 8)) { return 0 - 1; }
+  if no(alike(IB[z - 1], 8)) { return 0 - 1; }
   // its first value: the definition before the loop
   var i: i64 = DHD[v];
   var n: i64 = 0;
   while i >= 0 {
-    if i < OLA[m] { if (IO[i] != O_MOV) || no(same(IA[i], 8)) { return 0 - 1; } n = n + 1; }
+    if i < OLA[m] { if (IO[i] != O_MOV) || no(alike(IA[i], 8)) { return 0 - 1; } n = n + 1; }
     i = DNX[i];
   }
   if n != 1 { return 0 - 1; }
@@ -130,18 +130,18 @@ fn counted(v: i64) -> i64 {
 }
 fn bounded(v: i64, n: i64) -> bool {
   // are the smallest and the largest value of v known before the loop?
-  if same(v, 8) { return 1 == 1; }
+  if alike(v, 8) { return 1 == 1; }
   if counted(v) >= 0 { return 1 == 1; }
   if ((DCT[v] != 1) || (n == 0)) || (WD[v] == 0) { return 1 == 0; }
   let i: i64 = DPO[v];
-  if IO[i] == O_ADD { return (bounded(IA[i], n - 1) && same(IB[i], 8)) || (bounded(IB[i], n - 1) && same(IA[i], 8)); }
-  if IO[i] == O_SUB { return bounded(IA[i], n - 1) && same(IB[i], 8); }
+  if IO[i] == O_ADD { return (bounded(IA[i], n - 1) && alike(IB[i], 8)) || (bounded(IB[i], n - 1) && alike(IA[i], 8)); }
+  if IO[i] == O_SUB { return bounded(IA[i], n - 1) && alike(IB[i], 8); }
   return 1 == 0;
 }
 global BLO: i64;
 global BHI: i64;
 fn limits(v: i64) {
-  if same(v, 8) { BLO = before(v); BHI = BLO; return; }
+  if alike(v, 8) { BLO = before(v); BHI = BLO; return; }
   let m: i64 = counted(v);
   if m >= 0 {
     var i: i64 = DHD[v];
@@ -153,7 +153,7 @@ fn limits(v: i64) {
   let i: i64 = DPO[v];
   var x: i64 = IA[i];
   var y: i64 = IB[i];
-  if (IO[i] == O_ADD) && no(bounded(x, 8) && same(y, 8)) { x = IB[i]; y = IA[i]; }
+  if (IO[i] == O_ADD) && no(bounded(x, 8) && alike(y, 8)) { x = IB[i]; y = IA[i]; }
   limits(x);
   let w: i64 = before(y);
   let l: i64 = BLO;
@@ -266,7 +266,7 @@ fn wscan() {
     }
     else if o == O_TRC {
       if (kind(IA[i]) == 0) && (kind(IB[i]) == 0) { if PM[i] == 1 { bad(); } }
-      else if no((ID[i] == C_UGE) && (((kind(IA[i]) == 1) && (lanestep(IA[i]) == 1)) && (along(IA[i], 8) && same(IB[i], 8)))) { bad(); }
+      else if no((ID[i] == C_UGE) && (((kind(IA[i]) == 1) && (lanestep(IA[i]) == 1)) && (along(IA[i], 8) && alike(IB[i], 8)))) { bad(); }
     }
     else if o == O_ST {
       if ((kind(IA[i]) == 2) || (kind(IB[i]) == 2)) || ((lanestep(IA[i]) + (lanestep(IB[i]) * (IK[i] & 15))) != esize(IT[i])) { bad(); }
@@ -405,7 +405,7 @@ global NPR: i64;
 fn moves(i: i64) -> bool { return (kind(IA[i]) == 1) || (kind(IB[i]) == 1); }
 fn extent(i: i64) -> bool {
   // can the memory that instruction i uses during the whole loop be told before it?
-  if no(same(IA[i], 8)) { return 1 == 0; }
+  if no(alike(IA[i], 8)) { return 1 == 0; }
   if moves(i) { return along(IB[i], 8); }
   if IB[i] < 0 { return 1 == 1; }
   return bounded(IB[i], 8);
@@ -570,7 +570,6 @@ const K_ZERO: i64 = 0;     // operations of O_KOP
 const K_OR: i64 = 1;       // d = a | b
 const K_WITHOUT: i64 = 2;  // d = b without a
 const K_ONES: i64 = 3;
-const K_SAME: i64 = 4;
 fn kop(o: i64, d: i64, a: i64, b: i64, i: i64) { jput(O_KOP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, (o * 512) + ((d * 64) + ((a * 8) + b)), i); }
 fn masked(i: i64) -> i64 { if (WTL == 1) || (PM[i] == 1) { return 64; } return 0; }
 fn relabel(k: i64) -> i64 { if LBN[k] < 0 { LBN[k] = label(); } return LBN[k]; }
@@ -685,10 +684,10 @@ fn place1(p: i64, last: i64, end: bool) -> i64 {
     if u >= 0 { x = jnew(O_ADD, Y_I64, 0, x, u, 0, p); }
   }
   else if x >= 0 {
-    if same(x, 8) { x = before(x); if end { d = d + esize(IT[p]); } }
+    if alike(x, 8) { x = before(x); if end { d = d + esize(IT[p]); } }
     else {
       limits(x);
-      if end { x = BHI; if no(same(IB[p], 8)) { d = d + (esize(IT[p]) - sc); } } else { x = BLO; }
+      if end { x = BHI; if no(alike(IB[p], 8)) { d = d + (esize(IT[p]) - sc); } } else { x = BLO; }
     }
   }
   else if end { d = d + esize(IT[p]); }
