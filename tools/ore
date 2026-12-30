@@ -12,12 +12,13 @@
 #
 # TARGET: "x86_sse2 linux" (any x86-64), "x86_avx2 linux", "x86_avx512 linux", "arm64 linux", "riscv64 linux",
 #         "x86_sse2 windows", "x86_avx2 windows", "x86_avx512 windows", "wasm wasi",
-#         "x86_sse2 bare", "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "spirv".
+#         "x86_sse2 bare", "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "arm64 macos", "spirv".
 #         Without -t it is the best one for this machine.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "ore: $*" >&2; [ -z "$tmp" ] || rm -f "$tmp" "$tmp".*; exit 1; }
-hash() { (cd "$1" && for f in *.ore; do printf '%s ' "$f"; sha256sum < "$f"; done) | LC_ALL=C sort | sha256sum | cut -c1-64; }
+sum256() { if command -v sha256sum > /dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+hash() { (cd "$1" && for f in *.ore; do printf '%s ' "$f"; sum256 < "$f"; done) | LC_ALL=C sort | sum256 | cut -c1-64; }
 [ $# -gt 0 ] || { sed -n '2,/^set -e/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cmd=$1; shift; tmp=
 
@@ -42,6 +43,7 @@ case $(uname -s)-$(uname -m) in
   Linux-x86_64) host=; target="x86_sse2 linux"; has=$(grep -m 1 '^flags' /proc/cpuinfo 2>/dev/null || true)
     case $has in *avx512f*) target="x86_avx512 linux";; *bmi1*avx2*bmi2*) target="x86_avx2 linux";; esac;;
   Linux-aarch64) host=-arm64; target="arm64 linux";;
+  Darwin-arm64) host=-macos; target="arm64 macos";;
   Linux-riscv64) host=-riscv64; target="riscv64 linux";;
   MINGW*|MSYS*) host=.exe; target="x86_sse2 windows";;
   *) host=.wasm; target="wasm wasi";;
@@ -52,10 +54,12 @@ heap=268435456; out=; payload=; defs=
 while :; do case $1 in
   -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -D) defs="$defs const ${2%%=*}: i64 = ${2#*=};"; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
 esac; done
+mac=
+case $target in "arm64 macos") mac=1;; esac
 [ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first${host:+ with --hosts, on x86-64 Linux}"
 [ $# -gt 0 ] || die "no source file"
 [ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
-tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi windows fmt "
+tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi windows darwin fmt "
 file() { echo "//@+$1"; cat "$1"; echo; }
 uses() { sed -n 's/^use \([a-z0-9_, ]*\);.*$/\1/p' "$1" | tr ',' ' '; }
 load() {
@@ -77,7 +81,7 @@ load() {
   n=$1; shift 3; packages="$packages package $n $(($(wc -c < "$tmp.one"))) $*;"
 }
 # files up to '--' are the program, the rest are its arguments
-: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/bare.ore" "$root/lib/wasi.ore" "$root/lib/windows.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
+: > "$tmp.pkg"; : > "$tmp.main"; { echo "const HEAP_BYTES: i64 = $heap;$defs"; cat "$root/lib/rt.ore" "$root/lib/bare.ore" "$root/lib/wasi.ore" "$root/lib/windows.ore" "$root/lib/darwin.ore" "$root/lib/fmt.ore"; } > "$tmp.std"
 while [ $# -gt 0 ]; do
   f=$1; shift; [ "$f" != -- ] || break
   [ -f "$f" ] || die "no such file: $f"
@@ -88,7 +92,19 @@ while [ $# -gt 0 ]; do
 done
 # a file of kernels needs no main program
 [ "$target" != spirv ] || grep -q "^fn main(" "$tmp.main" || tail="fn main() -> i64 { return 0; }"
-if ! { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } | compile > "$tmp" 2> "$tmp.err"; then
+compile_input() {
+  if [ -z "$mac" ]; then
+    { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } | compile
+    return
+  fi
+  # A macOS binary must carry its payload before its signature, so the compiler reads both
+  # the source and the payload, and writes the signature last.
+  { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } > "$tmp.src"
+  srclen=$(wc -c < "$tmp.src" | tr -d ' '); paylen=0
+  [ -z "$payload" ] || paylen=$(wc -c < "$payload" | tr -d ' ')
+  { printf '#OREPAYLOAD %s %s\n' "$srclen" "$paylen"; cat "$tmp.src"; [ -z "$payload" ] || cat "$payload"; } | compile
+}
+if ! compile_input > "$tmp" 2> "$tmp.err"; then
   cat "$tmp.err" >&2
   # an unknown name may be one of a library that is not used yet
   n=$(sed -n "s/^.*: E2 unknown name near '\([A-Za-z0-9_]*\)'.*$/\1/p" "$tmp.err")
@@ -98,11 +114,13 @@ fi
 rm -f "$tmp".*
 # the size the program declares for its payload is in the third program header of the ELF file
 if [ "$target" != spirv ]; then       # and at the same place in the first section of a WebAssembly module
-  need=$(od -An -t d8 -j 208 -N 8 "$tmp" | tr -d ' '); have=0
+  if [ -n "$mac" ]; then at=2048; else at=208; fi
+  hex=$(od -An -t x8 -j "$at" -N 8 "$tmp" | tr -d ' \n'); need=$(printf '%d' "0x$hex"); have=0
   [ -z "$payload" ] || have=$(($(wc -c < "$payload")))
   [ "$need" = "$have" ] || die "the program declares a payload of $need bytes but was given $have"
 fi
-[ -z "$payload" ] || cat "$payload" >> "$tmp"
+# macOS puts the payload before the signature itself; other formats take it appended
+[ -n "$mac" ] || [ -z "$payload" ] || cat "$payload" >> "$tmp"
 # sections of Windows programs are multiples of 512 bytes
 [ -z "$payload" ] || case $target in *windows) head -c $(((512 - have % 512) % 512)) /dev/zero >> "$tmp";; esac
 chmod +x "$tmp"; mv "$tmp" "$out"

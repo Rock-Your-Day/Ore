@@ -89,6 +89,7 @@ fn before(v: i64) -> i64 {
   let r: i64 = nv(VC[v]);
   VLO[r] = VLO[v];
   VHI[r] = VHI[v];
+  VST[r] = VST[v];
   jput(IO[i], IT[i], r, a, b, c, IK[i], i);
   WO[v] = r;
   return r;
@@ -642,7 +643,7 @@ fn sv(v: i64) -> i64 {
   // v in the vector loop: the value all lanes share, or that of the first lane
   if v < 0 { return v; }
   if (WD[v] == 0) || (v == WI) { return v; }
-  if WV[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VM[r] = VM[v]; WV[v] = r; }
+  if WV[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VST[r] = VST[v]; VM[r] = VM[v]; WV[v] = r; }
   return WV[v];
 }
 fn wv(v: i64, i: i64) -> i64 {

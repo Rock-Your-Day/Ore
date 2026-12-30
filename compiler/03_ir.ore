@@ -110,6 +110,7 @@ global NI: i64;
 const INF: i64 = 4611686018427387904;
 global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64, 4 vector of f64 or i64
 global VK: [i64: 40000];   // 1 = constant (value in VLO)
+global VST: [i64: 40000];  // 1 = the constant is the address of something static (macOS PIE: the slide is added)
 global VLO: [i64: 40000];  // proven range, inclusive
 global VHI: [i64: 40000];
 global VHS: [i64: 40000];  // proven < this vreg, or -1
@@ -129,6 +130,7 @@ fn nv(c: i64) -> i64 {
   if NVR >= (MAXV - 2) { fail(22); }
   VC[NVR] = c;
   VK[NVR] = 0;
+  VST[NVR] = 0;
   VLO[NVR] = 0 - INF;
   VHI[NVR] = INF;
   VHS[NVR] = 0 - 1;
@@ -158,6 +160,12 @@ fn kc(v: i64) -> i64 {
   VK[r] = 1;
   VLO[r] = v;
   VHI[r] = v;
+  return r;
+}
+fn kcs(v: i64) -> i64 {
+  // address of a literal, a global, or another part of the static image
+  let r: i64 = kc(v);
+  VST[r] = 1;
   return r;
 }
 fn fkc(b: i64) -> i64 {
@@ -373,7 +381,12 @@ fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
   var o: i64 = o0;
   var a: i64 = a0;
   var b: i64 = b0;
-  if (VK[a] == 1) && (VK[b] == 1) { return kc(fold(o, VLO[a], VLO[b])); }
+  if (VK[a] == 1) && (VK[b] == 1) {
+    let r: i64 = kc(fold(o, VLO[a], VLO[b]));
+    if (o == O_ADD) && (VST[a] != VST[b]) { VST[r] = 1; }
+    if (o == O_SUB) && ((VST[a] == 1) && (VST[b] == 0)) { VST[r] = 1; }
+    return r;
+  }
   if (VK[a] == 1) && (((o == O_ADD) || (o == O_MUL)) || (((o == O_AND) || (o == O_OR)) || (o == O_XOR))) {
     a = b0;
     b = a0;

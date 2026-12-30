@@ -253,7 +253,7 @@ fn rotate() {
           if hasd(IO[j]) {
             if ((UCT[d] == 0) && (DCT[d] == 1)) && (NVR < (MAXV - 1000)) {
               let r: i64 = nv(VC[d]);
-              VLO[r] = VLO[d]; VHI[r] = VHI[d];
+              VLO[r] = VLO[d]; VHI[r] = VHI[d]; VST[r] = VST[d];
               RNM[d] = r; RNM[r] = 0 - 1;
               d = r;
             }
@@ -380,13 +380,13 @@ fn inreg(v: i64, i: i64) -> i64 {
   var k: i64 = 0;
   while k < NFC {
     let q: i64 = FCK[k];
-    if ((VLO[q] == VLO[v]) && (VC[q] == VC[v])) && (FCL[k] == l) { occupies(FCR[k], OLI[i]); return FCR[k]; }
+    if ((VLO[q] == VLO[v]) && (VC[q] == VC[v])) && ((FCL[k] == l) && (VST[q] == VST[v])) { occupies(FCR[k], OLI[i]); return FCR[k]; }
     k = k + 1;
   }
   if no(room(VC[v], OLI[i])) || (NVR > (MAXV - 1000)) { return v; }
   let r: i64 = nv(VC[v]);
   DCT[r] = 1; DPO[r] = OLA[l]; DHD[r] = 0 - 1; STM[r] = OLP[l];
-  if VC[v] == 0 { VLO[r] = VLO[v]; VHI[r] = VLO[v]; }
+  if VC[v] == 0 { VLO[r] = VLO[v]; VHI[r] = VLO[v]; VST[r] = VST[v]; }
   FCK[NFC] = v; FCR[NFC] = r; FCL[NFC] = l;
   NFC = NFC + 1;
   occupies(r, OLI[i]);

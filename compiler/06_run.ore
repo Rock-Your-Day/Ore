@@ -70,7 +70,7 @@ fn hands(s: i64, e: i64) {
         var alias: bool = 1 == 0;
         if (o == O_MOV) && (VC[a] == VC[d]) { alias = (VK[a] == 1) || ((DCT[a] == 1) || ((a >= old) || (CUS[a] == s))); }
         if alias { CUR[d] = a; gone = 1 == 1; }
-        else { let x: i64 = nv(VC[d]); VLO[x] = VLO[d]; VHI[x] = VHI[d]; CUR[d] = x; d = x; }
+        else { let x: i64 = nv(VC[d]); VLO[x] = VLO[d]; VHI[x] = VHI[d]; VST[x] = VST[d]; CUR[d] = x; d = x; }
       }
     }
     if no(gone) { jput(o, IT[i], d, a, b, c, IK[i], i); }

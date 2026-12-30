@@ -1,0 +1,511 @@
+//@compiler/12_darwin.ore
+// macOS on ARM64: a PIE Mach-O executable with a libSystem import and a deterministic ad-hoc signature.
+// Layout: header/code, read-only literals, data/bss, the payload, __LINKEDIT. Every static address
+// gets the ASLR slide in x27; the code itself and the calls are PC-relative.
+const MAC_NIMP: i64 = 8;
+// Names of segments and sections, and of the imported functions, in one blob.
+global MAC_SEGN: [u8: 77] = "__TEXT__DATA_CONST__DATA__PAYLOAD__LINKEDIT__PAGEZERO__text__const__data__bss";
+global MAC_NAMES: [u8: 86] = "_exit _read _write _close _clock_gettime _getentropy _sched_yield ___error ";
+global MAC_CLEN: i64;
+global MAC_DLEN: i64;
+global MAC_RO: i64;
+global MAC_DATA_OFF: i64;
+global MAC_PAYLOAD_OFF: i64;
+global MAC_PAY_AL: i64;
+global MAC_LINK_OFF: i64;
+global MAC_LINK_VM: i64;
+global MAC_LINK_SIZE: i64;
+global MAC_SIG_LEN: i64;
+global MAC_SIG_AT: i64;
+global MAC_CODELIMIT: i64;
+global MAC_NPAGES: i64;
+global MAC_SRC: i64;
+global MAC_SRC_LEN: i64;
+global MAC_HASH: [u8: 65536];
+global MAC_SHA_W: [i64: 64];
+global MAC_NCMDS: i64;
+global MAC_CMDSIZE: i64;
+global MAC_USED: i64;
+global MAC_BIND_SIZE: i64;
+global MAC_REBASE_OFF: i64;
+global MAC_REBASE_SIZE: i64;
+global MAC_SYMOFF: i64;
+global MAC_STROFF: i64;
+global MAC_STRSIZE: i64;
+
+fn mac_used(n: i64) -> bool {
+  // Only what the permissions of main need is imported. Traps always need to write and leave;
+  // the seed of hash() and serial parallelism need the two others.
+  let p: i64 = FEF[GX[K_MAIN]];
+  if n == 1 { return (p & 49) != 0; }                // read: read, file, net
+  if n == 3 { return (p & 48) != 0; }                // close: file and net
+  if n == 4 { return (p & 4) != 0; }                  // clock
+  return 1 == 1;
+}
+fn mac_name_len(n: i64) -> i64 {
+  var i: i64 = 0; var k: i64 = 0;
+  while k < n { while MAC_NAMES[i] != 32 { i = i + 1; } i = i + 1; k = k + 1; }
+  var m: i64 = 0;
+  while MAC_NAMES[i + m] != 32 { m = m + 1; }
+  return m;
+}
+fn mac_name(n: i64) {
+  var i: i64 = 0; var k: i64 = 0;
+  while k < n { while MAC_NAMES[i] != 32 { i = i + 1; } i = i + 1; k = k + 1; }
+  while MAC_NAMES[i] != 32 { sb(MAC_NAMES[i]); i = i + 1; }
+  sb(0);
+}
+fn mac_uleb(v0: i64) {
+  var v: i64 = v0;
+  while v >= 128 {
+    sb(128 | (v & 127));
+    v = v >> 7;
+  }
+  sb(v);
+}
+fn mac_be4(v: i64) { sb((v >> 24) & 255); sb((v >> 16) & 255); sb((v >> 8) & 255); sb(v & 255); }
+fn mac_be8(v: i64) { mac_be4(v >> 32); mac_be4(v); }
+fn mac_le4(v: i64) { sb(v & 255); sb((v >> 8) & 255); sb((v >> 16) & 255); sb((v >> 24) & 255); }
+
+fn mac_bind(n: i64) {
+  // One non-lazy pointer: table slot n is filled with the address of symbol n of libSystem.
+  sb(16 | 1);                              // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM
+  sb(64); mac_name(n);                     // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM
+  sb(80 | 1);                              // BIND_OPCODE_SET_TYPE_IMM, BIND_TYPE_POINTER
+  sb(112 | 3);                             // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, __DATA is segment 3
+  mac_uleb((DIMPTAB + (n * 8)) - (DBASE + MAC_RO));
+  sb(144);                                 // BIND_OPCODE_DO_BIND
+}
+fn mac_pad_sph(a: i64) { while SBN < a { sb(0); } }
+
+fn mac_prepare(clen: i64, dlen: i64) {
+  MAC_CLEN = clen; MAC_DLEN = dlen;
+  if MAC_PAYLOAD_N != PAYN { P = NT - 1; fail(22); }
+  MAC_RO = align(LITN, MAC_PAGE);
+  MAC_DATA_OFF = MAC_HDR + clen;
+  MAC_PAYLOAD_OFF = MAC_DATA_OFF + dlen;
+  MAC_PAY_AL = align(PAYN, MAC_PAGE);
+  MAC_LINK_OFF = MAC_PAYLOAD_OFF + MAC_PAY_AL;
+  MAC_LINK_VM = PBASE + MAC_PAY_AL;
+  // The bind information, then the symbol table, then the strings. All of it is before the signature.
+  SBN = 0;
+  var n: i64 = 0; var used: i64 = 0;
+  while n < MAC_NIMP { if mac_used(n) { mac_bind(n); used = used + 1; } n = n + 1; }
+  MAC_USED = used;
+  mac_pad_sph(align(SBN, 8));
+  MAC_BIND_SIZE = SBN;
+  // Static addresses in initialized data need the ASLR slide too. dyld adds it before entry.
+  MAC_REBASE_OFF = SBN;
+  if MAC_NREL > 0 {
+    sb(16 | 1);                             // REBASE_OPCODE_SET_TYPE_IMM, REBASE_TYPE_POINTER
+    var r: i64 = 0;
+    while r < MAC_NREL {
+      let at: i64 = MAC_REL[r] - MAC_RO;
+      if at < 0 { P = NT - 1; fail(22); }
+      sb(32 | 3); mac_uleb(at);             // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, __DATA
+      sb(80 | 1);                           // REBASE_OPCODE_DO_REBASE_IMM_TIMES, one pointer
+      r = r + 1;
+    }
+    sb(0);                                  // REBASE_OPCODE_DONE
+  }
+  MAC_REBASE_SIZE = SBN - MAC_REBASE_OFF;
+  mac_pad_sph(align(SBN, 8));
+  var symoff: i64 = SBN;
+  var strx: i64 = 1;
+  n = 0;
+  while n < MAC_NIMP {
+    if mac_used(n) {
+      mac_le4(strx);
+      sb(1); sb(0); sb(0); sb(0);           // N_UNDF | N_EXT
+      mac_be4(0); mac_be4(0);               // n_value: little-endian zero is the same
+      strx = strx + mac_name_len(n) + 1;
+    }
+    n = n + 1;
+  }
+  MAC_SYMOFF = symoff;
+  var stroff: i64 = SBN;
+  sb(0);
+  n = 0;
+  while n < MAC_NIMP { if mac_used(n) { mac_name(n); } n = n + 1; }
+  MAC_STROFF = stroff;
+  var strsize: i64 = SBN - stroff;
+  MAC_STRSIZE = strsize;
+  mac_pad_sph(align(SBN, 16));
+  MAC_SIG_AT = SBN;
+  MAC_CODELIMIT = MAC_LINK_OFF + MAC_SIG_AT;
+  MAC_NPAGES = (MAC_CODELIMIT + (MAC_PAGE - 1)) / MAC_PAGE;
+  if MAC_NPAGES > 2048 { P = NT - 1; fail(22); }
+  MAC_SIG_LEN = 56 + (156 + (MAC_NPAGES * 32));
+  MAC_LINK_SIZE = MAC_SIG_AT + align(MAC_SIG_LEN, 16);
+  MAC_NCMDS = 14;
+  MAC_CMDSIZE = 1008;
+  if PAYN > 0 { MAC_NCMDS = 15; MAC_CMDSIZE = 1080; }
+  // Hashes of the parts that do not move when the payload is read into DATA.
+  mac_hash_region(MAC_DATA_OFF, dlen, 1, dlen);
+  mac_hash_region(MAC_LINK_OFF, MAC_SIG_AT, 3, MAC_SIG_AT);
+  // A first signature; mac_tail writes it again with the payload's hashes filled in.
+  SBN = MAC_SIG_AT;
+  mac_signature();
+  if SBN != (MAC_SIG_AT + MAC_SIG_LEN) { P = NT - 1; fail(22); }
+}
+
+fn mac_hash_region(start: i64, n: i64, src: i64, srclen: i64) {
+  MAC_SRC = src; MAC_SRC_LEN = srclen;
+  var off: i64 = start;
+  while off < (start + n) {
+    var len: i64 = MAC_PAGE;
+    if (off + len) > MAC_CODELIMIT { len = MAC_CODELIMIT - off; }
+    sha_page(off / MAC_PAGE, len);
+    off = off + MAC_PAGE;
+  }
+}
+fn mac_byte(off: i64) -> i64 {
+  if MAC_SRC == 0 {
+    if off < MAC_HDR { return HDR[off]; }
+    let i: i64 = off - MAC_HDR;
+    if i < CN0 { return CODE[i]; }
+    return 0;
+  }
+  let i: i64 = off - MAC_DATA_OFF;
+  if MAC_SRC == 2 { let j: i64 = off - MAC_PAYLOAD_OFF; if (j >= 0) && (j < MAC_SRC_LEN) { return DATA[j]; } return 0; }
+  if MAC_SRC == 3 { let j: i64 = off - MAC_LINK_OFF; if (j >= 0) && (j < MAC_SRC_LEN) { return SPH[j]; } return 0; }
+  if (i >= 0) && (i < MAC_SRC_LEN) { return DATA[i]; }
+  return 0;
+}
+
+fn sha_rotr(x: i64, n: i64) -> i64 { return ((x >> n) | (x << (32 - n))) & 4294967295; }
+fn sha_k(i: i64) -> i64 {
+  if i == 0 { return 1116352408; }
+  if i == 1 { return 1899447441; }
+  if i == 2 { return 3049323471; }
+  if i == 3 { return 3921009573; }
+  if i == 4 { return 961987163; }
+  if i == 5 { return 1508970993; }
+  if i == 6 { return 2453635748; }
+  if i == 7 { return 2870763221; }
+  if i == 8 { return 3624381080; }
+  if i == 9 { return 310598401; }
+  if i == 10 { return 607225278; }
+  if i == 11 { return 1426881987; }
+  if i == 12 { return 1925078388; }
+  if i == 13 { return 2162078206; }
+  if i == 14 { return 2614888103; }
+  if i == 15 { return 3248222580; }
+  if i == 16 { return 3835390401; }
+  if i == 17 { return 4022224774; }
+  if i == 18 { return 264347078; }
+  if i == 19 { return 604807628; }
+  if i == 20 { return 770255983; }
+  if i == 21 { return 1249150122; }
+  if i == 22 { return 1555081692; }
+  if i == 23 { return 1996064986; }
+  if i == 24 { return 2554220882; }
+  if i == 25 { return 2821834349; }
+  if i == 26 { return 2952996808; }
+  if i == 27 { return 3210313671; }
+  if i == 28 { return 3336571891; }
+  if i == 29 { return 3584528711; }
+  if i == 30 { return 113926993; }
+  if i == 31 { return 338241895; }
+  if i == 32 { return 666307205; }
+  if i == 33 { return 773529912; }
+  if i == 34 { return 1294757372; }
+  if i == 35 { return 1396182291; }
+  if i == 36 { return 1695183700; }
+  if i == 37 { return 1986661051; }
+  if i == 38 { return 2177026350; }
+  if i == 39 { return 2456956037; }
+  if i == 40 { return 2730485921; }
+  if i == 41 { return 2820302411; }
+  if i == 42 { return 3259730800; }
+  if i == 43 { return 3345764771; }
+  if i == 44 { return 3516065817; }
+  if i == 45 { return 3600352804; }
+  if i == 46 { return 4094571909; }
+  if i == 47 { return 275423344; }
+  if i == 48 { return 430227734; }
+  if i == 49 { return 506948616; }
+  if i == 50 { return 659060556; }
+  if i == 51 { return 883997877; }
+  if i == 52 { return 958139571; }
+  if i == 53 { return 1322822218; }
+  if i == 54 { return 1537002063; }
+  if i == 55 { return 1747873779; }
+  if i == 56 { return 1955562222; }
+  if i == 57 { return 2024104815; }
+  if i == 58 { return 2227730452; }
+  if i == 59 { return 2361852424; }
+  if i == 60 { return 2428436474; }
+  if i == 61 { return 2756734187; }
+  if i == 62 { return 3204031479; }
+  if i == 63 { return 3329325298; }
+  return 0;
+}
+fn sha_word(page: i64, at: i64, v: i64) {
+  MAC_HASH[(page * 32) + at] = (v >> 24) & 255;
+  MAC_HASH[(page * 32) + at + 1] = (v >> 16) & 255;
+  MAC_HASH[(page * 32) + at + 2] = (v >> 8) & 255;
+  MAC_HASH[(page * 32) + at + 3] = v & 255;
+}
+fn sha_page(page: i64, n: i64) {
+  // SHA-256 of n bytes of page 'page' (n <= 16384); the rest of the block is padding.
+  var h0: i64 = 1779033703; var h1: i64 = 3144134277;
+  var h2: i64 = 1013904242; var h3: i64 = 2773480762;
+  var h4: i64 = 1359893119; var h5: i64 = 2600822924;
+  var h6: i64 = 528734635; var h7: i64 = 1541459225;
+  let base: i64 = page * MAC_PAGE;
+  let blocks: i64 = (n + 72) / 64;
+  var b: i64 = 0;
+  while b < blocks {
+    var i: i64 = 0;
+    while i < 16 {
+      var w: i64 = 0; var k: i64 = 0;
+      while k < 4 {
+        let idx: i64 = (b * 64) + (i * 4) + k;
+        var byte: i64 = 0;
+        if idx < n { byte = mac_byte(base + idx); }
+        else if idx == n { byte = 128; }
+        w = (w << 8) | byte;
+        k = k + 1;
+      }
+      MAC_SHA_W[i] = w;
+      i = i + 1;
+    }
+    if b == (blocks - 1) { MAC_SHA_W[14] = (n >> 29) & 4294967295; MAC_SHA_W[15] = (n << 3) & 4294967295; }
+    var a: i64 = h0; var c: i64 = h2; var d: i64 = h3;
+    var e: i64 = h4; var f: i64 = h5; var g: i64 = h6; var h: i64 = h7;
+    var bb: i64 = h1;
+    i = 0;
+    while i < 64 {
+      if i >= 16 {
+        let x: i64 = MAC_SHA_W[i - 15]; let y: i64 = MAC_SHA_W[i - 2];
+        let s0: i64 = (sha_rotr(x, 7) ^ sha_rotr(x, 18)) ^ (x >> 3);
+        let s1: i64 = (sha_rotr(y, 17) ^ sha_rotr(y, 19)) ^ (y >> 10);
+        MAC_SHA_W[i] = (MAC_SHA_W[i - 16] + s0 + MAC_SHA_W[i - 7] + s1) & 4294967295;
+      }
+      let s1: i64 = (sha_rotr(e, 6) ^ sha_rotr(e, 11)) ^ sha_rotr(e, 25);
+      let ch: i64 = (e & f) ^ ((e ^ 4294967295) & g);
+      let t1: i64 = (h + s1 + ch + sha_k(i) + MAC_SHA_W[i]) & 4294967295;
+      let s0: i64 = (sha_rotr(a, 2) ^ sha_rotr(a, 13)) ^ sha_rotr(a, 22);
+      let maj: i64 = (a & bb) ^ (a & c) ^ (bb & c);
+      let t2: i64 = (s0 + maj) & 4294967295;
+      h = g; g = f; f = e; e = (d + t1) & 4294967295;
+      d = c; c = bb; bb = a; a = (t1 + t2) & 4294967295;
+      i = i + 1;
+    }
+    h0 = (h0 + a) & 4294967295; h1 = (h1 + bb) & 4294967295;
+    h2 = (h2 + c) & 4294967295; h3 = (h3 + d) & 4294967295;
+    h4 = (h4 + e) & 4294967295; h5 = (h5 + f) & 4294967295;
+    h6 = (h6 + g) & 4294967295; h7 = (h7 + h) & 4294967295;
+    b = b + 1;
+  }
+  sha_word(page, 0, h0); sha_word(page, 4, h1); sha_word(page, 8, h2); sha_word(page, 12, h3);
+  sha_word(page, 16, h4); sha_word(page, 20, h5); sha_word(page, 24, h6); sha_word(page, 28, h7);
+}
+
+fn mac_reqbyte(i: i64) -> i64 {
+  // SHA-256 of the empty requirements blob, the special slot -2 of every signed program
+  if i == 0 { return 152; }
+  if i == 1 { return 121; }
+  if i == 2 { return 32; }
+  if i == 3 { return 144; }
+  if i == 4 { return 78; }
+  if i == 5 { return 171; }
+  if i == 6 { return 101; }
+  if i == 7 { return 14; }
+  if i == 8 { return 117; }
+  if i == 9 { return 120; }
+  if i == 10 { return 140; }
+  if i == 11 { return 5; }
+  if i == 12 { return 74; }
+  if i == 13 { return 160; }
+  if i == 14 { return 176; }
+  if i == 15 { return 82; }
+  if i == 16 { return 78; }
+  if i == 17 { return 106; }
+  if i == 18 { return 128; }
+  if i == 19 { return 191; }
+  if i == 20 { return 199; }
+  if i == 21 { return 26; }
+  if i == 22 { return 163; }
+  if i == 23 { return 45; }
+  if i == 24 { return 248; }
+  if i == 25 { return 210; }
+  if i == 26 { return 55; }
+  if i == 27 { return 166; }
+  if i == 28 { return 23; }
+  if i == 29 { return 67; }
+  if i == 30 { return 249; }
+  if i == 31 { return 134; }
+  return 0;
+}
+fn mac_signature() {
+  // SuperBlob with a CodeDirectory and an empty requirements blob, both deterministic. The two
+  // special slots are the empty requirements (-2) and no Info.plist (-1). The kernel needs them
+  // for a linker-signed binary with more than a few pages.
+  let hash_off: i64 = 156;                 // 88 bytes of header, "ore\0", two special slots
+  let cdlen: i64 = hash_off + (MAC_NPAGES * 32);
+  mac_be4(0 - 86111040); mac_be4(56 + cdlen); mac_be4(3);   // 0xfade0cc0, three blobs
+  mac_be4(0); mac_be4(36);                                  // CodeDirectory at 36
+  mac_be4(2); mac_be4(36 + cdlen);                          // requirements after it
+  mac_be4(65536); mac_be4(48 + cdlen);                      // signature slot after that
+  mac_be4(0 - 86111230); mac_be4(cdlen); mac_be4(132096); mac_be4(131074);  // 0xfade0c02, version, flags
+  mac_be4(hash_off); mac_be4(88); mac_be4(2); mac_be4(MAC_NPAGES); mac_be4(MAC_CODELIMIT);
+  sb(32); sb(2); sb(0); sb(14);             // SHA-256, 16 KB pages
+  mac_be4(0);                              // spare2
+  mac_be4(0);                              // scatterOffset
+  mac_be4(0);                              // teamOffset
+  mac_be4(0);                              // spare3
+  mac_be8(0);                              // codeLimit64
+  mac_be8(0);                              // execSegBase
+  mac_be8(MAC_HDR + MAC_CLEN);             // execSegLimit
+  mac_be8(1);                              // execSegFlags: CS_EXECSEG_MAIN_BINARY
+  sb(111); sb(114); sb(101); sb(0);        // "ore"
+  var i: i64 = 0;
+  while i < 32 { sb(mac_reqbyte(i)); i = i + 1; }            // slot -2: empty requirements
+  while i < 64 { sb(0); i = i + 1; }                        // slot -1: no Info.plist
+  i = 0;
+  while i < (MAC_NPAGES * 32) { sb(MAC_HASH[i]); i = i + 1; }
+  mac_be4(0 - 86111231); mac_be4(12); mac_be4(0);            // empty requirements blob
+  mac_be4(0 - 86111487); mac_be4(8);                         // empty signature slot
+}
+
+fn mac_seg(no: i64, nl: i64, vm: i64, vs: i64, fo: i64, fs: i64, mx: i64, ini: i64, ns: i64, fl: i64) {
+  h4(25); h4(72 + (ns * 80));
+  var i: i64 = 0;
+  while i < 16 { if i < nl { h1(MAC_SEGN[no + i]); } else { h1(0); } i = i + 1; }
+  h8(vm); h8(vs); h8(fo); h8(fs); h4(mx); h4(ini); h4(ns); h4(fl);
+}
+fn mac_sect(no: i64, nl: i64, so: i64, sl: i64, addr: i64, size: i64, off: i64, fl: i64) {
+  var i: i64 = 0;
+  while i < 16 { if i < nl { h1(MAC_SEGN[no + i]); } else { h1(0); } i = i + 1; }
+  i = 0;
+  while i < 16 { if i < sl { h1(MAC_SEGN[so + i]); } else { h1(0); } i = i + 1; }
+  h8(addr); h8(size); h4(off); h4(2); h4(0); h4(0); h4(fl); h4(0); h4(0); h4(0);
+}
+fn mac_header(clen: i64, dlen: i64) {
+  HN = 0;
+  h4(0 - 17958193); h4(16777228); h4(0); h4(2);        // magic 0xfeedfacf, cputype, cpusubtype, MH_EXECUTE
+  h4(MAC_NCMDS); h4(MAC_CMDSIZE); h4(2097285); h4(0);
+  mac_seg(43, 10, 0, 4294967296, 0, 0, 0, 0, 0, 0);     // __PAGEZERO
+  mac_seg(0, 6, IBASE, MAC_HDR + clen, 0, MAC_HDR + clen, 5, 5, 1, 0);
+  mac_sect(53, 6, 0, 6, CBASE, CN0, MAC_HDR, 2147484672);   // __text: 0x80000400
+  mac_seg(6, 12, DBASE, MAC_RO, MAC_DATA_OFF, MAC_RO, 3, 3, 1, 16);   // __DATA_CONST, SG_READ_ONLY
+  mac_sect(59, 7, 6, 12, DBASE, LITN, MAC_DATA_OFF, 0);
+  mac_seg(18, 6, DBASE + MAC_RO, BEND - (DBASE + MAC_RO), MAC_DATA_OFF + MAC_RO, dlen - MAC_RO, 3, 3, 2, 0);
+  mac_sect(66, 6, 18, 6, DBASE + MAC_RO, dlen - MAC_RO, MAC_DATA_OFF + MAC_RO, 0);
+  mac_sect(72, 5, 18, 6, BBASE, BEND - BBASE, 0, 1);            // __bss, S_ZEROFILL
+  if PAYN > 0 { mac_seg(24, 9, PBASE, MAC_PAY_AL, MAC_PAYLOAD_OFF, PAYN, 3, 3, 0, 0); }
+  mac_seg(33, 10, MAC_LINK_VM, align(MAC_LINK_SIZE, MAC_PAGE), MAC_LINK_OFF, MAC_LINK_SIZE, 1, 1, 0, 0);
+  // LC_LOAD_DYLINKER /usr/lib/dyld
+  h4(14); h4(32); h4(12);
+  h4(1920169263); h4(1651076143); h4(1819894831); h4(100); h4(0);
+  // LC_UUID, deterministic
+  h4(27); h4(24);
+  var u: i64 = 0; while u < 16 { h1(u); u = u + 1; }
+  // LC_BUILD_VERSION: macOS 11 or later
+  h4(50); h4(24); h4(1); h4(720896); h4(0); h4(0);
+  // LC_MAIN
+  h4(0 - 2147483608); h4(24); h8(MAC_HDR + ENTRY); h8(0);
+  // LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib
+  h4(12); h4(56); h4(24); h4(2); h4(65536); h4(65536);
+  h4(1920169263); h4(1651076143); h4(1651076143); h4(1953724755);
+  h4(1110338917); h4(1819894830); h4(25193); h4(0);
+  // LC_DYLD_INFO_ONLY: bind info in __LINKEDIT
+  h4(0 - 2147483614); h4(48);
+  h4(MAC_LINK_OFF + MAC_REBASE_OFF); h4(MAC_REBASE_SIZE); h4(MAC_LINK_OFF); h4(MAC_BIND_SIZE); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0);
+  // LC_SYMTAB
+  h4(2); h4(24); h4(MAC_LINK_OFF + MAC_SYMOFF); h4(MAC_USED); h4(MAC_LINK_OFF + MAC_STROFF); h4(MAC_STRSIZE);
+  // LC_DYSYMTAB
+  h4(11); h4(80);
+  h4(0); h4(0); h4(0); h4(0); h4(0); h4(MAC_USED);
+  h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0); h4(0);
+  // LC_CODE_SIGNATURE
+  h4(29); h4(16); h4(MAC_LINK_OFF + MAC_SIG_AT); h4(MAC_LINK_SIZE - MAC_SIG_AT);
+  // tools/ore reads the declared payload size at a place no load command covers
+  HN = 2048;
+  h8(PAYN);
+}
+
+fn mac_tail() uses write {
+  // The payload arrived with the source, before compilation; the data segment has already been
+  // written, so its buffer can now hold the payload and the zero padding after it.
+  var i: i64 = 0;
+  while i < MAC_PAYLOAD_N { DATA[i] = MAC_PAYLOAD[i]; i = i + 1; }
+  while i < MAC_PAY_AL { DATA[i] = 0; i = i + 1; }
+  // The header is filled in after mac_prepare, so its pages are hashed here.
+  mac_hash_region(0, MAC_HDR + MAC_CLEN, 0, MAC_HDR + MAC_CLEN);
+  mac_hash_region(MAC_PAYLOAD_OFF, MAC_PAY_AL, 2, MAC_PAY_AL);
+  SBN = MAC_SIG_AT;
+  mac_signature();
+  put_all(4, MAC_PAY_AL);
+  put_all(3, MAC_LINK_SIZE);
+}
+
+// Reads the source, and for macOS the payload tools/ore puts in front of it:
+//   #OREPAYLOAD <source bytes> <payload bytes>\n<source><payload>
+// Without that line the source is read as before, so a compiler can also be used directly.
+fn mac_source() -> i64 uses read {
+  var h: i64 = 0; var stop: i64 = 0;
+  while (h < 12) && (stop == 0) {
+    let g: i64 = read(0, sub(MAC_HEADER, h, 12 - h));
+    if g <= 0 { stop = 1; } else { h = h + g; }
+  }
+  if (h == 12) && mac_magic_ok() {
+    var n: i64 = 12; var more: i64 = 1;
+    while (n < 64) && (more == 1) {
+      let g: i64 = read(0, sub(MAC_HEADER, n, 1));
+      if g <= 0 { more = 0; }
+      else if MAC_HEADER[n] == '\n' { more = 0; }
+      else { n = n + 1; }
+    }
+    if n >= 64 { failat(22, 0, 0, 1); }
+    var i: i64 = 12; var src: i64 = 0; var digits: i64 = 0;
+    while (i < n) && (MAC_HEADER[i] >= '0') && (MAC_HEADER[i] <= '9') {
+      if digits >= 8 { failat(22, 0, 0, 1); }
+      src = (src * 10) + (MAC_HEADER[i] - '0'); i = i + 1; digits = digits + 1;
+    }
+    if (i >= n) || (MAC_HEADER[i] != ' ') || (digits == 0) { failat(22, 0, 0, 1); }
+    i = i + 1; digits = 0;
+    while (i < n) && (MAC_HEADER[i] >= '0') && (MAC_HEADER[i] <= '9') {
+      if digits >= 8 { failat(22, 0, 0, 1); }
+      MAC_PAYLOAD_N = (MAC_PAYLOAD_N * 10) + (MAC_HEADER[i] - '0'); i = i + 1; digits = digits + 1;
+    }
+    if (i != n) || (digits == 0) { failat(22, 0, 0, 1); }
+    if ((KWLEN + src) > (MAXSRC - 16)) || (align(MAC_PAYLOAD_N, MAC_PAGE) > 8000000) { failat(22, 0, 0, 1); }
+    var got: i64 = 0;
+    while got < src {
+      let g: i64 = read(0, sub(SRC, KWLEN + got, src - got));
+      if g <= 0 { failat(22, 0, 0, 1); }
+      got = got + g;
+    }
+    got = 0;
+    while got < MAC_PAYLOAD_N {
+      let g: i64 = read(0, sub(MAC_PAYLOAD, got, MAC_PAYLOAD_N - got));
+      if g <= 0 { failat(22, 0, 0, 1); }
+      got = got + g;
+    }
+    return KWLEN + src;
+  }
+  var n: i64 = h;
+  var j: i64 = 0;
+  while j < h { SRC[KWLEN + j] = MAC_HEADER[j]; j = j + 1; }
+  var going: i64 = 1;
+  while (going == 1) && ((KWLEN + n) <= (MAXSRC - 8)) {
+    let g: i64 = read(0, sub(SRC, KWLEN + n, (MAXSRC - 8) - (KWLEN + n)));
+    if g > 0 { n = n + g; } else { going = 0; }
+  }
+  return KWLEN + n;
+}
+
+fn mac_magic_ok() -> bool {
+  var i: i64 = 0;
+  while i < 12 { if MAC_HEADER[i] != MAC_MAGIC[i] { return 1 == 0; } i = i + 1; }
+  return 1 == 1;
+}
+
+fn mac_reloc(at: i64) {
+  if MAC_NREL >= 65536 { P = NT - 1; fail(22); }
+  MAC_REL[MAC_NREL] = at;
+  MAC_NREL = MAC_NREL + 1;
+}
