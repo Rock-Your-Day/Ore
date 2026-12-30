@@ -82,7 +82,19 @@ fn wa_t32(k: i64) -> i64 { return WNP + k; }
 fn wa_t64(k: i64) -> i64 { return (WNP + 2) + k; }
 fn wa_tv(k: i64) -> i64 { return (WNP + 6) + k; }
 
-fn wa_word(v: i64) { wa_get(v); e1(167); }                 // the lower half
+fn wa_word(v: i64) {
+  // the lower half
+  if VK[v] == 1 { wa_i32(VLO[v]); return; }
+  wa_get(v); e1(167);
+}
+fn wa_narrow(i: i64) -> bool {
+  // The lower half of the result depends on nothing but the lower halves of the operands. Is that all there is to it?
+  let o: i64 = IO[i];
+  if (o < O_ADD) || (o > O_SHL) { return 1 == 0; }
+  if (o == O_DIV) || (o == O_REM) { return 1 == 0; }
+  if (o == O_SHL) && ((VK[IB[i]] == 0) || ((VLO[IB[i]] < 0) || (VLO[IB[i]] > 31))) { return 1 == 0; }
+  return (IT[i] == Y_U32) || ((VLO[ID[i]] >= 0) && (VHI[ID[i]] < 4294967296));
+}
 fn wa_mem(a: i64, b: i64, k: i64) {
   // puts an address on the stack; WOF is to be added to it. The sum of both never wraps around, but parts of an
   // address may be negative: those are added in 32 bits
@@ -307,6 +319,14 @@ fn wa_int(i: i64) {
   let o: i64 = IO[i];
   let a: i64 = IA[i];
   let b: i64 = IB[i];
+  if (IK[i] == 0) && wa_narrow(i) {
+    wa_word(a); wa_word(b);
+    if o == O_ADD { e1(106); } else if o == O_SUB { e1(107); } else if o == O_MUL { e1(108); }
+    else if o == O_AND { e1(113); } else if o == O_OR { e1(114); } else if o == O_XOR { e1(115); } else { e1(116); }
+    e1(173);
+    wa_set(ID[i]);
+    return;
+  }
   if (IK[i] > 0) && (o == O_AND) { wa_get(b); wa_get(a); wa_i64(0 - 1); e1(133); e1(131); }           // b without a
   else if (IK[i] > 0) && (o == O_LSHR) {
     // turned right, in 32 or 64 bits
