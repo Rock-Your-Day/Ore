@@ -432,7 +432,45 @@ fn s_for() {
       return;
     }
   }
+  UNK = 1;
+  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NOEMIT == 0) && (ARCHV != 2)) {
+    let k: i64 = several(((VLO[hi] - VLO[lo]) + (st - 1)) / st);
+    if k > 1 {
+      let m: i64 = P;
+      let ni: i64 = NI;
+      let nv_: i64 = NVR;
+      UNO = UNO + 1;
+      loopbody(np, n, lo, hi, st);
+      UNO = UNO - 1;
+      NI = ni;
+      NVR = nv_;
+      P = m;
+      UNK = k;
+    }
+  }
   loopbody(np, n, lo, hi, st);
+}
+global UNK: i64;           // rounds in one pass of the next loop
+fn several(times: i64) -> i64 {
+  // A loop that hands values from variable to variable, as in "c = b; b = a;", makes 8 rounds in one pass: then the
+  // values can stay where they are
+  if (UNO > 0) || ((NI > 20000) || (NVR > 15000)) { return 1; }
+  if (times < 8) || ((times & 7) != 0) { return 1; }
+  var i: i64 = P;
+  var depth: i64 = 0;
+  var n: i64 = 0;
+  while ((depth > 0) || (i == P)) && (i < NT) {
+    if TK[i] == '{' { depth = depth + 1; }
+    if TK[i] == '}' { depth = depth - 1; }
+    if TK[i] == T_NAME {
+      let k: i64 = TV[i];
+      if ((k == K_PARALLEL) || (k == K_FOR)) || ((k == K_WHILE) || (k == K_REGION)) { return 1; }
+      if ((TK[i + 1] == '=') && (TK[i + 2] == T_NAME)) && (TK[i + 3] == ';') { n = n + 1; }
+    }
+    i = i + 1;
+  }
+  if (n < 3) || ((i - P) > 400) { return 1; }
+  return 8;
 }
 // ---- short loops ----
 // A loop inside another one that runs a few times, a number known here, is written out: its body is parsed that often.
@@ -475,7 +513,10 @@ fn written(np: i64, n: i64, lo: i64, times: i64, st: i64) {
   UNR = UNR - 1;
   setlab(lb);
 }
-fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st: i64) {
+fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st1: i64) {
+  let times: i64 = UNK;
+  let st: i64 = st1 * times;
+  UNK = 1;
   var hi: i64 = hi0;
   if VM[hi] == 1 { let h: i64 = nv(0); mov(h, hi, Y_I64); hi = h; }
   VPIN[hi] = 1;
@@ -507,13 +548,24 @@ fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st: i64) {
   }
   let nl: i64 = NL;
   let e: i64 = P;
-  P = np;
-  bind(n, Y_I64, i, 0 - 1, 0);
-  P = e;
-  pushloop(lc, lb);
-  block();
-  poploop();
-  NL = nl;
+  var k: i64 = 0;
+  if times > 1 { UNR = UNR + 1; }
+  while k < times {
+    var to: i64 = lc;
+    var c: i64 = i;
+    if k < (times - 1) { to = label(); }
+    if k > 0 { c = nv(0); VLO[c] = VLO[i] + (k * st1); VHI[c] = VHI[i] + (k * st1); emit(O_ADD, Y_I64, c, i, kc(k * st1), 0 - 1, 0); }
+    P = np;
+    bind(n, Y_I64, c, 0 - 1, 0);
+    P = e;
+    pushloop(to, lb);
+    block();
+    poploop();
+    NL = nl;
+    k = k + 1;
+    if k < times { REACH = 1; setlab(to); }
+  }
+  if times > 1 { UNR = UNR - 1; }
   if ARCHV == 2 { jump(lc); }
   REACH = 1;
   setlab(lc);

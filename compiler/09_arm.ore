@@ -387,6 +387,8 @@ fn a_ins(i: i64) {
     let x: i64 = a_ri(a, S0);
     if k == 0 { a3(3670016000, q, x, 0); a3(3670020096, q, q, 0); }       // rbit, clz
     else if k == 1 { a3(3670020096, q, x, 0); }
+    else if k == 3 { a3(1522534400, q, x, 0); }                             // rev w
+    else if k == 4 { a3(3670019072, q, x, 0); }                             // rev x
     else { a3(2657550336, F0, x, 0); a3(237000704, F0, F0, 0); a3(238139392, F0, F0, 0); a3(505806848, q, F0, 0); }   // cnt .8b, addv, fmov w
     a_done(d, q);
   }

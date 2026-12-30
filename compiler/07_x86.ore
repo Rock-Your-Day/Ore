@@ -860,8 +860,13 @@ fn x_ins(i: i64, f: i64) {
     let q: i64 = rd(d, 0);
     var c: i64 = 188 + k;                                       // tzcnt, lzcnt
     if k == 2 { c = 184; if q != x { opr(0, 0, 49, q, q); } }    // popcnt; some processors wait for the old value otherwise
-    e1(243);
-    opr(1, 1, c, q, x);
+    if k > 2 {
+      // bswap
+      if k == 4 { movr(q, x); e1(72 + hi(q)); }
+      else { if q != x { opr(0, 0, 139, q, x); } if q > 7 { e1(65); } }
+      e2(15, 200 + (q & 7));
+    }
+    else { e1(243); opr(1, 1, c, q, x); }
     done(d, q);
   }
   else if (o == O_MULHI) && (i < GEND) { }

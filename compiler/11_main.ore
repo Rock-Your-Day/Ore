@@ -107,6 +107,7 @@ fn genfn(f: i64) {
   compilefn(f);
   optimize();
   allocate();
+  if ARCHV != 2 { if reload() { allocate(); } }
   if ARCHV == 0 { x_fn(f); } else { a_fn(f); }
 }
 fn main() -> i64 uses read, write {

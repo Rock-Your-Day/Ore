@@ -1,0 +1,31 @@
+// 4 or 8 bytes joined by shifts, in both orders, near the end of an array, and almost such sums
+//= 16909060 67305985 72623859790382856 578437695752307201 16909059 1977642 527364 16909060 5 454557714 197633
+fn be[r](d: [u8]@r, p: i64) -> i64 { return ((d[p] << 24) | (d[p + 1] << 16)) | ((d[p + 2] << 8) | d[p + 3]); }
+fn le[r](d: [u8]@r, p: i64) -> i64 { return ((d[p] + (d[p + 1] << 8)) + (d[p + 2] << 16)) + (d[p + 3] << 24); }
+fn main() -> i64 uses write {
+  region r {
+    let d: [u8]@r = new(r, [u8], 12); for i in 0..12 { d[i] = i + 1; }
+    print_int(be(d, 0)); print(" "); print_int(le(d, 0)); print(" ");
+    let b8: i64 = (((d[0] << 56) | (d[1] << 48)) | ((d[2] << 40) | (d[3] << 32))) | (((d[4] << 24) | (d[5] << 16)) | ((d[6] << 8) | d[7]));
+    let l8: i64 = (((d[7] << 56) | (d[6] << 48)) | ((d[5] << 40) | (d[4] << 32))) | (((d[3] << 24) | (d[2] << 16)) | ((d[1] << 8) | d[0]));
+    print_int(b8); print(" "); print_int(l8); print(" ");
+    let near: i64 = ((d[0] << 24) | (d[1] << 16)) | ((d[2] << 8) | d[2]);
+    print_int(near); print(" ");
+    var sum: i64 = 0;
+    for i in 0..3 { let v: i64 = be(d, i * 4); d[i] = v; sum = sum + (v & 65535); sum = sum + le(d, 8 - (i * 4)); }
+    print_int(sum & 67108863); print(" ");
+    let odd: i64 = ((d[2] << 40) | (d[1] << 16)) | ((d[2] << 8) | d[3]);
+    print_int(odd & 1099511627775); print(" ");
+    d[0] = 1; d[1] = 2; d[2] = 3;
+    let first: i64 = d[0] << 24; d[0] = 9; let rest: i64 = ((d[1] << 16) | (d[2] << 8)) | d[3];
+    print_int(first | rest); print(" ");
+    var at: i64 = 8; var n: i64 = 0;
+    while at < 13 { if (at + 3) < 12 { n = n + (be(d, at) & 1); } n = n + 1; at = at + 1; }
+    print_int(n); print(" ");
+    for i in 0..12 { d[i] = i + 1; }
+    var far: i64 = 0; for i in 0..3 { far = far + (((d[i] | (d[i + 4] << 32)) | ((d[i + 6] << 48) | (d[i + 7] << 56))) >> 32); }       // not neighbours
+    print_int(far); print(" ");
+    print_int(((d[at - 13] | (d[at - 12] << 8)) + (d[at - 12] << 8)) + (d[at - 11] << 16)); print("\n");              // one twice
+  }
+  return 0;
+}

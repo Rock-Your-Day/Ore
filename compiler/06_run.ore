@@ -1,0 +1,629 @@
+//@compiler/06_run.ore
+// Straight pieces of code: values handed from variable to variable, and the order of long sums.
+global CUR: [i64: 40000];  // what a variable holds now: the name of a value, or itself = what it held at the start
+global CUS: [i64: 40000];  // the piece in which CUR counts
+global VCH: [i64: 256];    // the variables of a piece
+global NVC: i64;
+global DEP: [i64: 40000];  // how many steps a value waits for the round before; -1 = not at all
+global LEF: [i64: 64];     // the parts of a sum
+global NSM: i64;
+global LEW: [i64: 64];     // how long each waits
+global LEV: [i64: 64];     // the sums inside it
+global NLV: i64;
+global SGA: [i64: 60000];  // what an instruction has become: from here
+global SGZ: [i64: 60000];  // to before here
+global SGN: [i64: 60000];  // 1 = went into a sum that was made anew
+fn allthere() -> bool {
+  // do the parts of this sum still exist by themselves?
+  var k: i64 = 0;
+  while k < NSM { let j: i64 = only(LEF[k]); if j >= 0 { if SGN[j] == 1 { return 1 == 0; } } k = k + 1; }
+  return 1 == 1;
+}
+
+fn runs(i: i64) -> bool {
+  // does a piece go on after instruction i?
+  let o: i64 = IO[i];
+  return ((o == O_NOP) || (o <= O_ST)) || ((o == O_TRC) || (o == O_IF));
+}
+fn curof(v: i64, s: i64) -> i64 {
+  if v < 0 { return v; }
+  if CUS[v] == s { return CUR[v]; }
+  return v;
+}
+fn pays(s: i64, e: i64) -> bool {
+  // are there variables that get values from others and change several times?
+  var i: i64 = s;
+  var moved: i64 = 0;
+  var again0: i64 = 0;
+  while i < e {
+    if IO[i] == O_MOV {
+      if (VM[ID[i]] == 1) && (VK[IA[i]] == 0) { if VM[IA[i]] == 1 { moved = moved + 1; } }
+    }
+    if hasd(IO[i]) { if VM[ID[i]] == 1 { if STM[ID[i]] == s { again0 = again0 + 1; } STM[ID[i]] = s; } }
+    i = i + 1;
+  }
+  return (moved > 2) && (again0 > 2);
+}
+fn hands(s: i64, e: i64) {
+  // the piece from s to e: every new value gets a name of its own, and a variable is set once, at the end
+  var i: i64 = s;
+  NVC = 0;
+  while i < e {
+    if hasd(IO[i]) {
+      let d: i64 = ID[i];
+      if (VM[d] == 1) && (CUS[d] != s) { CUS[d] = s; CUR[d] = d; VCH[NVC] = d; NVC = NVC + 1; }
+    }
+    i = i + 1;
+  }
+  let from: i64 = NJ;
+  let old: i64 = NVR;
+  i = s;
+  while i < e {
+    let o: i64 = IO[i];
+    let a: i64 = curof(IA[i], s);
+    let b: i64 = curof(IB[i], s);
+    let c: i64 = curof(IC[i], s);
+    var d: i64 = ID[i];
+    var gone: bool = o == O_NOP;
+    if hasd(o) && no(gone) {
+      if CUS[d] == s {
+        var alias: bool = 1 == 0;
+        if (o == O_MOV) && (VC[a] == VC[d]) { alias = (VK[a] == 1) || ((DCT[a] == 1) || ((a >= old) || (CUS[a] == s))); }
+        if alias { CUR[d] = a; gone = 1 == 1; }
+        else { let x: i64 = nv(VC[d]); VLO[x] = VLO[d]; VHI[x] = VHI[d]; CUR[d] = x; d = x; }
+      }
+    }
+    if no(gone) { jput(o, IT[i], d, a, b, c, IK[i], i); }
+    i = i + 1;
+  }
+  // a value may live in its variable from the start if nobody needs what was there before
+  var n: i64 = 0;
+  while n < NVC {
+    let v: i64 = VCH[n];
+    let x: i64 = CUR[v];
+    if x >= old {
+      var p: i64 = from;
+      while JD[p] != x { p = p + 1; }
+      var ok: bool = 1 == 1;
+      var j: i64 = p + 1;
+      while j < NJ { if (JA[j] == v) || ((JB[j] == v) || (JC[j] == v)) { ok = 1 == 0; } j = j + 1; }
+      j = 0;
+      while j < NVC { if j != n { if (CUR[VCH[j]] == v) || (CUR[VCH[j]] == x) { ok = 1 == 0; } } j = j + 1; }
+      if ok {
+        JD[p] = v;
+        j = p + 1;
+        while j < NJ { if JA[j] == x { JA[j] = v; } if JB[j] == x { JB[j] = v; } if JC[j] == x { JC[j] = v; } j = j + 1; }
+        CUR[v] = v;
+      }
+    }
+    n = n + 1;
+  }
+  // now all others at once: first those whose old value no one else wants
+  var left: i64 = 0;
+  n = 0;
+  while n < NVC { if CUR[VCH[n]] != VCH[n] { left = left + 1; } n = n + 1; }
+  while left > 0 {
+    var done0: bool = 1 == 0;
+    n = 0;
+    while n < NVC {
+      let v: i64 = VCH[n];
+      if CUR[v] != v {
+        var free: bool = 1 == 1;
+        var j: i64 = 0;
+        while j < NVC { if (j != n) && (CUR[VCH[j]] == v) { free = 1 == 0; } j = j + 1; }
+        if free { jput(O_MOV, Y_I64, v, CUR[v], 0 - 1, 0 - 1, 0, s); CUR[v] = v; left = left - 1; done0 = 1 == 1; }
+      }
+      n = n + 1;
+    }
+    if no(done0) {
+      // a ring: one value waits elsewhere
+      n = 0;
+      while CUR[VCH[n]] == VCH[n] { n = n + 1; }
+      let v: i64 = VCH[n];
+      let t: i64 = nv(VC[v]);
+      jput(O_MOV, Y_I64, t, v, 0 - 1, 0 - 1, 0, s);
+      n = 0;
+      while n < NVC { if (CUR[VCH[n]] == v) && (VCH[n] != v) { CUR[VCH[n]] = t; } n = n + 1; }
+    }
+  }
+}
+fn straight() {
+  definitions();
+  // labels nobody jumps to separate nothing
+  var i: i64 = 0;
+  while i < NLAB { LBR[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { if ((IO[i] == O_BR) || (IO[i] == O_BRC)) || (IO[i] == O_KBR) { LBR[IK[i]] = LBR[IK[i]] + 1; } i = i + 1; }
+  i = 0;
+  while i < NI { if IO[i] == O_LABEL { if LBR[IK[i]] == 0 { IO[i] = O_NOP; } } i = i + 1; }
+  i = 0;
+  while i < NVR { CUS[i] = 0 - 1; i = i + 1; }
+  NJ = 0;
+  i = 0;
+  while i < NI {
+    var e: i64 = i;
+    var on: bool = 1 == 1;
+    while on { if (e < NI) && ((e - i) < 3000) { on = runs(e); } else { on = 1 == 0; } if on { e = e + 1; } }
+    if (e - i) > 8 {
+      if (pays(i, e) && ((NVR + (e - i)) < (MAXV - 1000))) && ((NJ + (NI - i)) < (MAXI - 1000)) { hands(i, e); i = e; }
+    }
+    while i < e { jcopy(i); i = i + 1; }
+    if i < NI { jcopy(i); i = i + 1; }
+  }
+  jdone();
+}
+
+// ---- only the lower half counts ----
+global LOWO: [i64: 40000]; // 1 = nobody looks at the upper 32 bits
+fn full(v: i64) -> bool { if v < 0 { return 1 == 0; } if (VK[v] == 1) || (LOWO[v] == 0) { return 1 == 0; } LOWO[v] = 0; return 1 == 1; }
+fn lowhalf() {
+  // sums and the like of which only 32 bits are used are made with 32 bits
+  var i: i64 = 0;
+  while i < NVR { LOWO[i] = 1; if VC[i] != 0 { LOWO[i] = 0; } i = i + 1; }
+  var more: bool = 1 == 1;
+  while more {
+    more = 1 == 0;
+    i = NI - 1;
+    while i >= 0 {
+      let o: i64 = IO[i];
+      var a: bool = 1 == 1;            // are all bits of the operand needed?
+      var b: bool = 1 == 1;
+      var c: bool = 1 == 1;
+      if ((o >= O_ADD) && (o <= O_MUL)) || ((o == O_OR) || (o == O_XOR)) {
+        if IK[i] == 0 { a = (LOWO[ID[i]] == 0) && (IT[i] != Y_U32); b = a; }
+      }
+      else if o == O_AND {
+        a = LOWO[ID[i]] == 0;
+        b = a;
+        if VK[IB[i]] == 1 { if (VLO[IB[i]] >= 0) && (VLO[IB[i]] <= LOW) { a = 1 == 0; } }
+      }
+      else if o == O_MOV { a = LOWO[ID[i]] == 0; }
+      else if (o == O_SHL) && (IK[i] == 0) { a = LOWO[ID[i]] == 0; }
+      else if (o == O_LSHR) && (IK[i] == 1) { a = 1 == 0; }
+      else if o == O_ST { c = (esize(IT[i]) == 8) || (VC[IC[i]] != 0); }
+      if o != O_NOP {
+        if a { if full(IA[i]) { more = 1 == 1; } }
+        if b && (o != O_LOOP) { if full(IB[i]) { more = 1 == 1; } }
+        if c { if full(IC[i]) { more = 1 == 1; } }
+      }
+      i = i - 1;
+    }
+  }
+  i = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if ((o >= O_ADD) && (o <= O_MUL)) || ((o == O_OR) || (o == O_XOR)) {
+      if ((IT[i] == Y_I64) && (IK[i] == 0)) && (LOWO[ID[i]] == 1) { IT[i] = Y_U32; }
+    }
+    i = i + 1;
+  }
+}
+
+// ---- the order of sums ----
+fn wait1(v: i64) -> i64 { if v < 0 { return 0 - 1; } if VK[v] == 1 { return 0 - 1; } return DEP[v]; }
+fn cost(i: i64) -> i64 {
+  let o: i64 = IO[i];
+  if (o == O_LD) || ((o == O_MUL) || (o == O_MULHI)) { return 4; }
+  if o == O_MOV { return 0; }
+  if (o == O_DIV) || (o == O_REM) { return 12; }
+  return 1;
+}
+fn waits(i: i64) -> i64 {
+  var m: i64 = wait1(IA[i]);
+  if wait1(IB[i]) > m { m = wait1(IB[i]); }
+  if wait1(IC[i]) > m { m = wait1(IC[i]); }
+  if m < 0 { return m; }
+  return m + cost(i);
+}
+fn parts(v: i64, i: i64, low: bool, from: i64) {
+  // the parts of the sum v, as far as they can be read at instruction i as well
+  let j: i64 = only(v);
+  if ((j >= from) && (j < i)) && (NSM < 10) {
+    if ((IO[j] == O_ADD) && (UCT[v] == 1)) && (((IK[j] == 0) && (VC[v] == 0)) && ((IT[j] == IT[i]) || low)) {
+      if unchanged(IA[j], j, i) && unchanged(IB[j], j, i) {
+        LEV[NLV] = j;
+        NLV = NLV + 1;
+        parts(IA[j], i, low, from);
+        parts(IB[j], i, low, from);
+        return;
+      }
+    }
+  }
+  LEF[NSM] = v;
+  NSM = NSM + 1;
+}
+fn sumof(i: i64, from: i64) {
+  NSM = 0;
+  NLV = 0;
+  parts(IA[i], i, IT[i] == Y_U32, from);
+  parts(IB[i], i, IT[i] == Y_U32, from);
+}
+fn soonest() -> i64 {
+  // takes the part that is ready first out of the list
+  var m: i64 = 0;
+  var k: i64 = 1;
+  while k < NSM { if LEW[k] < LEW[m] { m = k; } k = k + 1; }
+  let v: i64 = LEF[m];
+  NSW = LEW[m];
+  NSM = NSM - 1;
+  while m < NSM { LEF[m] = LEF[m + 1]; LEW[m] = LEW[m + 1]; m = m + 1; }
+  return v;
+}
+fn loaded(v: i64) -> bool { let j: i64 = only(v); if j < 0 { return 1 == 0; } return IO[j] == O_LD; }
+global NSW: i64;           // its waiting time
+fn adding(i: i64, real: bool) -> i64 {
+  // what is ready first is added first; returns the waiting time of the sum
+  var k: i64 = 0;
+  while k < NSM { LEW[k] = wait1(LEF[k]); k = k + 1; }
+  while NSM > 1 {
+    var a: i64 = soonest();
+    var b: i64 = soonest();
+    var w: i64 = NSW;
+    if (NSM > 1) && ((w < 0) && (loaded(a) && loaded(b))) {
+      // two loads can be added to something else straight from memory, if that has the time
+      let c: i64 = soonest();
+      let t: i64 = NSW;
+      if t < 0 { NSM = NSM + 1; LEF[NSM - 1] = c; LEW[NSM - 1] = t; }
+      else {
+        k = 0;
+        var most: i64 = t + 2;
+        while k < NSM { if LEW[k] < most { most = 0 - 1; } k = k + 1; }
+        if most < 0 { NSM = NSM + 1; LEF[NSM - 1] = c; LEW[NSM - 1] = t; }
+        else { LEF[NSM] = b; LEW[NSM] = 0 - 1; NSM = NSM + 1; b = a; a = c; w = t; }
+      }
+    }
+    if w >= 0 { w = w + 1; }
+    var d: i64 = ID[i];
+    if real {
+      if NSM > 0 { d = nv(0); DEP[d] = w; }
+      jput(O_ADD, IT[i], d, a, b, 0 - 1, 0, i);
+    }
+    if NSM == 0 { return w; }
+    LEF[NSM] = d;
+    LEW[NSM] = w;
+    NSM = NSM + 1;
+  }
+  return 0;
+}
+fn sums() {
+  // In a loop, the parts of a sum that are ready early are added first, so that the next round can start sooner
+  loops();
+  if (NOL == 0) || (NVR > (MAXV - 8000)) { return; }
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; DEP[i] = 0 - 1; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); SGN[i] = 0; i = i + 1; }
+  var from: i64 = 0;
+  NJ = 0;
+  i = 0;
+  while i < NI {
+    let o: i64 = IO[i];
+    if o == O_LOOP {
+      var v: i64 = 0;
+      while v < NVR { DEP[v] = 0 - 1; v = v + 1; }
+      var j: i64 = i;
+      while IO[j] != O_ENDL { if hasd(IO[j]) { if VM[ID[j]] == 1 { DEP[ID[j]] = 0; } } j = j + 1; }
+    }
+    var whole0: bool = 1 == 1;
+    SGA[i] = NJ;
+    if no(runs(i)) { from = i + 1; }
+    else if hasd(o) && (OLI[i] >= 0) {
+      let d: i64 = ID[i];
+      let w0: i64 = waits(i);
+      if ((o == O_ADD) && (VC[d] == 0)) && (((IK[i] == 0) && (w0 > 2)) && (NJ < (MAXI - 1000))) {
+        sumof(i, from);
+        if ((NSM > 2) && (NSM <= 10)) && allthere() {
+          let w: i64 = adding(i, 1 == 0);
+          if w < w0 {
+            var k: i64 = 0;
+            while k < NLV {
+              SGN[LEV[k]] = 1;
+              var j: i64 = SGA[LEV[k]];
+              while j < SGZ[LEV[k]] { JO[j] = O_NOP; j = j + 1; }
+              k = k + 1;
+            }
+            sumof(i, from);
+            DEP[d] = adding(i, 1 == 1);
+            whole0 = 1 == 0;
+          }
+        }
+      }
+      if whole0 { DEP[d] = w0; }
+    }
+    if whole0 { jcopy(i); }
+    SGZ[i] = NJ;
+    i = i + 1;
+  }
+  jdone();
+}
+fn factors() {
+  // (x and y) xor (x and z) becomes x and (y xor z); the same with or
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  i = 0;
+  while i < NI {
+    if (IO[i] == O_XOR) || (IO[i] == O_OR) {
+      var p: i64 = only(IA[i]);
+      var q: i64 = only(IB[i]);
+      if p > q { let t: i64 = p; p = q; q = t; }
+      if (p >= 0) && ((q < i) && (p != q)) {
+        if ((IO[p] == O_AND) && (IO[q] == O_AND)) && ((IK[p] + (IK[q] + IK[i])) == 0) {
+          if ((UCT[ID[p]] == 1) && (UCT[ID[q]] == 1)) && ((IT[p] == IT[q]) && (VC[ID[i]] == 0)) {
+            // which operand do both have?
+            var x: i64 = IA[p];
+            var y: i64 = IB[p];
+            var z: i64 = 0 - 1;
+            if x == IA[q] { z = IB[q]; } else if x == IB[q] { z = IA[q]; }
+            else { x = IB[p]; y = IA[p]; if x == IA[q] { z = IB[q]; } else if x == IB[q] { z = IA[q]; } }
+            if ((z >= 0) && (VK[x] == 0)) && ((VK[y] == 0) && (VK[z] == 0)) {
+              if unchanged(x, p, i) && unchanged(y, p, q) {
+                IO[p] = O_NOP;
+                IO[q] = IO[i]; IA[q] = y; IB[q] = z;
+                IO[i] = O_AND; IA[i] = x; IB[i] = ID[q];
+                VLO[ID[q]] = 0 - INF; VHI[ID[q]] = INF;
+              }
+            }
+          }
+        }
+      }
+    }
+    i = i + 1;
+  }
+}
+
+// ---- values in the gaps of variables ----
+// A variable keeps its register for the whole loop, also from the last use of what it holds until it is set again.
+// Values that are only needed within such a gap can live there.
+global GAV: [i64: 4096];   // gaps: variable, first and last instruction
+global GAA: [i64: 4096];
+global GAZ: [i64: 4096];
+global NGA: i64;
+global GLA: [i64: 40000];  // last use of a vreg in the piece
+global GLN: [i64: 40000];  // number of uses there
+fn sees(v: i64, i: i64) { if v >= 0 { GLA[v] = i; GLN[v] = GLN[v] + 1; } }
+fn gap(v: i64, a: i64, z: i64) { if (z > (a + 3)) && (NGA < 4090) { GAV[NGA] = v; GAA[NGA] = a; GAZ[NGA] = z; NGA = NGA + 1; } }
+fn gapfor(x: i64, p: i64) -> i64 {
+  // the smallest gap that holds x, or -1
+  var g: i64 = 0;
+  var best: i64 = 0 - 1;
+  while g < NGA {
+    if ((GAA[g] <= p) && (GAZ[g] >= GLA[x])) && (VC[GAV[g]] == VC[x]) {
+      if best < 0 { best = g; } else if (GAZ[g] - GAA[g]) < (GAZ[best] - GAA[best]) { best = g; }
+    }
+    g = g + 1;
+  }
+  return best;
+}
+fn fillgaps(s: i64, e: i64) {
+  var i: i64 = s;
+  NVC = 0;
+  while i < e {
+    if IA[i] >= 0 { GLN[IA[i]] = 0; }
+    if IB[i] >= 0 { GLN[IB[i]] = 0; }
+    if IC[i] >= 0 { GLN[IC[i]] = 0; }
+    if hasd(IO[i]) { GLN[ID[i]] = 0; GLA[ID[i]] = s; CUS[ID[i]] = 0 - 1; }
+    i = i + 1;
+  }
+  NGA = 0;
+  i = s;
+  while i < e {
+    if IO[i] != O_NOP {
+      sees(IA[i], i); sees(IB[i], i); sees(IC[i], i);
+      if hasd(IO[i]) {
+        let d: i64 = ID[i];
+        if VM[d] == 1 { gap(d, GLA[d], i); GLA[d] = i; }
+      }
+    }
+    i = i + 1;
+  }
+  if NGA == 0 { return; }
+  i = s;
+  while i < e {
+    if hasd(IO[i]) && (IO[i] != O_NOP) {
+      let x: i64 = ID[i];
+      if ((VM[x] == 0) && (DCT[x] == 1)) && ((VPIN[x] == 0) && ((GLN[x] == UCT[x]) && (GLA[x] > (i + 6)))) {
+        let g: i64 = gapfor(x, i);
+        if g >= 0 {
+          let v: i64 = GAV[g];
+          let z: i64 = GLA[x];
+          ID[i] = v;
+          var j: i64 = i + 1;
+          while j <= z { if IA[j] == x { IA[j] = v; } if IB[j] == x { IB[j] = v; } if IC[j] == x { IC[j] = v; } j = j + 1; }
+          if VLO[x] < VLO[v] { VLO[v] = VLO[x]; }
+          if VHI[x] > VHI[v] { VHI[v] = VHI[x]; }
+          let end: i64 = GAZ[g];
+          GAZ[g] = i;
+          gap(v, z, end);
+        }
+      }
+    }
+    i = i + 1;
+  }
+}
+fn gaps() {
+  loops();
+  if NOL == 0 { return; }
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  i = 0;
+  while i < NI {
+    var e: i64 = i;
+    var on: bool = 1 == 1;
+    while on { if (e < NI) && ((e - i) < 3000) { on = runs(e); } else { on = 1 == 0; } if on { e = e + 1; } }
+    if (e - i) > 30 { if OLI[i] >= 0 { fillgaps(i, e); } }
+    i = e + 1;
+  }
+}
+
+// ---- bytes that belong together ----
+global BYL: [i64: 16];     // loads of single bytes, and where each byte goes
+global BYS: [i64: 16];
+global NBY: i64;
+global BY4: i64;           // 1 = only 32 bits were kept on the way
+fn bytesof(v: i64, sh: i64, i: i64, from: i64) -> bool {
+  // finds the bytes that make up v, which is used only here, shifted left by sh
+  let j: i64 = only(v);
+  if ((j < from) || (j >= i)) || ((UCT[v] != 1) || (NBY > 7)) { return 1 == 0; }
+  let o: i64 = IO[j];
+  LEV[NLV] = j;
+  NLV = NLV + 1;
+  if NLV > 40 { return 1 == 0; }
+  if (o == O_LD) && (IT[j] == Y_U8) {
+    BYL[NBY] = j; BYS[NBY] = sh; NBY = NBY + 1;
+    return 1 == 1;
+  }
+  if ((o == O_SHL) && (IK[j] == 0)) && (VK[IB[j]] == 1) { return bytesof(IA[j], sh + VLO[IB[j]], i, from); }
+  if ((o == O_OR) || (o == O_ADD)) && (IK[j] == 0) {
+    if IT[j] == Y_U32 { BY4 = 1; }
+    if no(bytesof(IA[j], sh, i, from)) { return 1 == 0; }
+    return bytesof(IB[j], sh, i, from);
+  }
+  return 1 == 0;
+}
+fn gather(i: i64, from: i64) {
+  // instruction i joins the last of 4 or 8 bytes that lie next to each other: one load
+  NBY = 0;
+  NLV = 0;
+  BY4 = 0;
+  if IT[i] == Y_U32 { BY4 = 1; }
+  if no(bytesof(IA[i], 0, i, from)) { return; }
+  if no(bytesof(IB[i], 0, i, from)) { return; }
+  if (NBY != 4) && ((NBY != 8) || (BY4 == 1)) { return; }
+  let l: i64 = BYL[0];
+  var first: i64 = l;                  // the lowest address, the first and last instruction
+  var low: i64 = l;
+  var last: i64 = l;
+  var k: i64 = 0;
+  while k < NBY {
+    let j: i64 = BYL[k];
+    if ((IA[j] != IA[l]) || (IB[j] != IB[l])) || ((IK[j] & 15) != (IK[l] & 15)) { return; }
+    if IK[j] < IK[low] { low = j; }
+    if j < first { first = j; }
+    k = k + 1;
+  }
+  // which byte comes first?
+  var up: bool = 1 == 1;
+  var down: bool = 1 == 1;
+  var places: i64 = 0;                 // one bit for each place that has a byte
+  k = 0;
+  while k < NBY {
+    let n: i64 = (IK[BYL[k]] - IK[low]) >> 4;
+    if n >= NBY { return; }
+    places = places | (1 << n);
+    if BYS[k] != (8 * n) { up = 1 == 0; }
+    if BYS[k] != (8 * ((NBY - 1) - n)) { down = 1 == 0; }
+    k = k + 1;
+  }
+  if (places != ((1 << NBY) - 1)) || (no(up) && no(down)) { return; }
+  if no(unchanged(IA[l], first, i)) { return; }
+  if IB[l] >= 0 { if no(unchanged(IB[l], first, i)) { return; } }
+  k = first;
+  while k < i { if IO[k] == O_ST { return; } k = k + 1; }
+  k = 0;
+  while k < NLV { if LEV[k] > last { last = LEV[k]; } k = k + 1; }
+  var t: i64 = Y_U32;
+  if NBY == 8 { t = Y_I64; }
+  let a: i64 = IA[low];
+  let b: i64 = IB[low];
+  let at: i64 = IK[low];
+  k = 0;
+  while k < NLV { IO[LEV[k]] = O_NOP; k = k + 1; }
+  if down {
+    // the last one of them makes room for the load, which is behind all checks there
+    IO[last] = O_LD; IT[last] = t; IA[last] = a; IB[last] = b; IC[last] = 0 - 1; IK[last] = at;
+    VLO[ID[last]] = 0 - INF; VHI[ID[last]] = INF;
+    IO[i] = O_COUNT; IT[i] = Y_I64; IA[i] = ID[last]; IB[i] = 0 - 1; IK[i] = 3;
+    if NBY == 8 { IK[i] = 4; }
+  }
+  else { IO[i] = O_LD; IT[i] = t; IA[i] = a; IB[i] = b; IK[i] = at; }
+}
+fn whatof(v: i64) -> i64 { let j: i64 = only(v); if j < 0 { return v; } if ((IO[j] == O_ADD) && (IK[j] == 0)) && ((VK[IB[j]] == 1) && (IT[j] == Y_I64)) { return IA[j]; } return v; }
+fn plusof(v: i64) -> i64 { if whatof(v) == v { return 0; } return VLO[IB[only(v)]]; }
+fn covered(i: i64, from: i64) -> bool {
+  // an index between two others that are checked as well, the higher one later with the same message and nothing read
+  // in between, needs no check
+  if ((ID[i] != C_UGE) || (IT[i] != Y_I64)) || (VK[IA[i]] == 1) { return 1 == 0; }
+  let x: i64 = whatof(IA[i]);
+  let c: i64 = plusof(IA[i]);
+  if (x == IA[i]) || no((DCT[x] == 1) && ((VK[IB[i]] == 1) || (DCT[IB[i]] == 1))) { return 1 == 0; }
+  var lower: bool = 1 == 0;
+  var j: i64 = i - 1;
+  while (j >= from) && no(lower) {
+    if (IO[j] == O_TRC) && ((ID[j] == C_UGE) && (IT[j] == Y_I64)) {
+      if (VK[IA[j]] == 0) && sameval(IB[j], IB[i]) {
+        if whatof(IA[j]) == x { let p: i64 = plusof(IA[j]); lower = (p <= c) && ((c - p) < 4096); }
+      }
+    }
+    j = j - 1;
+  }
+  if no(lower) { return 1 == 0; }
+  j = i + 1;
+  while j < NI {
+    let o: i64 = IO[j];
+    if o == O_TRC {
+      if ((ID[j] != C_UGE) || (IT[j] != Y_I64)) || ((IK[j] != IK[i]) || ((IL[j] != IL[i]) || (IF[j] != IF[i]))) { return 1 == 0; }
+      if no(sameval(IB[j], IB[i])) || (VK[IA[j]] == 1) { return 1 == 0; }
+      if whatof(IA[j]) != x { return 1 == 0; }
+      let p: i64 = plusof(IA[j]);
+      return (p >= c) && ((p - c) < 4096);
+    }
+    if (o != O_NOP) && (((o == O_LD) || (o > O_LASTPURE)) || ((o == O_DIV) || (o == O_REM))) { return 1 == 0; }
+    j = j + 1;
+  }
+  return 1 == 0;
+}
+fn eighth(v: i64, i: i64) -> i64 {
+  // the shift by 1 to 3 that makes v only for instruction i, or -1
+  let j: i64 = only(v);
+  if (j < 0) || (j >= i) { return 0 - 1; }
+  if ((IO[j] != O_SHL) || (UCT[v] != 1)) || ((IK[j] != 0) || (VK[IB[j]] != 1)) { return 0 - 1; }
+  if ((VLO[IB[j]] < 1) || (VLO[IB[j]] > 3)) || (VK[IA[j]] == 1) { return 0 - 1; }
+  return j;
+}
+fn bytejoin() {
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  // from the end, so that the last sum of a group is seen first
+  i = NI - 1;
+  while i > 0 {
+    if ((IO[i] == O_OR) || (IO[i] == O_ADD)) && (IK[i] == 0) {
+      if VC[ID[i]] == 0 {
+        var from: i64 = i;
+        var on: bool = 1 == 1;
+        while on { if (from > 0) && ((i - from) < 100) { on = runs(from - 1); } else { on = 1 == 0; } if on { from = from - 1; } }
+        gather(i, from);
+      }
+    }
+    i = i - 1;
+  }
+  // a + b * 2, 4 or 8 is one instruction
+  i = 0;
+  while i < NI {
+    if ((IO[i] == O_ADD) && (IT[i] == Y_I64)) && ((IK[i] == 0) && (VC[ID[i]] == 0)) {
+      var a: i64 = IA[i];
+      var j: i64 = eighth(IB[i], i);
+      if j < 0 { a = IB[i]; j = eighth(IA[i], i); }
+      if (j >= 0) && (VK[a] == 0) {
+        if unchanged(IA[j], j, i) { IO[i] = O_LEA; IA[i] = a; IB[i] = IA[j]; IK[i] = 1 << VLO[IB[j]]; IO[j] = O_NOP; }
+      }
+    }
+    i = i + 1;
+  }
+  var start: i64 = 0;
+  i = 0;
+  while i < NI {
+    if no(runs(i)) { start = i + 1; }
+    else if IO[i] == O_TRC { if covered(i, start) { IO[i] = O_NOP; } }
+    i = i + 1;
+  }
+}
