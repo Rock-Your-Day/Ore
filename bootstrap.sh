@@ -5,10 +5,12 @@
 #   ./bootstrap.sh          build and check build/orec
 #   ./bootstrap.sh --cross  also rebuild it through an unrelated route (Python + C compiler)
 #                           and require the same bytes; a tampered toolchain on either side shows up
+#   ./bootstrap.sh --hosts  also build the compiler for other machines: build/orec-arm64, build/orec-riscv64,
+#                           build/orec.exe and, for any system with Node or a WASI runtime, build/orec.wasm
 set -e
 cd "$(dirname "$0")"; b=build; mkdir -p $b
 same() { cmp "$1" "$2" || { echo "bootstrap: $3" >&2; exit 1; }; echo "ok  $4"; }
-self() { { echo "target x86_avx2 linux;"; echo "const HEAP_BYTES: i64 = 65536;"; cat lib/rt.ore lib/bare.ore lib/wasi.ore lib/windows.ore compiler/*.ore; } | "$1" > "$2"; chmod +x "$2"; }
+self() { { echo "target ${3:-x86_sse2 linux};"; echo "const HEAP_BYTES: i64 = 65536;"; cat lib/rt.ore lib/bare.ore lib/wasi.ore lib/windows.ore compiler/*.ore; } | "$1" > "$2"; chmod +x "$2"; }
 
 cp boot/hex0.seed $b/hex0; chmod +x $b/hex0
 $b/hex0 < boot/hex0.hex > $b/hex0.again
@@ -33,4 +35,8 @@ if [ "$1" = --cross ]; then
   same $b/orec2 $b/cross1 "the independent build differs" "cross-check: an unrelated build through C gives the same bytes"
 fi
 mv $b/orec2 $b/orec
+if [ "$1" = --hosts ]; then
+  self $b/orec $b/orec-arm64 "arm64 linux"; self $b/orec $b/orec-riscv64 "riscv64 linux"
+  self $b/orec $b/orec.exe "x86_sse2 windows"; self $b/orec $b/orec.wasm "wasm wasi"
+fi
 echo "built build/orec  $(sha256sum < $b/orec | cut -c1-64)"

@@ -78,3 +78,50 @@ fn x_sysarg(r: i64, i: i64) {
   MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 56 + (8 * i);
   opm(1, 0, 139, r);
 }
+
+global SOFTF: i64;         // code offsets of the two functions below
+global SOFTC: i64;
+fn x_soft() {
+  // What processors without AVX have no instruction for. Neither function changes other registers than its own.
+  // xmm0 = xmm0 * xmm1 + xmm2, four lanes, rounded once: in 64 bits the product is exact. If the sum is not, its last
+  // bit is made 1, by a step towards the exact value; then the second rounding cannot go wrong.
+  while (CN0 & 15) != 0 { e1(204); }
+  SOFTF = CN0;
+  opr(1, 0, 131, 5, 4); e1(88);         // sub rsp, 88
+  var i: i64 = 0;
+  while i < 5 { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = i * 16; vm(PS0, 0, 17, i + 3, 0, 1); i = i + 1; }
+  var h: i64 = 0;
+  while h < 2 {
+    s2(PS0, 90, 3, 0); s2(PS0, 90, 4, 1); s2(PS66, 89, 3, 4);        // 3 = product
+    s2(PS0, 90, 4, 2);                                               // 4 = summand
+    s2(PS0, 40, 5, 3); s2(PS66, 88, 5, 4);                           // 5 = their sum
+    s2(PS0, 40, 6, 5); s2(PS66, 92, 6, 3);                           // 3 = what it lacks
+    s2(PS0, 40, 7, 5); s2(PS66, 92, 7, 6);
+    s2(PS66, 92, 3, 7); s2(PS66, 92, 4, 6); s2(PS66, 88, 3, 4);
+    s2(PS66, 87, 4, 4);                                              // 6 = lanes where that is not 0
+    s2(PS0, 40, 6, 3); s2(PS66, 194, 6, 4); e1(1);
+    s2(PS66, 194, 4, 3); e1(1); s2(PS66, 86, 6, 4);
+    s2(PS66, 87, 3, 5); s2(PS66, 114, 4, 3); e1(31); s2(PS66, 112, 3, 3); e1(245);       // 3 = the step, 1 or -1
+    s2(PS66, 118, 4, 4); s2(PS66, 115, 2, 4); e1(63);
+    s2(PS66, 235, 3, 4); s2(PS66, 219, 3, 6);
+    s2(PS66, 219, 4, 5); s2(PS66, 118, 7, 7); s2(PS66, 212, 4, 7);   // only where the last bit is 0
+    s2(PS66, 219, 3, 4); s2(PS66, 212, 5, 3);
+    s2(PS66, 90, 5, 5);
+    if h == 0 { s2(PS0, 40, 15, 5); s2(PS0, 18, 0, 0); s2(PS0, 18, 1, 1); s2(PS0, 18, 2, 2); }
+    h = h + 1;
+  }
+  s2(PS0, 22, 15, 5); s2(PS0, 40, 0, 15);
+  i = 0;
+  while i < 5 { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = i * 16; vm(PS0, 0, 16, i + 3, 0, 1); i = i + 1; }
+  opr(1, 0, 131, 0, 4); e1(88);
+  e1(195);
+  // rax = number of ones in rcx
+  while (CN0 & 15) != 0 { e1(204); }
+  SOFTC = CN0;
+  e1(82);                               // push rdx
+  movr(0, 1); opr(1, 0, 193, 5, 0); e1(1); movi(2, 6148914691236517205); opr(1, 0, 33, 2, 0); opr(1, 0, 41, 0, 1);
+  movi(2, 3689348814741910323); movr(0, 1); opr(1, 0, 33, 2, 0); opr(1, 0, 193, 5, 1); e1(2); opr(1, 0, 33, 2, 1); opr(1, 0, 1, 1, 0);
+  movr(1, 0); opr(1, 0, 193, 5, 1); e1(4); opr(1, 0, 1, 1, 0); movi(2, 1085102592571150095); opr(1, 0, 33, 2, 0);
+  movi(2, 72340172838076673); opr(1, 1, 175, 0, 2); opr(1, 0, 193, 5, 0); e1(56);
+  e2(90, 195);
+}

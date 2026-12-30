@@ -156,6 +156,8 @@ fn bare_word[t](t: [u8]@t, n: i64) -> i64 {
   }
   return -1;
 }
+global BARE_NOCHANCE: bool;      // this processor has no generator of random numbers
+fn bare_chance() -> i64 uses sys { raw { if BARE_NOCHANCE { return 0; } return rt_machine(7); } }        // 64 random bits, or 0
 fn bare_start(boot: i64) uses sys {
   raw {
     if ARCH == 0 {
@@ -211,7 +213,8 @@ fn bare_start(boot: i64) uses sys {
     bare_mapped();
     if ARCH == 0 { bare_faults(); }
     bare_core();
-    let seed: i64 = rt_machine(7);
+    if ARCH == 0 { BARE_NOCHANCE = ((rt_machine(9, 1, 2) >> 30) & 1) == 0; }
+    let seed: i64 = bare_chance();
     if seed != 0 { RT_SEED = seed; }
     // the words after "--" become the arguments of the program
     let v: i64 = rt_take(4096);
@@ -1044,7 +1047,7 @@ fn bare_net_begin() -> i64 uses sys {
     if !bare_begin(d, 32) { return -5; }
     for k in 0..6 { BARE_MAC = (BARE_MAC << 8) | peek(u8, (d + 0x100) + k); }
     // without a random number generator the clock has to do
-    for k in 0..2 { BARE_KEY[k] = rt_machine(7) ^ (bare_ticks() * 7046029254386353131); }
+    for k in 0..2 { BARE_KEY[k] = bare_chance() ^ (bare_ticks() * 7046029254386353131); }
     for q in 0..2 {
       bare_queue(q, d, q);
       BARE_Q[(q * 16) + BQ_MEM] = rt_alloc(2048 * 256);
@@ -1206,7 +1209,7 @@ fn bare_close(c: i64) uses sys {
 fn bare_random(p: i64, n: i64) -> i64 uses sys {
   raw {
     for i in 0..n step 8 {
-      let v: i64 = rt_machine(7);
+      let v: i64 = bare_chance();
       if v == 0 { return -38; }                        // no generator: better none than a guess
       for k in 0..min(8, n - i) { poke(u8, (p + i) + k, v >> (k * 8)); }
     }

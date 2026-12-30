@@ -595,6 +595,13 @@ fn b_fma() {
   need(t);
   eat(')');
   let lit: bool = (VLT[a] != 0) && ((VLT[b] != 0) && (VLT[ER] != 0));
+  if sse() && (t == Y_F64) {
+    let c: i64 = ER;
+    rtarg(0, a); rtarg(1, b); rtarg(2, c);
+    rtcall(K_RT_FMA64);
+    setv(t, getr(t, 0));
+    return;
+  }
   setv(t, pure(O_FMA, t, cls(t), a, b, ER, 0));
   if lit { VLT[ER] = LITOP; }
 }

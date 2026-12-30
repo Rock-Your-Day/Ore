@@ -41,6 +41,7 @@ global CN: [i64: 4];       // dimensions being parsed
 global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm
 global OSV: i64;           // 0 linux, 1 bare, 2 wasi, 3 windows
 global VLV: i64;           // f32 lanes in vf32
+fn sse() -> bool { return (ARCHV == 0) && (VLV == 4); }       // x86-64 with nothing but what all of them have
 global AMXV: i64;
 
 // global scope, indexed by name id

@@ -823,7 +823,7 @@ fn wbuild(l: i64) {
   jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, plain, a);
 }
 fn vectorize() {
-  if VLV < 4 { return; }
+  if (VLV < 4) || sse() { return; }
   loops();
   if NOL == 0 { return; }
   definitions();

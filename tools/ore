@@ -10,9 +10,10 @@
 # A line 'use NAME;' in a source file adds lib/NAME.ore, or the package NAME from the ore.lock next to
 # the first FILE. A package whose files changed since it was added is refused.
 #
-# TARGET: "x86_avx512 linux" (default if the CPU has it), "x86_avx2 linux", "arm64 linux", "riscv64 linux", "wasm wasi",
-#         "x86_avx2 windows", "x86_avx512 windows",
-#         "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "spirv"
+# TARGET: "x86_sse2 linux" (any x86-64), "x86_avx2 linux", "x86_avx512 linux", "arm64 linux", "riscv64 linux",
+#         "x86_sse2 windows", "x86_avx2 windows", "x86_avx512 windows", "wasm wasi",
+#         "x86_sse2 bare", "x86_avx2 bare", "x86_avx512 bare", "arm64 bare", "spirv".
+#         Without -t it is the best one for this machine.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "ore: $*" >&2; [ -z "$tmp" ] || rm -f "$tmp" "$tmp".*; exit 1; }
@@ -36,14 +37,22 @@ if [ "$cmd" = add ]; then
 fi
 [ "$cmd" = build ] || [ "$cmd" = run ] || die "unknown command $cmd"
 
-orec=${OREC:-$root/build/orec}
-target="x86_avx2 linux"
-grep -q avx512f /proc/cpuinfo 2>/dev/null && target="x86_avx512 linux"
+# the compiler and the target for this machine
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) host=; target="x86_sse2 linux"; has=$(grep -m 1 '^flags' /proc/cpuinfo 2>/dev/null || true)
+    case $has in *avx512f*) target="x86_avx512 linux";; *bmi1*avx2*bmi2*) target="x86_avx2 linux";; esac;;
+  Linux-aarch64) host=-arm64; target="arm64 linux";;
+  Linux-riscv64) host=-riscv64; target="riscv64 linux";;
+  MINGW*|MSYS*) host=.exe; target="x86_sse2 windows";;
+  *) host=.wasm; target="wasm wasi";;
+esac
+orec=${OREC:-$root/build/orec$host}
+compile() { case $orec in *.wasm) node "$root/tools/wasm.mjs" "$orec";; *) "$orec";; esac; }
 heap=268435456; out=; payload=; defs=
 while :; do case $1 in
   -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -D) defs="$defs const ${2%%=*}: i64 = ${2#*=};"; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
 esac; done
-[ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first"
+[ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first${host:+ with --hosts, on x86-64 Linux}"
 [ $# -gt 0 ] || die "no source file"
 [ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
 tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi windows fmt "
@@ -79,7 +88,7 @@ while [ $# -gt 0 ]; do
 done
 # a file of kernels needs no main program
 [ "$target" != spirv ] || grep -q "^fn main(" "$tmp.main" || tail="fn main() -> i64 { return 0; }"
-if ! { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } | "$orec" > "$tmp" 2> "$tmp.err"; then
+if ! { echo "target $target;$packages package _ $(($(wc -c < "$tmp.std")));"; cat "$tmp.pkg" "$tmp.std" "$tmp.main"; echo "$tail"; } | compile > "$tmp" 2> "$tmp.err"; then
   cat "$tmp.err" >&2
   # an unknown name may be one of a library that is not used yet
   n=$(sed -n "s/^.*: E2 unknown name near '\([A-Za-z0-9_]*\)'.*$/\1/p" "$tmp.err")

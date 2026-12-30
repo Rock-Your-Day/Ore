@@ -150,7 +150,7 @@ fn main() -> i64 uses read, write {
   root(K_MAIN);
   if FPN[GX[K_MAIN]] != 0 { P = FTK[GX[K_MAIN]]; fail(16); }
   if FRT[GX[K_MAIN]] != Y_I64 { P = FTK[GX[K_MAIN]]; fail(4); }
-  if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } RSOME = 2; x_entry(); }
+  if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } if VLV == 4 { MASKF = 32760; } RSOME = 2; x_entry(); if VLV == 4 { x_soft(); } }
   else if ARCHV == 4 { MASKI = 4294967295; MASKS = MASKI; MASKF = MASKI; RSOME = 0 - 1; }
   else if ARCHV == 3 { MASKI = 1073741792; MASKS = 268174080; MASKF = 536870911; RSOME = 0 - 1; r_entry(); }
   else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; RSOME = 0 - 1; a_entry(); }
@@ -170,7 +170,7 @@ fn main() -> i64 uses read, write {
   while i < NCX {
     let at: i64 = CXS[i];
     var to: i64 = SYSAD;
-    if CXF[i] >= 0 { to = FAD[CXF[i]]; }
+    if CXF[i] >= 0 { to = FAD[CXF[i]]; } else if CXF[i] == (0 - 2) { to = SOFTF; } else if CXF[i] == (0 - 3) { to = SOFTC; }
     if ARCHV == 0 { patch4(at, to - (at + 4)); } else if ARCHV == 3 { r_patch(at, to); } else { a_patchcall(at, to); }
     i = i + 1;
   }

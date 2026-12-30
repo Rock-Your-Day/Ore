@@ -21,6 +21,7 @@ fn w_reg(o: i64, r: i64, at: i64) {
 fn w_from(r: i64, b: i64, at: i64) { MBR = b; MXR = 0 - 1; MSC = 0; MDP = at; opm(1, 0, 139, r); }
 fn w_state(k: i64) {
   // saves (k = 4) or restores (5) all vector registers and masks, as far as this processor has them, at rsp + 128
+  if VLV == 4 { e3(72, 15, 174); e1(100 + (k * 8)); e1(36); e4(128); return; }        // fxsave64, fxrstor64
   e1(184); e4(231); e2(49, 210);        // mov eax, 231; xor edx, edx
   e3(72, 15, 174); e1((132 + (k * 8))); e1(36); e4(128);
 }
@@ -60,7 +61,7 @@ fn x_windows() {
   w_from(1, 6, 0); w_from(2, 6, 8); w_from(8, 6, 16); w_from(9, 6, 24);
   k = 4;
   while k < 10 { w_from(0, 6, k * 8); w_reg(137, 0, k * 8); k = k + 1; }
-  e3(197, 248, 119);                    // vzeroupper
+  if VLV > 4 { e3(197, 248, 119); }     // vzeroupper
   opr(1, 0, 3, 3, 3);                   // add rbx, rbx: 16 bytes each
   e3(255, 20, 221); e4(IDATA);          // call [rbx * 8 + IDATA]
   opr(1, 0, 139, 6, 0);                 // mov rsi, rax
