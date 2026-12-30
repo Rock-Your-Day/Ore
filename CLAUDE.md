@@ -6,6 +6,17 @@ that compiles itself. No C, LLVM, assembler or library underneath. Keep it that 
 - `docs/SPEC.md` is the whole language. **Read it before writing any Ore**; do not guess syntax from Rust or C.
 - `README.md` says what Ore is and what it cannot do. `bench/README.md` has all measurements.
 
+## Workflow
+
+All updates go through a branch and are merged into `main`. Nothing goes directly to `main`.
+
+1. Start from an up-to-date `main` and create a focused branch.
+2. Commit on that branch, never directly on `main`; do not push unbranched work to `main`.
+3. Run the relevant checks below before merging.
+4. Merge the branch into `main`, preferably through a reviewed pull request. Do not rewrite shared `main` history.
+
+This applies to code, tests, benchmarks, documentation, and Kiro configuration. `.kiro/steering/` holds Kiro's version of these rules; keep it consistent with this file.
+
 ## Commands
 
 ```
