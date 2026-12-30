@@ -13,7 +13,8 @@ def make(d, seed, targets):
     sys.path.insert(0, here); from targets import RUN, build
     import fuzz_loops, fuzz_pairs, fuzz_parallel, fuzz_rounds
     root = os.path.dirname(here); src = tempfile.mkdtemp(prefix="elsewhere."); os.makedirs(d); shutil.copy(__file__, d); todo = []; there = {}
-    native = next(t for t, how in RUN.items() if not how and "avx512" not in t)
+    native = "arm64 macos" if sys.platform == "darwin" and os.uname().machine == "arm64" else next(t for t, how in RUN.items() if not how and "avx512" not in t)
+    if native == "arm64 macos" and native not in RUN: RUN[native] = []
     for f in sorted(glob.glob(root + "/tests/ok/*.ore")):
         todo.append((os.path.basename(f)[:-4], f, {"out": "".join(l[4:] + "\n" for l in open(f).read().splitlines() if l.startswith("//= ")), "code": None}))
     for f in sorted(glob.glob(root + "/tests/bad/*.ore")):
@@ -34,8 +35,9 @@ def make(d, seed, targets):
             if os.path.exists(f"{d}/{exe}.p"): os.remove(f"{d}/{exe}.p")
             there.setdefault(t, []).append((exe, want))
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex: list(ex.map(one, todo))
-    text = lambda t: f"target {t};\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f"{root}/{f}").read() for f in ["lib/rt.ore", "lib/bare.ore", "lib/wasi.ore", "lib/windows.ore", *sorted(os.path.relpath(f, root) for f in glob.glob(root + "/compiler/*.ore"))])
-    orec = lambda t: subprocess.run([root + "/build/orec"], input=text(t).encode(), capture_output=True, check=True).stdout
+    text = lambda t: f"target {t};\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f"{root}/{f}").read() for f in ["lib/rt.ore", "lib/bare.ore", "lib/wasi.ore", "lib/windows.ore", "lib/darwin.ore", *sorted(os.path.relpath(f, root) for f in glob.glob(root + "/compiler/*.ore"))])
+    base = os.environ.get("OREC") or (root + "/build/orec-macos" if sys.platform == "darwin" else root + "/build/orec")
+    orec = lambda t: subprocess.run([base], input=text(t).encode(), capture_output=True, check=True).stdout
     open(f"{d}/compiler.ore", "wb").write(text("x86_sse2 linux").encode()); want = {"sha256": hashlib.sha256(orec("x86_sse2 linux")).hexdigest(), "in": "compiler.ore", "code": 0}
     for t in targets: exe = f"orec-{t.replace(' ', '-')}" + (".exe" if "windows" in t else ""); open(f"{d}/{exe}", "wb").write(orec(t)); there[t].append((exe, want))
     json.dump({"seed": seed, "targets": there}, open(f"{d}/tests.json", "w"))
@@ -46,6 +48,7 @@ def able(target):
     level = {"avx2": 40, "avx512": 41}.get(target.split()[0].partition("_")[2])
     if not level: return True
     if os.name == "nt": import ctypes; return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(level))
+    if sys.platform == "darwin": return True
     return ("avx512f" if level == 41 else "avx2") in open("/proc/cpuinfo").read()
 
 def run(d, only=None, front=()):

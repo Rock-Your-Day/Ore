@@ -544,25 +544,30 @@ fn on_cpu[a, b](out: [f32]@a, in_: [f32]@b) { for i in 0..len(out) { scale(i, ou
 
 `-t "PROCESSOR SYSTEM"`; without it, the best one for this machine. All give the same results.
 
-| | `linux` | `windows` | `bare` | `wasi` | `VL` |
-|---|---|---|---|---|---:|
-| `x86_sse2` every 64-bit Intel and AMD processor | yes | yes | yes | | 4 |
-| `x86_avx2` from about 2013 on (also needs FMA and BMI) | yes | yes | yes | | 8 |
-| `x86_avx512` | yes | yes | yes | | 16 |
-| `arm64` | yes | | yes | | 4 |
+| | `linux` | `windows` | `bare` | `wasi` | `macos` | `VL` |
+|---|---|---|---|---|---|---:|
+| `x86_sse2` every 64-bit Intel and AMD processor | yes | yes | yes | | | 4 |
+| `x86_avx2` from about 2013 on (also needs FMA and BMI) | yes | yes | yes | | | 8 |
+| `x86_avx512` | yes | yes | yes | | | 16 |
+| `arm64` | yes | | yes | | yes | 4 |
 | `riscv64` | yes | | | | 1 |
 | `wasm` WebAssembly with vectors | | | | yes | 4 |
 | `spirv` kernels for graphics cards, no system | | | | | |
 
 `bare` boots without an operating system. Constants set by the target: `VL`; `ARCH` 0 x86, 1 arm64, 2 GPU, 3 riscv64,
-4 WebAssembly; `OS` 0 Linux, 1 bare, 2 WASI, 3 Windows; `AMX` 0 or 1. `if ARCH == 1 { }` costs nothing on other targets: the
+4 WebAssembly; `OS` 0 Linux, 1 bare, 2 WASI, 3 Windows, 4 macOS; `AMX` 0 or 1. `if ARCH == 1 { }` costs nothing on other targets: the
 code is checked but not emitted.
 
 - **`wasm wasi`**: for hosts of WebAssembly with WASI preview 1; `node tools/wasm.mjs FILE.wasm ARGUMENT...` is one. A program reaches only
   the directories that the host opened for it. No network, and one core: `parallel` blocks run item after item.
 - **`windows`**: one `.exe` that needs only the DLLs of Windows. Paths may use `/` or `\` and be long; names of devices (`con`,
   `nul`, `com1`) are not files. Text on the console is UTF-8.
-- `limit_files` and `limit_ports` answer with an error on both.
+- **`arm64 macos`**: Apple Silicon. The compiler writes a position-independent Mach-O executable,
+  signs it deterministically, and imports only the libSystem functions it uses. There is no kernel permission sandbox, so
+  `locked()` is false. This first target runs computation, standard input and output, the clock and random numbers;
+  `parallel` runs its items one after another. Files, network, threads, `limit_files` and `limit_ports` are not implemented yet
+  and answer with an error. A payload is part of the signed file. Local checks used macOS 27; CI also runs on macOS 15.
+- `limit_files` and `limit_ports` answer with an error on Windows and macOS.
 
 **Vectors.** Plain loops over arrays of numbers become vector instructions by themselves where the result stays exactly the same. A sum of
 floats therefore does not: adding in another order rounds differently. Say it yourself with `vf32`:

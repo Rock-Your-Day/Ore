@@ -15,4 +15,4 @@ inclusion: always
 
 Compiler pipeline: lexer -> types/packages -> statement and expression checking to flat IR (`03_ir.ore`) -> optimization (`06_opt.ore` and `06_*.ore`) -> register allocation (`06_alloc.ore`) -> one backend -> executable layout (`11_main.ore`). `05_parallel.ore` and `04_effect.ore` enforce split ownership and shared-write restrictions.
 
-The compiler and `lib/{rt,bare,wasi,windows}.ore` are built into one program. Global, constant, and function names must not clash across those files.
+The compiler and `lib/{rt,bare,wasi,windows,darwin}.ore` are built into one program. Global, constant, and function names must not clash across those files.

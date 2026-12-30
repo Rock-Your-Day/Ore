@@ -42,7 +42,7 @@ One pass over the source, `compiler/00` to `11` joined in the order of their nam
 `01_lex` tokens → `02_types` → `04_expr`, `05_stmt`, `05_parallel` check and write instructions (`03_ir`) → for each function `06_opt` (its last function,
 `optimize()`, lists the steps; the larger ones are in `06_run`, `06_tile`, `06_vec`, `06_pair`) → `06_alloc` gives out registers →
 one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `10_spirv` → `11_main` lays out the file.
-`lib/rt.ore` is the runtime. `lib/bare.ore`, `lib/wasi.ore` and `lib/windows.ore` answer the Linux system calls that the libraries make.
+`lib/rt.ore` is the runtime. `lib/bare.ore`, `lib/wasi.ore`, `lib/windows.ore` and `lib/darwin.ore` answer the operating-system calls that the libraries make.
 
 - `ARCHV` 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm. `OSV` 0 Linux, 1 bare, 2 WASI, 3 Windows. `VLV` lanes of a vector. In Ore programs: `ARCH`, `OS`, `VL`.
 - New keywords and built-in names go into `tools/gen_names.py`; run it, it writes `00_names.ore`. `08_bare.ore` comes from `tools/gen_boot.py`.
@@ -54,8 +54,8 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 
 - `i64` and `bool`, globals, constants, simple functions, `if` / `else if` / `while`. No `for`, `break`, `continue`, structs, floats, generics or local arrays.
 - No `true` / `false` (write `1 == 1`), no negative numbers (`0 - 16`), no hex, no `i64(bool)`, everything in parentheses.
-- Every name of a global, constant or function is used once in all of `compiler/` and `lib/{rt,bare,wasi,windows}.ore`. This prints clashes:
-  `grep -hoE "^(global|const|fn) [A-Za-z0-9_]+" compiler/*.ore lib/{rt,bare,wasi,windows}.ore | awk '{print $2}' | sort | uniq -d`
+- Every name of a global, constant or function is used once in all of `compiler/` and `lib/{rt,bare,wasi,windows,darwin}.ore`. This prints clashes:
+  `grep -hoE "^(global|const|fn) [A-Za-z0-9_]+" compiler/*.ore lib/{rt,bare,wasi,windows,darwin}.ore | awk '{print $2}' | sort | uniq -d`
 
 `lib/` may use the full language. Its four files named above share their names with the compiler only because they are built into one program with it.
 
@@ -83,6 +83,7 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 | encryption | `tests/tls/*.py` |
 | models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |
 | `boot/` or `bootstrap.sh` | `tests/tamper.py` |
+| macOS target | `tests/run.py "arm64 macos"`, `tests/hosts.py` on a Mac; the compiler also builds and runs on Apple Silicon and reproduces itself there |
 
 Use a new seed each time. Independent suites can run side by side; measurements must run alone. The first lines of each file say how to call it.
 A new optimization needs a fuzzer that really produces its pattern: check that it was applied, not only that nothing broke.
@@ -106,6 +107,7 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 1. Byte loops that branch on lane values, as in `bench/unseen/life`, do not use the new 16-bit path yet. The path covers branchless `u8`/`i8` arithmetic on x86-64 and ARM64; `i8` stores and values outside signed 16 bits stay on the old path.
 2. A dense `match` is a tree of comparisons, not a jump table; SPIR-V still uses the linear form. `bench/unseen/machine` guided the tree work, so it is no longer an unseen program.
-3. No target for macOS, iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
+3. The Apple Silicon macOS target is compute-only so far: files, network and threads are not implemented. There is no
+   target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
    (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.
