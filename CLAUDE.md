@@ -1,0 +1,91 @@
+# Working on Ore
+
+Ore is a programming language for AI to write, built from nothing: a 226-byte hex seed grows into a compiler written in Ore
+that compiles itself. No C, LLVM, assembler or library underneath. Keep it that way: Python, gcc, QEMU, Node and Wine only measure and check.
+
+- `docs/SPEC.md` is the whole language. **Read it before writing any Ore**; do not guess syntax from Rust or C.
+- `README.md` says what Ore is and what it cannot do. `bench/README.md` has all measurements.
+
+## Commands
+
+```
+./bootstrap.sh                          # build build/orec from the seed, about a second. After every change in compiler/
+./bootstrap.sh --cross                  # also along a second route through Python and C; the bytes must match
+./bootstrap.sh --hosts                  # the compiler for ARM64, RISC-V, Windows and WebAssembly as well
+tools/ore run FILE.ore                  # compile and run here
+tools/ore build -t "arm64 linux" -o OUT FILE.ore      # targets: head of tools/ore, or docs/SPEC.md
+OREC=/path/to/other/orec tools/ore build ...          # with another compiler, to compare
+python3 tests/run.py ["x86_avx2 linux" ...]           # all test programs; without a target: on every target, 1 minute
+```
+
+If `bootstrap.sh` fails, `build/orec` stays the **old** compiler. Look at its last line before you trust a test.
+
+## How the compiler works
+
+One pass over the source, `compiler/00` to `11` joined in the order of their names:
+`01_lex` tokens → `02_types` → `04_expr`, `05_stmt`, `05_parallel` check and write instructions (`03_ir`) → for each function `06_opt` (its last function,
+`optimize()`, lists the steps; the larger ones are in `06_run`, `06_tile`, `06_vec`, `06_pair`) → `06_alloc` gives out registers →
+one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `10_spirv` → `11_main` lays out the file.
+`lib/rt.ore` is the runtime. `lib/bare.ore`, `lib/wasi.ore` and `lib/windows.ore` answer the Linux system calls that the libraries make.
+
+- `ARCHV` 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm. `OSV` 0 Linux, 1 bare, 2 WASI, 3 Windows. `VLV` lanes of a vector. In Ore programs: `ARCH`, `OS`, `VL`.
+- New keywords and built-in names go into `tools/gen_names.py`; run it, it writes `00_names.ore`. `08_bare.ore` comes from `tools/gen_boot.py`.
+- A new instruction or built-in has to work in **every** backend, and needs a program in `tests/ok` and a line in the specification.
+
+### The compiler's own source is written in a small part of Ore
+
+`boot/stage2.s` and `tools/ore0_to_c.py` have to understand `compiler/*.ore`. So there, only:
+
+- `i64` and `bool`, globals, constants, simple functions, `if` / `else if` / `while`. No `for`, `break`, `continue`, structs, floats, generics or local arrays.
+- No `true` / `false` (write `1 == 1`), no negative numbers (`0 - 16`), no hex, no `i64(bool)`, everything in parentheses.
+- Every name of a global, constant or function is used once in all of `compiler/` and `lib/{rt,bare,wasi,windows}.ore`. This prints clashes:
+  `grep -hoE "^(global|const|fn) [A-Za-z0-9_]+" compiler/*.ore lib/{rt,bare,wasi,windows}.ore | awk '{print $2}' | sort | uniq -d`
+
+`lib/` may use the full language. Its four files named above share their names with the compiler only because they are built into one program with it.
+
+## What must stay true
+
+- **The same result on every target**, bit for bit; only the bits of a calculated "not a number" may differ. So no hidden `fma`, no reordered float sums,
+  and no optimization that changes a result, the order of output, or which error stops a program.
+- **The compiler reproduces itself**, and `--cross` gives the same bytes.
+- **Nothing is unchecked outside `raw { }`.** A check may go only if it is proven unnecessary.
+- **Permissions are complete:** a program cannot do, or even import, what `main` does not declare.
+- **Encryption takes the same steps for every secret** (`tests/tls/constant.py`), also after optimizer changes.
+- Error messages say what to write instead.
+
+## Which tests for which change
+
+| Changed | Run |
+|---|---|
+| anything | `./bootstrap.sh --cross`, `tests/run.py` |
+| optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
+| types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
+| files, network, runtime | `tests/io.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
+| encryption | `tests/tls/*.py` |
+| models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |
+| `boot/` or `bootstrap.sh` | `tests/tamper.py` |
+
+Use a new seed each time. Independent suites can run side by side; measurements must run alone. The first lines of each file say how to call it.
+A new optimization needs a fuzzer that really produces its pattern: check that it was applied, not only that nothing broke.
+
+## Measuring
+
+- `bench/lang/run.py` (7 minutes), `bench/unseen/run.py`, `bench/port/*.py`, `bench/http/run.py`, `bench/bugs/run.py`, `bench/run.sh`; then `bench/report.py` fills in the tables
+  of `bench/README.md` between its marks and draws the charts. The tables on matrices, models and encryption are filled in by hand; so are the numbers in `README.md`.
+- First look for leftover processes: `ps aux --sort=-%cpu | head`. Differences under 15% mean nothing on a shared machine.
+- **Stay honest.** Publish what was measured, also where Ore loses. The ten programs of `bench/lang` were the goal of the optimizer; `bench/unseen` was
+  written afterwards to see what carries over, and `first.json` there is the untouched first result. Once you tune for these too, say so and write new ones.
+
+## Good to know
+
+- `lib/unicode.ore` has one enormous line: leave it out when searching.
+- `tests/targets.py` lists what can run here. Ubuntu's Wine crashes if `/run/user/$(id -u)` does not exist.
+- `tests/net/lossy.py` and `machine.py` need QEMU; `tests/tls/vectors.py DIR [TARGET]` takes a copy of Project Wycheproof (`""` without one).
+- Bare-metal images can fail silently: a test must also show that the machine is alive.
+
+## Known gaps, best first
+
+1. `match` over many cases is a row of comparisons: use a jump table or a tree (`bench/unseen/machine`: 1.8 times the time of Rust).
+2. Arithmetic on bytes does not become vectors of bytes (`bench/unseen/life`: 4 times the time of Rust).
+3. No target for macOS, iOS, Android or BSD. ARM, RISC-V and Windows have only run in QEMU and Wine, never on real machines.
+4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.

@@ -322,4 +322,5 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 `boot/` seed, assembler and small compiler · `compiler/` the compiler, in Ore · `lib/` runtime and
 libraries, in Ore · `lm/` the small language model and its training · `llm/` server for open models · `bench/` [benchmarks](bench/README.md) against other languages · `tests/` ·
-`tools/ore` build script, `tools/wasm.mjs` runs WebAssembly programs in Node or a browser
+`tools/ore` build script, `tools/wasm.mjs` runs WebAssembly programs in Node or a browser ·
+[`CLAUDE.md`](CLAUDE.md) guide for an AI that works on this repository
