@@ -215,6 +215,20 @@ fn win_poll(list: i64, n: i64, limit: i64) -> i64 uses sys {
     return v;
   }
 }
+fn win_accept(l: i64) -> i64 uses sys {
+  raw {
+    while true {
+      let s: i64 = rt_machine(33, win(l, 0, 0, 0));
+      if s != -1 { return win_low(s) | 1; }
+      let e: i64 = win_neterror();
+      if e != -11 { return e; }
+      // another core was faster: wait for the next one
+      let o: i64 = win_out();
+      poke(i64, o, l); poke(i64, o + 8, 256);
+      if win_low(rt_machine(41, win(o, 1, 4294967295, 0))) == 4294967295 { return win_neterror(); }
+    }
+  }
+}
 fn win_newsocket(kind: i64) -> i64 uses sys {
   raw {
     if WIN_NET == 0 {
@@ -307,7 +321,7 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
       if n == 1000 { return win_servers(a, b); }                 // our own number: see resolve in lib/net.ore
       if n == 271 { return win_poll(a, b, c); }
       if !win_socket(a) { return -88; }
-      if n == 288 { let s: i64 = rt_machine(33, win(a & -2, 0, 0, 0)); if s == -1 { return win_neterror(); } return win_low(s) | 1; }
+      if n == 288 { return win_accept(a & -2); }
       if n == 54 { return win_option(a, b, c, d); }
       return win_netcall(n, a, b, c, d, e);
     }

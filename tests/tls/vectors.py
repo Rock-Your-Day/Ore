@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils, x25519
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); wyche = sys.argv[1] if len(sys.argv) > 1 else ""; target = sys.argv[2] if len(sys.argv) > 2 else ""
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); sys.path.insert(0, root + "/tests"); from targets import RUN; wyche = sys.argv[1] if len(sys.argv) > 1 else ""; target = sys.argv[2] if len(sys.argv) > 2 else ""
 prog = tempfile.mkdtemp() + "/vectors"
 subprocess.run([root + "/tools/ore", "build"] + (["-t", target] if target else []) + ["-o", prog, root + "/tests/tls/vectors.ore"], check=True)
 R = random.Random(11); ask = []; want = []; what = []
@@ -74,7 +74,7 @@ if wyche:
     for g in load("hmac_sha256"):
         for t in g["tests"]:
             if g["tagSize"] == 256 and t["result"] == "valid": case("hmac", [H(t["key"]), H(t["msg"])], H(t["tag"]), True, f"wycheproof hmac {t['tcId']}")
-r = subprocess.run((["qemu-aarch64", "-cpu", "max"] if "arm64" in target else []) + [prog], input="\n".join(ask) + "\n", capture_output=True, text=True)
+r = subprocess.run(RUN.get(target, []) + [prog], input="\n".join(ask) + "\n", capture_output=True, text=True)
 got = r.stdout.splitlines(); bad = 0
 if len(got) != len(ask): print("stopped after", len(got), "of", len(ask), ask[min(len(got), len(ask) - 1)][:200], r.stderr); bad = 1
 for a, w, g, n in zip(ask, want, got, what):

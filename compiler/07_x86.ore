@@ -92,6 +92,7 @@ fn vprefix(ps: i64, l: i64, reg: i64, v: i64, x: i64, b: i64, big: bool) {
     e1((((w * 128) + (nv0 * 8)) + 4) + pp);
     e1(((l * 32) + ((1 - ((v >> 4) & 1)) * 8)) + EVM);
   }
+  else if ((map == 1) && (w == 0)) && ((x == 0) && (b == 0)) { e2(197, (nr * 128) + ((nv0 * 8) + ((l * 4) + pp))); }
   else {
     e1(196);
     e1(((nr * 128) + ((1 - x) * 64)) + (((1 - b) * 32) + map));
@@ -135,10 +136,15 @@ fn s3(ps: i64, opc: i64, reg: i64, v: i64, rm: i64) {
   }
   s2(ps, opc, reg, y);
 }
+fn wfree(ps: i64, opc: i64, big: bool) -> i64 {
+  // without the bit W where it means nothing: in the 0F map, for all but numbers from and to integer registers
+  if (big || ((ps >> 4) != 1)) || (((opc == 42) || (opc == 44)) || ((opc == 110) || (opc == 126))) { return ps; }
+  return ps & 23;
+}
 fn vr(ps: i64, l: i64, opc: i64, reg: i64, v: i64, rm: i64) {
   if VLV == 4 { s3(ps, opc, reg, v, rm); return; }
   let big: bool = (((l == 2) || (reg > 15)) || ((v > 15) || (rm > 15))) || (EVF == 1);
-  vprefix(ps, l, reg, v, (rm >> 4) & 1, (rm >> 3) & 1, big);
+  vprefix(wfree(ps, opc, big), l, reg, v, (rm >> 4) & 1, (rm >> 3) & 1, big);
   e1(opc);
   e1((192 + ((reg & 7) * 8)) + (rm & 7));
 }
@@ -150,7 +156,7 @@ fn vm(ps: i64, l: i64, opc: i64, reg: i64, v: i64, n: i64) {
     return;
   }
   let big: bool = ((l == 2) || (EVF == 1)) || ((reg > 15) || (v > 15));
-  vprefix(ps, l, reg, v, hi(MXR), hi(MBR), big);
+  vprefix(wfree(ps, opc, big), l, reg, v, hi(MXR), hi(MBR), big);
   e1(opc);
   if big { modmem(reg, n); } else { modmem(reg, 1); }
 }
