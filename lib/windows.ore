@@ -320,6 +320,7 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
       if n == 41 { return win_newsocket(b); }
       if n == 1000 { return win_servers(a, b); }                 // our own number: see resolve in lib/net.ore
       if n == 271 { return win_poll(a, b, c); }
+      if n > 300 { return -38; }
       if !win_socket(a) { return -88; }
       if n == 288 { return win_accept(a & -2); }
       if n == 54 { return win_option(a, b, c, d); }

@@ -1,0 +1,16 @@
+// Prime numbers below N, crossed out in an array of bytes. sieve N
+use io, text;
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 1000); let out: [u8]@r = new(r, [u8], n);
+    var i: i64 = 2;
+    while (i * i) < n {
+      if out[i] == 0 { var j: i64 = i * i; while j < n { out[j] = 1; j = j + i; } }
+      i = i + 1;
+    }
+    var count: i64 = 0; var last: i64 = 0;
+    for k in 2..n { if out[k] == 0 { count = count + 1; last = k; } }
+    print_int(count); print(" "); print_int(last); print("\n");
+  }
+  return 0;
+}

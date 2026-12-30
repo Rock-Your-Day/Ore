@@ -4,8 +4,8 @@ A programming language built from nothing, for AI to write.
 
 There is no C, no LLVM, no assembler and no library underneath. The chain starts with 226 bytes of
 machine code, written out by hand in hex with every byte explained, and ends with a compiler
-written in Ore that compiles itself. The same source runs on Intel/AMD and ARM processors, on Linux
-or as a bootable image with no operating system, and its kernels run on GPUs.
+written in Ore that compiles itself. The same source runs on Intel/AMD, ARM and RISC-V processors, on Linux and Windows, as
+WebAssembly, or as a bootable image with no operating system, and its kernels run on GPUs.
 
 As proof that it does real work, this repository contains a small language model that was trained and runs in Ore, and
 a [server for open models](llm/README.md) such as Qwen3 1.7B: a web API and a chat page over HTTPS in one file of 340 KB,
@@ -14,8 +14,11 @@ which also starts as a virtual machine of its own, with no operating system in i
 ```
 ./bootstrap.sh                                    # build the compiler from the hex seed (under a second)
 tools/ore run examples/hello.ore                  # compile and run
-tools/ore build -t "arm64 linux" -o out FILE...   # or "x86_avx512 linux", "x86_avx2 bare", "arm64 bare", "spirv"
+tools/ore build -t "arm64 linux" -o out FILE...   # or "riscv64 linux", "x86_sse2 windows", "wasm wasi", "arm64 bare", ...
 ```
+
+Every machine can build for every other one, with nothing to install; [all targets](docs/SPEC.md#targets-vectors-and-program-data).
+`./bootstrap.sh --hosts` also builds the compiler itself for ARM, RISC-V, Windows and as WebAssembly, which runs wherever Node does.
 
 Talk to the language model (it writes in the style of Shakespeare):
 
@@ -74,8 +77,9 @@ can use it. **It has not been reviewed by outside experts**; see [Encryption](do
 **No operating system needed.** The same program, built for a `bare` target, is an image that a virtual machine starts
 directly, with its own memory protection, all cores, disks and TCP/IP.
 
-**Same answer everywhere.** The model produces the same bits on AVX-512, AVX2 and ARM64, and writes the
-same text with no operating system.
+**Same answer everywhere.** A program prints the same on every target, to the last bit of every float; C and Go do not promise
+that. The language model gives identical bits on nine targets, among them RISC-V, WebAssembly and Windows, and writes the same text
+with no operating system.
 
 ## How Ore differs from other languages
 
@@ -115,6 +119,7 @@ squares`. If the loop body changed another element, it would not compile either.
 | Several cores | `parallel` blocks over data | threads and locks | threads, locks, channels, async | goroutines and channels | processes, threads |
 | Building blocks | functions, structs, enums, generics | functions, structs, macros | also traits, closures, macros | also interfaces, closures | also classes and nearly anything else |
 | Code for graphics cards | the same language | extensions such as CUDA | separate projects | separate projects | separate projects |
+| Building for another system | `-t TARGET`; nothing to install | another compiler for each | a download for each, and often a C linker | set two variables | the program travels as it is, if Python is there |
 | Without an operating system | the same program, another target | with start code and drivers of your own | with start code and drivers of your own | separate projects | separate projects |
 | Where the compiler comes from | 226 bytes in this repository, in under a second | an older C compiler | an older Rust compiler and LLVM | an older Go compiler | a C compiler |
 | Libraries | a small one: text, maps, JSON, HTTP, TLS and little more | fifty years' worth | very many | very many | the most |
@@ -231,7 +236,9 @@ Language model, 1.8 million parameters:
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | every test program on five targets, using QEMU for ARM and for the bootable images |
+| `tests/run.py` | every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
+| `tests/wasm.py`, `tests/windows.py` | files, arguments and permissions of WebAssembly and Windows programs; what a program may not do it does not import |
 | `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
@@ -250,7 +257,7 @@ Language model, 1.8 million parameters:
 | `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `tests/docs.py` | compiles every example in the specification |
-| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py` | speed, mistakes and web servers next to six other languages; `bench/report.py` turns the results into tables and charts |
+| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
 
 Plain `./bootstrap.sh` needs only a shell and basic file tools. The checks above use Python, QEMU,
@@ -298,4 +305,4 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 `boot/` seed, assembler and small compiler · `compiler/` the compiler, in Ore · `lib/` runtime and
 libraries, in Ore · `lm/` the small language model and its training · `llm/` server for open models · `bench/` [benchmarks](bench/README.md) against other languages · `tests/` ·
-`tools/ore` build script
+`tools/ore` build script, `tools/wasm.mjs` runs WebAssembly programs in Node or a browser

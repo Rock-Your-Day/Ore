@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Puts the measured numbers into bench/README.md (between the marks) and draws bench/charts/*.svg.
-Reads lang/results.json, bugs/results.json and http/results.json, which the run.py beside each of them writes."""
+Reads lang/results.json, bugs/results.json, http/results.json, port/results.json and port/speed.json, which the run.py and wasm.py
+beside them write."""
 import json, math, os, re, statistics as st
 here = os.path.dirname(os.path.abspath(__file__)) + "/"; load = lambda p: json.load(open(here + p + "/results.json"))
-R, BUGS, WEB = load("lang"), load("bugs"), load("http"); T = R["tasks"]
+R, BUGS, WEB, PORT = load("lang"), load("bugs"), load("http"), load("port"); T = R["tasks"]
 LANGS = ["ore", "rust", "gcc", "clang", "go", "java", "node", "python"]
 NAME = {"ore": "Ore", "rust": "Rust", "gcc": "C (gcc)", "clang": "C (clang)", "go": "Go", "java": "Java", "node": "JavaScript", "python": "Python", "c": "C", "checked": "C, checked build", "nginx": "nginx (C)"}
 TASK = {"nbody": "`nbody` planets, 64-bit floats", "spectral": "`spectral` floats and whole-number division", "fannkuch": "`fannkuch` small arrays, many branches", "mandel": "`mandel` floats in registers", "trees": "`trees` making and freeing small objects", "words": "`words` text, hash map, sorting", "sort": "`sort` 5 million numbers, library", "sha": "`sha` SHA-256 written out", "matmul": "`matmul` matrix product, plain loops", "mandel_par": "`mandel_par` as `mandel`, four cores"}
@@ -32,6 +33,10 @@ BL = ["ore", "rust", "c", "checked", "go", "java", "node", "python"]
 count = lambda l, *k: sum(v[l][0] in k for v in BUGS.values())
 B["bugs"] = table(["The mistake"] + [NAME[l] for l in BL], [[v["title"]] + [SIGN[v[l][0]] for l in BL] for v in BUGS.values()] + [["**Refused before the program runs**"] + [f"**{count(l, 'refused')}**" for l in BL], ["**Gone unnoticed**, of " + str(len(BUGS))] + [f"**{count(l, 'silent')}**" for l in BL]], left=9)
 B["web"] = table(["Small file, 64 clients", "new connection each", "open connections", "memory"], [[NAME[n]] + [f"{st.median(r['close']):,.0f}/s", f"{st.median(r['keep']):,.0f}/s", f"{st.median(r['kb']) / 1024:.1f} MB"] for n, r in WEB.items()])
+def travels(cell): n = sum(v == "same" for v in cell.values()); return "-" if all("no such target" in v for v in cell.values()) else f"**{n}**" if n == len(cell) else str(n)
+B["port"] = table([f"Programs with the right answer, of {len(PORT['tasks'])}", "Ore", "Rust", "C", "Go"], [[m[0].upper() + m[1:]] + [travels(c[l]) for l in ("Ore", "Rust", "C", "Go")] for m, c in PORT["machines"].items()])
+W = json.load(open(here + "port/speed.json"))["seconds"]
+B["wasm"] = table(["Seconds in Node, less is better", "Ore", "Rust"], [[f"`{t}`"] + (best([num(st.median(c[l])) for l in ("ore", "rust")], [st.median(c[l]) for l in ("ore", "rust")]) if c["rust"] else [num(st.median(c["ore"])), "does not run: no threads"]) for t, c in W.items()])
 V = R["versions"]; short = {"gcc": re.search(r"\d+\.\d+\.\d+$", V["gcc"])[0], "clang": re.search(r"version ([\d.]+)", V["clang"])[1], "rust": V["rust"].split()[1], "go": V["go"].split()[2][2:], "java": V["java"].split()[1], "node": V["node"][1:], "python": V["python"].split()[1]}
 B["versions"] = f"Measured {R['date']} on 4 cores of a shared {R['cpu']}. gcc {short['gcc']}, clang {short['clang']}, Rust {short['rust']}, Go {short['go']}, OpenJDK {short['java']}, Node {short['node']}, CPython {short['python']}."
 p = here + "README.md"; s = open(p).read()

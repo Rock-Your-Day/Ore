@@ -78,13 +78,13 @@ global; there are no array literals elsewhere. Text literals are `[u8]@static`, 
 | `list [T]@r` | grows; lives in region `r` |
 | `Point` `Shape` `Entry@r` | your structs and enums; with `@r` if they were declared with `@r` |
 | `Option[T]` | `Option.Some(x)` or `Option.None`; built in. Write `Option[[u8]@r]@r` when `T` is a reference |
-| `vf32` | a vector of `VL` f32 (16, 8 or 4 depending on the target) |
+| `vf32` | a vector of `VL` f32 (16, 8, 4 or 1 depending on the target) |
 | `own [T]` `rc [T]` | heap block with one owner, with counted owners |
 | `region` | a region handle, only as a parameter |
 | `own stream` `stream@r` | an open file or connection with one owner; a borrowed view of one |
 | `fn(T, U) -> V` | a function, only as a parameter |
 
-`i32 i8 u8` exist only as elements and fields: reading gives an `i64`, storing keeps the low bits.
+`i32 u32 i8 u8` exist only as elements and fields: reading gives an `i64`, storing keeps the low bits.
 So `s[0]` of a text is an `i64`, and a parameter for one character has type `i64`.
 Nothing converts by itself: `f64(i)`, `f32(x)`, `i64(x)` (cuts off the fraction; too large gives the
 largest or smallest `i64`, "not a number" gives 0; also takes a `bool` and enums without values). A number with a point or exponent (`2.5`, `1e-3`) is a float of the type needed;
@@ -295,7 +295,9 @@ opened needs no permission: the stream parameter shows it. `log(text)` (error ou
 and `exit(code)` need none.
 
 Before `main` starts, a program on Linux gives up every system call that the permissions of `main` do not
-need; the kernel ends it if it ever tries one. `main` with `sys` is not limited. `use lock` adds
+need; the kernel ends it if it ever tries one. `main` with `sys` is not limited. A WebAssembly program does not even
+import what it may not use, so the host can see and refuse it. On Windows the list of imported functions shows the same,
+but the system does not enforce it. `use lock` adds
 `limit_files(readable, writable)` (directories separated by `:`), `limit_ports(listening, calling)`
 (such as `"80:443"`), both 0 or an error, and `locked()`.
 
@@ -312,7 +314,7 @@ need; the kernel ends it if it ever tries one. `main` with `sys` is not limited.
 | `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit product of two numbers without a sign |
 | `trailing_zeros(x)` `leading_zeros(x)` `count_ones(x)` | bits of an i64: zeros below the lowest 1 and above the highest 1 (64 if there is none), number of ones |
 | `same(f, g)` | whether two names or function parameters are the same function; known when compiling |
-| `fma(a, b, c)` | `(a * b) + c`, rounded once |
+| `fma(a, b, c)` | `(a * b) + c`, rounded once on every target; slow on `x86_sse2` and WebAssembly, which have no instruction for it. `(a * b) + c` itself is always rounded twice |
 | `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
 | `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |
 | `vaddi(a, b)` `vxor(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
@@ -353,6 +355,7 @@ Functions that make something take the region first. `l` is a `list [u8]` that t
 |---|---|
 | `new_map[K, V](r)` | `Map[K, V]@r` |
 | `put(m, k, v)` `get(m, k)` `get_or(m, k, other)` | `put` replaces what was there; `get` gives an `Option` |
+| `add_to(m, k, n)` | for `Map[K, i64]`: adds n to the value of k, which starts at 0. The way to count things |
 | `has(m, k)` `remove(m, k)` | bool: whether it was there; the last entry takes the place of the removed one |
 | `size(m)` `key_at(m, i)` `value_at(m, i)` | entries 0 .. size-1 |
 
@@ -539,9 +542,30 @@ fn on_cpu[a, b](out: [f32]@a, in_: [f32]@b) { for i in 0..len(out) { scale(i, ou
 
 ## Targets, vectors and program data
 
-`-t "x86_avx512 linux"`, `"x86_avx2 linux"`, `"arm64 linux"`, the same with `bare` (boots without an operating system),
-`"spirv"`. Constants set by the target: `VL`; `ARCH` 0 x86, 1 arm64, 2 GPU; `OS` 0 Linux, 1 bare; `AMX` 0 or 1.
-`if ARCH == 1 { }` costs nothing on other targets: the code is checked but not emitted.
+`-t "PROCESSOR SYSTEM"`; without it, the best one for this machine. All give the same results.
+
+| | `linux` | `windows` | `bare` | `wasi` | `VL` |
+|---|---|---|---|---|---:|
+| `x86_sse2` every 64-bit Intel and AMD processor | yes | yes | yes | | 4 |
+| `x86_avx2` from about 2013 on (also needs FMA and BMI) | yes | yes | yes | | 8 |
+| `x86_avx512` | yes | yes | yes | | 16 |
+| `arm64` | yes | | yes | | 4 |
+| `riscv64` | yes | | | | 1 |
+| `wasm` WebAssembly with vectors | | | | yes | 4 |
+| `spirv` kernels for graphics cards, no system | | | | | |
+
+`bare` boots without an operating system. Constants set by the target: `VL`; `ARCH` 0 x86, 1 arm64, 2 GPU, 3 riscv64,
+4 WebAssembly; `OS` 0 Linux, 1 bare, 2 WASI, 3 Windows; `AMX` 0 or 1. `if ARCH == 1 { }` costs nothing on other targets: the
+code is checked but not emitted.
+
+- **`wasm wasi`**: for hosts of WebAssembly with WASI preview 1; `node tools/wasm.mjs FILE.wasm ARGUMENT...` is one. A program reaches only
+  the directories that the host opened for it. No network, and one core: `parallel` blocks run item after item.
+- **`windows`**: one `.exe` that needs only the DLLs of Windows. Paths may use `/` or `\` and be long; names of devices (`con`,
+  `nul`, `com1`) are not files. Text on the console is UTF-8.
+- `limit_files` and `limit_ports` answer with an error on both.
+
+**Vectors.** Plain loops over arrays of numbers become vector instructions by themselves where the result stays exactly the same. A sum of
+floats therefore does not: adding in another order rounds differently. Say it yourself with `vf32`:
 
 ```ore
 fn dot[a, b](x: [f32]@a, y: [f32]@b) -> f32 requires (len(x) == len(y)) {
@@ -597,7 +621,7 @@ instead; the compiler stops at the first one. While running: `trap: <reason> in 
 | 1 unexpected token | 12 permission missing | 23 bad character | 34 not in a parallel block |
 | 2 unknown name | 13 only in `raw` | 24 number out of range | 35 case not covered |
 | 3 already defined | 14 cannot be indexed | 25 result not used | 36 list stored in memory |
-| 4 wrong type | 15 no such field or case | 26 break outside loop | 37 `u8 i8 i32` as a value |
+| 4 wrong type | 15 no such field or case | 26 break outside loop | 37 `u8 i8 i32 u32` as a value |
 | 5 constant needed | 16 wrong number of arguments | 27 read-only | 38 type contains itself |
 | 6 cannot assign | 17 code after return | 28 no `main` | 39 reserved word |
 | 7 region out of scope | 18 missing return | 29 not on this target | 40 not viewable as bytes |
@@ -609,5 +633,5 @@ instead; the compiler stops at the first one. While running: `trap: <reason> in 
 ## Reserved words
 
 `const global fn struct enum let var if else match while for in return break continue region borrow raw parallel uses
-static i64 bool f32 f64 vf32 u8 i8 i32 true false`. Every other word, also `type`, `list`, `step`, `rc` or a built-in's name, can name your
+static i64 bool f32 f64 vf32 u8 i8 i32 u32 true false`. Every other word, also `type`, `list`, `step`, `rc` or a built-in's name, can name your
 locals and fields. Names use letters, digits and `_`, and cannot start with a digit; `in` is reserved, write `in_`.

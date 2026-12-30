@@ -50,7 +50,7 @@
   ],
   "checked": [
    "stopped",
-   "==5865==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x5611b05ae31b bp 0x7ffe36186410 sp 0x7ffe36186400"
+   "==1289==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x55b04e67331b bp 0x7ffdb6016470 sp 0x7ffdb6016460"
   ],
   "go": [
    "impossible",
@@ -85,7 +85,7 @@
   ],
   "checked": [
    "stopped",
-   "==6062==ERROR: AddressSanitizer: stack-use-after-scope on address 0x7f2fdf100020 at pc 0x55fd8ff8140e bp 0x7fffa4530510 sp 0x7fffa4530500"
+   "==1543==ERROR: AddressSanitizer: stack-use-after-scope on address 0x7faf92b00020 at pc 0x5573d65f440e bp 0x7ffd5587cf90 sp 0x7ffd5587cf80"
   ],
   "go": [
    "impossible",
@@ -120,7 +120,7 @@
   ],
   "checked": [
    "stopped",
-   "==6196==ERROR: LeakSanitizer: detected memory leaks"
+   "==1717==ERROR: LeakSanitizer: detected memory leaks"
   ],
   "go": [
    "impossible",
@@ -190,7 +190,7 @@
   ],
   "checked": [
    "stopped",
-   "WARNING: ThreadSanitizer: data race (pid=7228)"
+   "WARNING: ThreadSanitizer: data race (pid=2683)"
   ],
   "go": [
    "silent",
@@ -505,7 +505,7 @@
   ],
   "checked": [
    "stopped",
-   "==10619==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x55a9f4f273e2 bp 0x7fff51358620 sp 0x7fff51358610"
+   "==6241==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x55ceb70583e2 bp 0x7ffdf0b26180 sp 0x7ffdf0b26170"
   ],
   "go": [
    "silent",

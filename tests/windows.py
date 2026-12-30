@@ -58,6 +58,7 @@ def target(t):
         got = run(t, e, name); ok(got == (0, "0 6 héllo 0\n"), f"{t}: file name of {len(name)} letters", got)
     for name in ["con", "NUL", "com1.txt", deep + "/aux", "no/such/dir", "a?b"]:
         got = run(t, e, name); ok(got[0] == 0 and got[1].startswith("-") and got[1].split()[1].startswith("-"), f"{t}: no file called {name[-12:]}", got)
+    got = run(t, build(t, 'use io, lock;\nfn main() -> i64 uses write, file, net { print_int(limit_files("a", "")); print(" "); print_int(limit_ports("", "443")); print_bool(locked()); return 0; }\n')); ok(got == (0, "-38 -38false"), f"{t}: limits say that they do not exist", got)
     # nothing is asked for that the permissions do not need
     always = {"kernel32.ExitProcess", "kernel32.GetStdHandle", "kernel32.WriteFile", "kernel32.GetLastError", "kernel32.VirtualAlloc", "bcrypt.BCryptGenRandom", "kernel32.SwitchToThread", "api-ms-win-core-synch-l1-2-0.WaitOnAddress", "api-ms-win-core-synch-l1-2-0.WakeByAddressAll"}
     page = {"kernel32.GetConsoleOutputCP", "kernel32.SetConsoleOutputCP"}

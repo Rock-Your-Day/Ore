@@ -1,0 +1,38 @@
+// Solves N linear equations by elimination, 64-bit floats. equations N
+use io, text;
+fn solve[a, b](m: [f64]@a, x: [f64]@b, n: i64) {
+  for k in 0..n {
+    var best: i64 = k;
+    for i in (k + 1)..n { if abs(m[(i * n) + k]) > abs(m[(best * n) + k]) { best = i; } }
+    if best != k {
+      for j in k..n { let t: f64 = m[(k * n) + j]; m[(k * n) + j] = m[(best * n) + j]; m[(best * n) + j] = t; }
+      let t: f64 = x[k]; x[k] = x[best]; x[best] = t;
+    }
+    let top: [f64]@a = sub(m, k * n, n);
+    for i in (k + 1)..n {
+      let line: [f64]@a = sub(m, i * n, n); let f: f64 = line[k] / top[k];
+      for j in k..n { line[j] = line[j] - (f * top[j]); }
+      x[i] = x[i] - (f * x[k]);
+    }
+  }
+  var i: i64 = n - 1;
+  while i >= 0 {
+    var s: f64 = x[i];
+    for j in (i + 1)..n { s = s - (m[(i * n) + j] * x[j]); }
+    x[i] = s / m[(i * n) + i];
+    i = i - 1;
+  }
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 50); let m: [f64]@r = new(r, [f64], n * n); let x: [f64]@r = new(r, [f64], n); var s: i64 = 99;
+    for i in 0..n {
+      for j in 0..n { s = ((s * 1103515245) + 12345) & 0x7fffffff; m[(i * n) + j] = f64((s >> 16) & 1023); }
+      x[i] = f64(i);
+    }
+    solve(m, x, n);
+    var t: f64 = 0.0; for i in 0..n { t = t + abs(x[i]); }
+    print_f64(t, 6); print(" "); print_f64(x[0], 9); print("\n");
+  }
+  return 0;
+}

@@ -1,0 +1,12 @@
+// Writes N numbers as text and reads them back. digits N
+use io, text;
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 1000); let l: list [u8]@r = new(r, list [u8]); var s: i64 = 11;
+    for i in 0..n { s = ((s * 1103515245) + 12345) & 0x7fffffff; add_int(l, (s >> 4) - 60000000); push(l, ' '); }
+    let in_: Reader@r = reader(r, sub(l, 0, len(l))); var sum: i64 = 0; var count: i64 = 0;
+    while true { match next_int(in_) { None { break; } Some(v) { sum = ((sum * 31) + v) % 1000000007; count = count + 1; } } }
+    print_int(len(l)); print(" "); print_int(count); print(" "); print_int(sum); print("\n");
+  }
+  return 0;
+}

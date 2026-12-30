@@ -81,7 +81,7 @@ fn main() -> i64 uses read, write, file, net, clock {
       bad = stream_error(s);
       if bad == 0 {
         // whatever a request may lead to, only files below the directory can be opened from here on
-        if limit_files(dir, "") != 0 { log("note: this Linux cannot limit the program to the directory\n"); }
+        if limit_files(dir, "") != 0 { log("note: this system cannot limit the program to the directory\n"); }
         print("http"); if safe_too { print("s"); } print("://127.0.0.1:"); print_int(local_port(s)); print("/\n");
         // each core answers one connection at a time; a client has 5 seconds to ask
         parallel w in 0..128 {

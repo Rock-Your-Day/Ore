@@ -1,0 +1,22 @@
+// Shortest ways from one place to all others in a random graph of N places with 8 roads each. graph N
+use io, text;
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 1000); let to: [i32]@r = new(r, [i32], n * 8); let far: [i32]@r = new(r, [i32], n); let line: [i32]@r = new(r, [i32], n);
+    var s: i64 = 5;
+    for i in 0..(n * 8) { s = ((s * 1103515245) + 12345) & 0x7fffffff; to[i] = (s >> 4) % n; }
+    for i in 0..n { far[i] = -1; }
+    far[0] = 0; line[0] = 0;
+    var first: i64 = 0; var end: i64 = 1;
+    while first < end {
+      let at: i64 = line[first]; first = first + 1;
+      for k in 0..8 {
+        let next: i64 = to[(at * 8) + k];
+        if far[next] < 0 { far[next] = far[at] + 1; line[end] = next; end = end + 1; }
+      }
+    }
+    var sum: i64 = 0; for i in 0..n { sum = sum + far[i]; }
+    print_int(end); print(" "); print_int(sum); print("\n");
+  }
+  return 0;
+}
