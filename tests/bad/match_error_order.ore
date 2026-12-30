@@ -1,0 +1,12 @@
+//! E4 type mismatch
+// A case error later in the match must not hide an error in an earlier body.
+fn main() -> i64 {
+  match 1 {
+    0 { let x: i64 = true; }
+    1 { }
+    2 { }
+    2 { }
+    else { }
+  }
+  return 0;
+}

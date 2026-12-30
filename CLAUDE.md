@@ -96,7 +96,7 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 ## Known gaps, best first
 
-1. `match` over many cases is a row of comparisons: use a jump table or a tree (`bench/unseen/machine`: 1.8 times the time of Rust).
-2. Arithmetic on bytes does not become vectors of bytes (`bench/unseen/life`: 4 times the time of Rust).
+1. Arithmetic on bytes does not become vectors of bytes (`bench/unseen/life`: 4 times the time of Rust).
+2. A dense `match` is a tree of comparisons, not a jump table; SPIR-V still uses the linear form. `bench/unseen/machine` guided the tree work, so it is no longer an unseen program.
 3. No target for macOS, iOS, Android or BSD. ARM, RISC-V and Windows have only run in QEMU and Wine, never on real machines.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.

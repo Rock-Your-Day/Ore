@@ -1,0 +1,127 @@
+//@tests/ok/match.ore
+// Large matches: trees, several values per arm, payloads, nesting and inlined matches.
+enum Op { A, B(i64), C(i64, i64), D, E, F, G }
+fn small(x: i64) -> i64 {
+  match x {
+    0 { return 10; }
+    1 { return 11; }
+    2 { return 12; }
+    3 { return 13; }
+    else { return 14; }
+  }
+}
+fn tiny(x: i64) -> i64 {
+  match x { 0 { return 1; } 1 { return 2; } 2 { return 3; } 3 { return 4; } else { return 5; } }
+}
+fn nested(x: i64, y: i64) -> i64 {
+  match x {
+    0 { match y { 0 { return 1; } 1 { return 2; } 2 { return 3; } 3 { return 5; } else { return 4; } } }
+    1 { return small(y) + tiny(y); }
+    2 { return 20; }
+    3 { return 30; }
+    else { return 40; }
+  }
+}
+fn enumtest(o: Op) -> i64 {
+  match o {
+    A { return 1; }
+    B(x) { return x; }
+    C(x, y) { return x + y; }
+    D { return 4; }
+    E { return 5; }
+    F { return 6; }
+    G { return 7; }
+  }
+}
+fn intcases(x: i64) -> i64 {
+  match x {
+    0 - 2, 0 - 1 { return 1; }
+    1 + 1 { return 2; }
+    3 { return 3; }
+    4 { return 4; }
+    else { return 0; }
+  }
+}
+fn enumelse(o: Op) -> i64 {
+  match o {
+    Op.A { return 1; }
+    B(x) { return x; }
+    C(x, y) { return x * y; }
+    else { return 99; }
+  }
+}
+fn intmulti(x: i64) -> i64 {
+  match x {
+    0, 1, 2 { return 100; }
+    3 { return 200; }
+    4, 5 { return 300; }
+    else { return 400; }
+  }
+}
+fn consume(n: i64) -> i64 {
+  let a: own [i64] = new(own, [i64], 1);
+  match n {
+    0 { drop(a); return 0; }
+    1 { drop(a); return 1; }
+    2 { drop(a); return 2; }
+    else { drop(a); return 3; }
+  }
+}
+fn loop(n: i64) -> i64 {
+  var s: i64 = 0;
+  while true {
+    s = s + 1;
+    match n {
+      0 { s = s + 1; }
+      1 { s = s + 2; }
+      2 { break; }
+      3 { if s > 5 { break; } continue; }
+      else { return s; }
+    }
+    if s > 20 { break; }
+  }
+  return s;
+}
+fn wide(x: i64) -> i64 {
+  match x {
+    0 { return 0; }
+    1 { return 10; }
+    2 { return 20; }
+    3 { return 30; }
+    4 { return 40; }
+    5 { return 50; }
+    6 { return 60; }
+    7 { return 70; }
+    8 { return 80; }
+    9 { return 90; }
+    10 { return 100; }
+    11 { return 110; }
+    12 { return 120; }
+    13 { return 130; }
+    14 { return 140; }
+    15 { return 150; }
+    16 { return 160; }
+    17 { return 170; }
+    18 { return 180; }
+    19 { return 190; }
+    else { return 999; }
+  }
+}
+fn main() -> i64 uses write {
+  var s: i64 = 0;
+  for i in 0..20 { s = s + small(i) + nested(i % 5, i % 7) + intmulti(i % 8) + intcases(i) + wide(i) + consume(i % 4) + loop(i % 5); }
+  for i in 0..8 {
+    var o: Op = Op.A;
+    if i == 1 { o = Op.B(10); }
+    if i == 2 { o = Op.C(3, 4); }
+    if i == 3 { o = Op.D; }
+    if i == 4 { o = Op.E; }
+    if i == 5 { o = Op.F; }
+    if i == 6 { o = Op.G; }
+    if i == 7 { o = Op.B(0 - 9); }
+    s = s + enumtest(o) + enumelse(o);
+  }
+  print_int(s); print("\n");
+  return 0;
+}
+//= 7592
