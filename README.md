@@ -229,8 +229,9 @@ The same 17 mistakes in every language:
 
 Language model, 1.8 million parameters:
 
-- Training takes 155 to 170 ms per step on four cores and 469 on one: the full 4,000 steps take about 12
-  minutes instead of 35. Both gave the same 7.4 MB of weights, bit for bit.
+- Training takes about 126 ms per step on four cores and 364 on one: the full 4,000 steps take about 9
+  minutes instead of 24. The 7.4 MB of weights are the same, bit for bit, on one core and on four, and also with the compiler
+  from before it had an optimizer.
 - It started from random numbers and learned from 1 MB of Shakespeare. Loss on text it never saw fell
   from 1.98 at step 500 to 1.50. Its gradients match a separate 64-bit implementation to about 7
   digits, and its output probabilities to 0.000003.
@@ -277,7 +278,7 @@ Language model, 1.8 million parameters:
 Plain `./bootstrap.sh` needs only a shell and basic file tools. The checks above use Python, QEMU,
 Vulkan or a C compiler as measuring instruments; none of them is part of Ore.
 
-To train the model again (about 12 minutes on four cores). The full run gave the same file, bit for bit,
+To train the model again (about 9 minutes on four cores). The full run gave the same file, bit for bit,
 on one core and on four; a 40-step run did so on AVX-512 and AVX2 as well:
 
 ```
