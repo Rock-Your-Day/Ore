@@ -162,7 +162,7 @@ To build for all of them, Ore and Go need nothing more than themselves. Rust nee
 C for some. C needs another compiler for each, 150 MB to download here.
 
 **What this does not show.** Rust, Go and C also run on macOS, iPhones, Android and the BSDs. Ore has no target for them, because we could not test one;
-a WebAssembly program runs there in the browser or in Node. ARM and RISC-V ran in QEMU, Windows programs in Wine, not on real machines.
+a WebAssembly program runs there in the browser or in Node. For these numbers, ARM and RISC-V ran in QEMU and Windows programs in Wine, not on real machines.
 
 **Speed as WebAssembly**, in Node, next to Rust with vectors switched on:
 
