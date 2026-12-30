@@ -89,6 +89,8 @@ So the lead above does not hold for every program: here Ore is level with gcc, a
 Ore adds bytes as 64-bit numbers one by one, where Rust and gcc use vectors of bytes. In `machine`, Ore compares the kinds of an `enum` one after another,
 where the others jump to the right one directly. Both can be closed in the compiler.
 
+`machine` has since been used to guide the `match` dispatch work, so it is no longer an unseen program for the compiler. `first.json` remains the untouched first result; the next round of tuning needs new programs.
+
 ## Memory
 
 <!-- memory -->
