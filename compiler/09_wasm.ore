@@ -482,8 +482,8 @@ fn wa_vx(i: i64) {
   let d: i64 = ID[i];
   let k: i64 = IK[i] & 255;
   let m: i64 = IK[i] >> 8;
-  let whole: bool = VC[a] == 0;
   if k == X_STEP { wa_v(12); e8(0); e8(m); wa_set(d); return; }
+  let whole: bool = VC[a] == 0;
   if k == X_SPLAT { if whole { wa_get(a); wa_v(18); } else { wa_lane(a, 3); wa_v(20); } wa_set(d); return; }
   wa_get(a);
   if k == X_JOIN { if VC[a] == 3 { wa_v(20); } wa_lane(b, 3); wa_v(34); e1(1); }
