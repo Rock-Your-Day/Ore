@@ -86,6 +86,8 @@ export async function run(program, options) {
 if (typeof process !== 'undefined' && process.versions?.node && process.argv[1]?.endsWith('wasm.mjs')) {
   // Node: the real input, output and files. Its functions are wrapped, because Node 22 crashes when a program with a
   // large memory calls them directly.
+  // Optimized code from the start: V8 cannot change from its quick first version to the better one inside a running loop.
+  (await import('node:v8')).setFlagsFromString('--no-liftoff');
   const { readFileSync } = await import('node:fs'); process.removeAllListeners('warning'); process.on('warning', () => {});
   const { WASI } = await import('node:wasi'); const args = process.argv.slice(2);
   const wasi = new WASI({ version: 'preview1', args, preopens: { '.': '.', '/': '/' }, returnOnExit: true });

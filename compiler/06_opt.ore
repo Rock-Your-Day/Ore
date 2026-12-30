@@ -52,11 +52,18 @@ fn isplain(o: i64) -> bool {
   return ((o == O_NOP) || (o <= O_ST)) || ((o == O_TRC) || (o == O_IF));
 }
 fn opposite(i: i64) -> i64 { if isflt(IT[i]) { return ID[i] ^ 8; } return ID[i] ^ 1; }
+global LBK: [i64: 60000];  // jumps back to a loop
 fn loops() {
-  // finds the loops
+  // finds the loops. What never jumps back is none (any more)
   NOL = 0;
   var d: i64 = 0;
   var i: i64 = 0;
+  while i < NLAB { LBK[i] = 0; i = i + 1; }
+  i = 0;
+  while i < NI { if ((IO[i] == O_BR) || (IO[i] == O_BRC)) || (IO[i] == O_KBR) { LBK[IK[i]] = 1; } i = i + 1; }
+  i = 0;
+  while i < NI { if (IO[i] == O_LOOP) || (IO[i] == O_ENDL) { if LBK[IK[i]] == 0 { IO[i] = O_NOP; } } i = i + 1; }
+  i = 0;
   while i < NI {
     let o: i64 = IO[i];
     if o == O_LOOP {
@@ -191,7 +198,7 @@ fn renamed(v: i64) -> i64 { if v < 0 { return v; } if RNM[v] >= 0 { return RNM[v
 fn testof(l: i64) -> i64 {
   // the test at the top of loop l: everything up to the last branch out that comes before any label; -1 if there is none
   let i: i64 = OLA[l];
-  if IO[OLZ[l] - 1] != O_BR { return 0 - 1; }
+  if (IO[OLZ[l] - 1] != O_BR) || (IK[OLZ[l] - 1] != IK[i]) { return 0 - 1; }
   var e: i64 = 0 - 1;
   var j: i64 = i + 1;
   while (j < OLZ[l]) && (j < (i + 26)) {

@@ -335,11 +335,31 @@ fn wa_int(i: i64) {
 }
 fn wa_fused(a: i64, b: i64, c: i64, d: i64) {
   // there is no such instruction: functions of lib/rt.ore, and wa_fmav for vectors
+  if VC[d] > 3 {
+    // two lanes of 64 bits
+    var h: i64 = 0;
+    while h < 2 {
+      wa_get(a); wa_v(33); e1(h); wa_get(b); wa_v(33); e1(h); wa_get(c); wa_v(33); e1(h);
+      wa_call(GX[K_RT_FMA64]);
+      if h == 0 { wa_v(20); wa_lset(wa_tv(0)); }
+      h = h + 1;
+    }
+    let t: i64 = wa_t64(0);
+    e1(189); wa_lset(t);
+    wa_lget(wa_tv(0)); wa_lget(t); e1(191); wa_v(34); e1(1);
+    wa_set(d);
+    return;
+  }
   wa_get(a); wa_get(b); wa_get(c);
   if VC[d] == 1 { wa_call(GX[K_RT_FMA32]); }
   else if VC[d] == 3 { wa_call(GX[K_RT_FMA64]); }
   else { WFV = 1; want(GX[K_RT_FMA32]); wa_call(0 - 1000); }
   wa_set(d);
+}
+fn wa_lane(v: i64, c: i64) {
+  // calculations on one float may name a pair: they mean its first lane
+  wa_get(v);
+  if (c == 3) && (VC[v] > 3) { wa_v(33); e1(0); }
 }
 fn wa_float(i: i64) {
   let o: i64 = IO[i];
@@ -356,19 +376,19 @@ fn wa_float(i: i64) {
   if (o == O_MIN) || (o == O_MAX) {
     // min(a, b) is exactly a < b ? a : b
     if (c == 1) || (c == 3) {
-      wa_get(a); wa_get(b); wa_get(a); wa_get(b);
+      wa_lane(a, c); wa_lane(b, c); wa_lane(a, c); wa_lane(b, c);
       var lt: i64 = 93;
       if c == 3 { lt = 99; }
       if o == O_MIN { e1(lt); } else { e1(lt + 1); }
       e1(27);
     }
-    else { wa_get(b); wa_get(a); if o == O_MIN { wa_v(add + 6); } else { wa_v(add + 7); } }
+    else { wa_lane(b, c); wa_lane(a, c); if o == O_MIN { wa_v(add + 6); } else { wa_v(add + 7); } }
     wa_set(d);
     return;
   }
-  wa_get(a);
+  wa_lane(a, c);
   var k: i64 = add - 1;
-  if o != O_SQRT { wa_get(b); k = (add + o) - O_ADD; }
+  if o != O_SQRT { wa_lane(b, c); k = (add + o) - O_ADD; }
   if (c == 1) || (c == 3) { e1(k); } else { wa_v(k); }
   wa_set(d);
 }
@@ -444,8 +464,9 @@ fn wa_vx(i: i64) {
   let m: i64 = IK[i] >> 8;
   let whole: bool = VC[a] == 0;
   if k == X_STEP { wa_v(12); e8(0); e8(m); wa_set(d); return; }
+  if k == X_SPLAT { if whole { wa_get(a); wa_v(18); } else { wa_lane(a, 3); wa_v(20); } wa_set(d); return; }
   wa_get(a);
-  if k == X_SPLAT { if whole { wa_v(18); } else { wa_v(20); } }
+  if k == X_JOIN { if VC[a] == 3 { wa_v(20); } wa_lane(b, 3); wa_v(34); e1(1); }
   else if k == X_ALL { wa_lset(wa_tv(0)); wa_lget(wa_tv(0)); wa_v(29); e1(0); wa_lget(wa_tv(0)); wa_v(29); e1(1); e1(124); }
   else if k == X_SHL { wa_i32(m); wa_v(203); }
   else if k == X_SHR { wa_i32(m); wa_v(204); }
@@ -453,13 +474,10 @@ fn wa_vx(i: i64) {
   else if k == X_LOW { wa_v(33); e1(0); }
   else if k == X_HIGH { wa_v(33); e1(1); }
   else {
-    if k == X_JOIN { wa_v(20); wa_get(b); wa_v(34); e1(1); }
-    else {
-      wa_get(b);
-      if k == X_ADD { wa_v(206); } else if k == X_SUB { wa_v(209); } else if k == X_MUL { wa_v(213); }
-      else if k == X_AND { wa_v(78); } else if k == X_OR { wa_v(80); } else if k == X_XOR { wa_v(81); }
-      else { fail(22); }
-    }
+    wa_get(b);
+    if k == X_ADD { wa_v(206); } else if k == X_SUB { wa_v(209); } else if k == X_MUL { wa_v(213); }
+    else if k == X_AND { wa_v(78); } else if k == X_OR { wa_v(80); } else if k == X_XOR { wa_v(81); }
+    else { fail(22); }
   }
   wa_set(d);
 }

@@ -30,7 +30,7 @@ global PUS: [i64: 60000];  // uses of the result in this piece
 global PLD: [i64: 40000];  // last instruction of this piece that sets a variable
 global PCB: i64;           // steps left for a look at the costs
 
-fn pairclass() -> i64 { if ARCHV == 1 { return 4; } return 5; }        // there all vectors have 128 bits
+fn pairclass() -> i64 { if ARCHV != 0 { return 4; } return 5; }        // there all vectors have 128 bits
 fn inpiece(j: i64) -> bool { return (j >= PBA) && (j < PBZ); }
 fn needsfirst(i: i64, j: i64) {
   // instruction i must stay behind j
@@ -328,7 +328,7 @@ fn started(i: i64) {
   }
 }
 fn pairs() {
-  if ARCHV > 1 { return; }
+  if (ARCHV > 1) && (ARCHV != 4) { return; }
   definitions();
   var i: i64 = 0;
   while i < NVR { UCT[i] = 0; PLD[i] = 0 - 1; i = i + 1; }

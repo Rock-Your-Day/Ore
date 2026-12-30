@@ -297,7 +297,7 @@ fn isresult(d: i64, p: i64) -> bool {
   let o: i64 = IO[p];
   if VC[d] != 0 { return 1 == 0; }
   if no(((o == O_ADD) || (o == O_SUB)) || (((o == O_AND) || (o == O_OR)) || ((o == O_XOR) || ((o == O_MIN) || (o == O_MAX))))) { return 1 == 0; }
-  if ((o != O_ADD) && (o != O_SUB)) && (ARCHV == 1) { return 1 == 0; }
+  if ((o != O_ADD) && (o != O_SUB)) && (ARCHV != 0) { return 1 == 0; }
   if ((o == O_MIN) || (o == O_MAX)) && (VLV != 16) { return 1 == 0; }
   if (IA[p] == d) == (IB[p] == d) { return 1 == 0; }
   if (o == O_SUB) && (IA[p] != d) { return 1 == 0; }
@@ -347,7 +347,7 @@ fn xint(i: i64) -> i64 {
       if (VLO[IB[i]] & 63) == 0 { return 0; }
       if o == O_SHL { return X_SHL; }
       if o == O_LSHR { return X_LSHR; }
-      if full || (ARCHV == 1) { return X_SHR; }
+      if full || (ARCHV != 0) { return X_SHR; }
       return 0;
     }
     if full { return (X_SHLV + o) - O_SHL; }
@@ -381,7 +381,7 @@ fn wops() {
         if o != O_LD { wsteps(IA[i]); if IB[i] >= 0 { wsteps(IB[i]); } if IC[i] >= 0 { wsteps(IC[i]); } }
         if o == O_LD {
           wtype(t, 1);
-          if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { if (ARCHV == 1) || (esize(t) == 4) { bad(); } }
+          if no(wmasks()) && ((esize(t) != 8) && (t != Y_F32)) { if (ARCHV != 0) || (esize(t) == 4) { bad(); } }
         }
         else if o == O_MOV { wtype(t, 0); }
         else if (o == O_I2F) || (o == O_F2I) { if (t == Y_F32) || no(wmasks() || (ARCHV == 1)) { bad(); } if (VC[d] == 1) || (VC[IA[i]] == 1) { bad(); } wtype(Y_I64, 0); }
@@ -397,7 +397,7 @@ fn wops() {
   if (work == 0) || (W32 < 0) { bad(); }
   WN = VLV;
   if W32 != 1 { WN = VLV / 2; }
-  if (ARCHV == 1) && ((W32 != 1) && (work < 4)) { bad(); }
+  if (ARCHV != 0) && ((W32 != 1) && (work < 4)) { bad(); }
 }
 global PRA: [i64: 32];     // pairs of memory places to compare before the loop starts
 global PRB: [i64: 32];
@@ -823,7 +823,7 @@ fn wbuild(l: i64) {
   jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, plain, a);
 }
 fn vectorize() {
-  if (VLV < 4) || (ARCHV == 4) { return; }
+  if VLV < 4 { return; }
   loops();
   if NOL == 0 { return; }
   definitions();
