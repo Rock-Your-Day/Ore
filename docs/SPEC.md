@@ -309,7 +309,9 @@ need; the kernel ends it if it ever tries one. `main` with `sys` is not limited.
 | `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error |
 | `clock()` | nanoseconds since some start; needs `clock` |
 | `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64` |
-| `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit signed product |
+| `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit product of two numbers without a sign |
+| `trailing_zeros(x)` `leading_zeros(x)` `count_ones(x)` | bits of an i64: zeros below the lowest 1 and above the highest 1 (64 if there is none), number of ones |
+| `same(f, g)` | whether two names or function parameters are the same function; known when compiling |
 | `fma(a, b, c)` | `(a * b) + c`, rounded once |
 | `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
 | `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |

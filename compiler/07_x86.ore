@@ -225,6 +225,7 @@ fn frommem(i: i64, d: i64, a: i64) {
 global OPW: i64;           // 0 = only the lower 32 bits count, the upper ones become 0
 fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
   // d = a op b; opc is the "op rm, reg" form, ext the /digit of the immediate form
+  if (comm && (VK[a] == 1)) && (VK[b] == 0) { alu(opc, ext, d, b, a, comm); return; }
   let q: i64 = rd(d, 0);
   if VK[b] == 1 {
     if small(VLO[b]) {
@@ -271,6 +272,23 @@ fn addop(d: i64, a: i64, b: i64) {
     return;
   }
   alu(1, 0, d, a, b, 1 == 1);
+}
+fn both(i: i64) -> bool {
+  // the product of instruction i and, by the next instruction, its upper half: one multiplication
+  let j: i64 = i + 1;
+  if IO[j] != O_MULHI { return 1 == 0; }
+  if ((IK[j] != 0) || (OPW != 1)) || ((IA[j] != IA[i]) || (IB[j] != IB[i])) { return 1 == 0; }
+  if (IX[i] != (0 - 2)) || ((IX[j] != (0 - 2)) || (VK[IA[i]] == 1)) { return 1 == 0; }
+  if (VLOC[ID[i]] < 0) || (VLOC[ID[j]] < 0) { return 1 == 0; }
+  let y: i64 = ri(IA[i], 1);
+  rto(0, IB[i]);
+  opr(1, 0, 247, 4, y);
+  var q: i64 = rd(ID[i], 0);
+  movr(q, 0); done(ID[i], q);
+  q = rd(ID[j], 2);
+  movr(q, 2); done(ID[j], q);
+  GEND = j + 1;
+  return 1 == 1;
 }
 fn mulop(d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
@@ -333,7 +351,17 @@ fn cmpof(i: i64) {
   opr(1, 0, 57, 1, ri(a, 0));
 }
 fn cmp(a: i64, b: i64) {
+  if (VK[a] == 0) && (VLOC[a] >= 100) {
+    // from the stack
+    if VK[b] == 1 {
+      let k: i64 = VLO[b];
+      if (k >= (0 - 128)) && (k < 128) { slot(a); opm(1, 0, 131, 7); e1(k & 255); return; }
+      if small(k) { slot(a); opm(1, 0, 129, 7); e4(k); return; }
+    }
+    else if VLOC[b] < 100 { slot(a); opm(1, 0, 57, VLOC[b]); return; }
+  }
   let x: i64 = ri(a, 0);
+  if VK[b] == 0 { if VLOC[b] >= 100 { slot(b); opm(1, 0, 59, x); return; } }
   if VK[b] == 1 {
     let k: i64 = VLO[b];
     if k == 0 { opr(1, 0, 133, x, x); return; }
@@ -776,6 +804,16 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_VX { x_vx(i); }
   else if (o == O_WLD) || (o == O_WST) { x_wmem(i); }
   else if (o >= O_VSEL) && (o <= O_KBR) { x_masks(i); }
+  else if o == O_COUNT {
+    let x: i64 = ri(a, 1);
+    let q: i64 = rd(d, 0);
+    var c: i64 = 188 + k;                                       // tzcnt, lzcnt
+    if k == 2 { c = 184; if q != x { opr(0, 0, 49, q, q); } }    // popcnt; some processors wait for the old value otherwise
+    e1(243);
+    opr(1, 1, c, q, x);
+    done(d, q);
+  }
+  else if (o == O_MULHI) && (i < GEND) { }
   else if o == O_MULHI {
     rto(0, a);
     opr(1, 0, 247, 4 + k, ri(b, 1));       // mul, imul
@@ -854,16 +892,26 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_AND { alu(33, 4, d, a, b, 1 == 1); }
   else if o == O_OR { alu(9, 1, d, a, b, 1 == 1); }
   else if o == O_XOR { alu(49, 6, d, a, b, 1 == 1); }
-  else if o == O_MUL { mulop(d, a, b); }
+  else if o == O_MUL { if no(both(i)) { mulop(d, a, b); } }
   else if ((o == O_SHL) || (o == O_SHR)) || (o == O_LSHR) { shift(o, d, a, b); }
   else if (o == O_DIV) || (o == O_REM) { divop(o, d, a, b); }
   else if (o == O_MIN) || (o == O_MAX) {
-    rto(0, a);
-    let y: i64 = ri(b, 1);
-    opr(1, 0, 57, y, 0);
-    if o == O_MIN { opr(1, 1, 79, 0, y); } else { opr(1, 1, 76, 0, y); }
-    let q: i64 = rd(d, 0);
-    movr(q, 0);
+    var q: i64 = rd(d, 0);
+    if q == VLOC[b] { q = 0; }
+    if (VK[b] == 1) && ((VLO[b] == 0) && (o == O_MAX)) {
+      // max(a, 0): the bits of a that are not in a >> 63
+      let x: i64 = ri(a, 0);
+      movr(1, x);
+      opr(1, 0, 193, 7, 1); e1(63);
+      vr(40, 0, 242, q, 1, x);
+    }
+    else {
+      rto(q, a);
+      let y: i64 = ri(b, 1);
+      opr(1, 0, 57, y, q);
+      if o == O_MIN { opr(1, 1, 79, q, y); } else { opr(1, 1, 76, q, y); }
+    }
+    movr(rd(d, q), q);
     done(d, q);
   }
   else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }

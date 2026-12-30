@@ -31,48 +31,49 @@ const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
 const O_MULHI: i64 = 27;   // upper half of the product, unsigned or, with K = 1, signed
 const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
 const O_VX: i64 = 29;      // operation K & 255 on lanes, see 06_vec
-const O_LASTPURE: i64 = 29;
-const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
-const O_LABEL: i64 = 31;   // K = label
-const O_BR: i64 = 32;      // K = label
-const O_BRC: i64 = 33;     // if a cc b goto K; cc in D (+8 = negated float test)
-const O_LOOP: i64 = 34;    // K = head label, D = end label, B = continue label
-const O_ENDL: i64 = 35;    // end of loop, K = head label
-const O_TRC: i64 = 36;     // trap if a cc b; cc in D, trap kind in K
-const O_TRAP: i64 = 37;
-const O_PARAM: i64 = 38;   // d = incoming slot K, see 09_calls.ore
-const O_ARG: i64 = 39;     // outgoing slot K = a; only other O_ARG may stand between this and the call
-const O_CALL: i64 = 40;    // K = function
-const O_GETR: i64 = 41;    // d = result part K
-const O_RETV: i64 = 42;    // result part K = a
-const O_RET: i64 = 43;
-const O_SYS: i64 = 44;     // d = system call, arguments in outgoing slots
-const O_OUTB: i64 = 45;    // port a = b
-const O_INB: i64 = 46;     // d = port a
-const O_TCFG: i64 = 47;    // AMX
-const O_TZERO: i64 = 48;
-const O_TLOAD: i64 = 49;   // tile K, address a, stride b
-const O_TSTORE: i64 = 50;
-const O_TDP: i64 = 51;     // K = d*64 + a*8 + b
-const O_TREL: i64 = 52;
-const O_IF: i64 = 53;      // structured-if marker, K = merge label
-const O_FADR: i64 = 54;    // d = address of function K
-const O_CALLI: i64 = 55;   // call the function at address a
-const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
-const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
-const O_PAUSE: i64 = 58;   // waiting for another core
-const O_SP: i64 = 59;      // d = stack pointer
-const O_VDOT: i64 = 61;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
-const O_SARG: i64 = 60;    // outgoing slot K = a for a system call, always in memory
+const O_COUNT: i64 = 30;   // bits of a: 0 zeros below the lowest 1, 1 zeros above the highest 1, 2 ones
+const O_LASTPURE: i64 = 30;
+const O_ST: i64 = 31;      // mem[a + b*scale + disp] = c
+const O_LABEL: i64 = 32;   // K = label
+const O_BR: i64 = 33;      // K = label
+const O_BRC: i64 = 34;     // if a cc b goto K; cc in D (+8 = negated float test)
+const O_LOOP: i64 = 35;    // K = head label, D = end label, B = continue label
+const O_ENDL: i64 = 36;    // end of loop, K = head label
+const O_TRC: i64 = 37;     // trap if a cc b; cc in D, trap kind in K
+const O_TRAP: i64 = 38;
+const O_PARAM: i64 = 39;   // d = incoming slot K, see 09_calls.ore
+const O_ARG: i64 = 40;     // outgoing slot K = a; only other O_ARG may stand between this and the call
+const O_CALL: i64 = 41;    // K = function
+const O_GETR: i64 = 42;    // d = result part K
+const O_RETV: i64 = 43;    // result part K = a
+const O_RET: i64 = 44;
+const O_SYS: i64 = 45;     // d = system call, arguments in outgoing slots
+const O_OUTB: i64 = 46;    // port a = b
+const O_INB: i64 = 47;     // d = port a
+const O_TCFG: i64 = 48;    // AMX
+const O_TZERO: i64 = 49;
+const O_TLOAD: i64 = 50;   // tile K, address a, stride b
+const O_TSTORE: i64 = 51;
+const O_TDP: i64 = 52;     // K = d*64 + a*8 + b
+const O_TREL: i64 = 53;
+const O_IF: i64 = 54;      // structured-if marker, K = merge label
+const O_FADR: i64 = 55;    // d = address of function K
+const O_CALLI: i64 = 56;   // call the function at address a
+const O_XADD: i64 = 57;    // atomic: d = mem[a], mem[a] += b
+const O_XCHG: i64 = 58;    // atomic: d = mem[a], mem[a] = b
+const O_PAUSE: i64 = 59;   // waiting for another core
+const O_SP: i64 = 60;      // d = stack pointer
+const O_VDOT: i64 = 62;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
+const O_SARG: i64 = 61;    // outgoing slot K = a for a system call, always in memory
 
 // the following only come from the vector stage; T + 64 = only the lanes in mask register 1
-const O_WLD: i64 = 62;     // d = lanes from mem[a + b*scale + disp], elements of type T
-const O_WST: i64 = 63;     // the reverse, from c
-const O_VSEL: i64 = 64;    // d = a in the lanes of mask 1, else b
-const O_VCMP: i64 = 65;    // mask 7 = lanes of mask 1 with a cc b; cc in D as for O_BRC
-const O_KOP: i64 = 66;     // K = operation*512 + d*64 + a*8 + b on mask registers
-const O_KTAIL: i64 = 67;   // mask 1 = the first a of K lanes
-const O_KBR: i64 = 68;     // goto K if mask 1 is empty (D = 0) or not (D = 1)
+const O_WLD: i64 = 63;     // d = lanes from mem[a + b*scale + disp], elements of type T
+const O_WST: i64 = 64;     // the reverse, from c
+const O_VSEL: i64 = 65;    // d = a in the lanes of mask 1, else b
+const O_VCMP: i64 = 66;    // mask 7 = lanes of mask 1 with a cc b; cc in D as for O_BRC
+const O_KOP: i64 = 67;     // K = operation*512 + d*64 + a*8 + b on mask registers
+const O_KTAIL: i64 = 68;   // mask 1 = the first a of K lanes
+const O_KBR: i64 = 69;     // goto K if mask 1 is empty (D = 0) or not (D = 1)
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;

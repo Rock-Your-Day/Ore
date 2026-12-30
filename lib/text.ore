@@ -25,19 +25,17 @@ fn find_space[a](t: [u8]@a, from: i64) -> i64 {
     let p: i64 = addr(t);
     while (i + 8) <= n {
       let x: i64 = peek(i64, p + i);
-      // the upper bit of every byte up to 32
-      let m: i64 = ((((x & 0x7f7f7f7f7f7f7f7f) + 0x5f5f5f5f5f5f5f5f) | x) & -9187201950435737472) ^ -9187201950435737472;
+      // the upper bit of bytes up to 32: right for the first of them
+      let m: i64 = ((x - 0x2121212121212121) & (x ^ -1)) & -9187201950435737472;
       if m == 0 { i = i + 8; }
       else {
-        // all bits below the lowest one that is set: one more byte than there are bytes before it
-        i = i + ((((m ^ (m - 1)) & 0x0101010101010101) * 0x0101010101010101) >> 56);
-        let c: i64 = peek(u8, (p + i) - 1);
-        if (c == ' ') || ((c >= 9) && (c <= 13)) { return i - 1; }
+        i = i + (trailing_zeros(m) >> 3);
+        if is_space(peek(u8, p + i)) { return i; }
+        i = i + 1;
       }
     }
     while i < n {
-      let c: i64 = peek(u8, p + i);
-      if (c == ' ') || ((c >= 9) && (c <= 13)) { return i; }
+      if is_space(peek(u8, p + i)) { return i; }
       i = i + 1;
     }
   }
@@ -359,7 +357,7 @@ fn next_word[r](in_: Reader@r) -> Option[[u8]@r]@r {
   i = find_space(t, i);
   in_.at[0] = i;
   if i <= s { return Option.None; }
-  return Option.Some(part(t, s, i));
+  return Option.Some(sub(t, s, i - s));
 }
 // The next word as a number; None at the end or if it is not one.
 fn next_int[r](in_: Reader@r) -> Option[i64] {

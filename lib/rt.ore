@@ -343,19 +343,24 @@ fn rt_zero(p: i64, n: i64) {
 fn rt_equal(p: i64, n: i64, q: i64, m: i64) -> bool {
   if n != m { return false; }
   raw {
-    // the last 8 bytes may be compared twice; shorter texts as two halves that overlap
+    // the ends may be compared twice
     if n >= 8 {
-      var i: i64 = 0;
-      while (i + 8) < n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; }
-      return peek(i64, (p + n) - 8) == peek(i64, (q + n) - 8);
+      if n > 16 { if !rt_same(p, q, n - 8) { return false; } }
+      return ((peek(i64, p) ^ peek(i64, q)) | (peek(i64, (p + n) - 8) ^ peek(i64, (q + n) - 8))) == 0;
     }
+    if n >= 4 { return ((peek(u32, p) ^ peek(u32, q)) | (peek(u32, (p + n) - 4) ^ peek(u32, (q + n) - 4))) == 0; }
     return rt_short(p, n) == rt_short(q, n);
   }
 }
+fn rt_same(p: i64, q: i64, n: i64) -> bool {
+  // the same bytes from 8 to n?
+  var i: i64 = 8;
+  raw { while i < n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; } }
+  return true;
+}
 fn rt_short(p: i64, n: i64) -> i64 {
-  // the bytes of a text with less than 8 in one number, which differs for different texts of the same length
+  // the bytes of a text with less than 4 in one number, which differs for different texts of the same length
   raw {
-    if n >= 4 { return peek(u32, p) | (peek(u32, (p + n) - 4) << 32); }
     if n == 0 { return 0; }
     return (peek(u8, p) | (peek(u8, p + (n >> 1)) << 8)) | (peek(u8, (p + n) - 1) << 16);
   }
@@ -364,11 +369,20 @@ fn rt_mix(x: i64) -> i64 { return (x * 7046029254386353131) ^ mulhi(x, 704602925
 fn rt_hash(h: i64, p: i64, n: i64) -> i64 {
   var x: i64 = h ^ (n * 7046029254386353131);
   raw {
-    if n < 8 { return rt_mix(x ^ rt_short(p, n)); }
-    var i: i64 = 0;
-    while (i + 8) < n { x = rt_mix(x ^ peek(i64, p + i)); i = i + 8; }
-    return rt_mix(x ^ peek(i64, (p + n) - 8));
+    if n >= 8 {
+      if n > 8 { x = rt_hash_more(x, p, n - 8); }
+      return rt_mix(x ^ peek(i64, (p + n) - 8));
+    }
+    if n >= 4 { return rt_mix(x ^ (peek(u32, p) | (peek(u32, (p + n) - 4) << 32))); }
+    return rt_mix(x ^ rt_short(p, n));
   }
+}
+fn rt_hash_more(h: i64, p: i64, n: i64) -> i64 {
+  // the pieces of 8 bytes that begin before n
+  var x: i64 = h;
+  var i: i64 = 0;
+  raw { while i < n { x = rt_mix(x ^ peek(i64, p + i)); i = i + 8; } }
+  return x;
 }
 fn rt_copy(d: i64, s: i64, n: i64) {
   // like memmove

@@ -381,6 +381,15 @@ fn a_ins(i: i64) {
     a3(1310840832, q, F0, 0);                          // scvtf .4s
     a_fdone(d, q);
   }
+  else if o == O_COUNT {
+    var q: i64 = VLOC[d];
+    if q >= 100 { q = S2; }
+    let x: i64 = a_ri(a, S0);
+    if k == 0 { a3(3670016000, q, x, 0); a3(3670020096, q, q, 0); }       // rbit, clz
+    else if k == 1 { a3(3670020096, q, x, 0); }
+    else { a3(2657550336, F0, x, 0); a3(237000704, F0, F0, 0); a3(238139392, F0, F0, 0); a3(505806848, q, F0, 0); }   // cnt .8b, addv, fmov w
+    a_done(d, q);
+  }
   else if o == O_MULHI {
     var q: i64 = VLOC[d];
     if q >= 100 { q = S2; }

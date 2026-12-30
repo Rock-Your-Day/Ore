@@ -1148,6 +1148,16 @@ fn builtin(k: i64) {
     setv(Y_I64, pure(O_MULHI, Y_I64, 0, a, b, 0 - 1, 0));
     return;
   }
+  if (k >= K_TRAILING_ZEROS) && (k <= K_COUNT_ONES) {
+    let a: i64 = iexpr();
+    eat(')');
+    nogpu();
+    let r: i64 = pure(O_COUNT, Y_I64, 0, a, 0 - 1, 0 - 1, k - K_TRAILING_ZEROS);
+    VLO[r] = 0;
+    VHI[r] = 64;
+    setv(Y_I64, r);
+    return;
+  }
   if (k >= K_VADDI) && (k <= K_VROTL) { b_vint(k); return; }
   if k == K_VLOAD {
     if b_vload(1 == 1) {
