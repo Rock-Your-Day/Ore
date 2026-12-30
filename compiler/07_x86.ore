@@ -729,7 +729,19 @@ fn x_vx(i: i64) {
     if m != 1 { movi(0, m); vr(PS38 + 8, l, 124, 0, 0, 0); xlanes(X_MUL, l, q, q, 0); }
   }
   else if k == X_I2F { vr(PSF3 + 8, l, 230, q, 0, rf(a, 1)); }
-  else if k == X_F2I { vr(PS66 + 8, l, 122, q, 0, rf(a, 1)); }
+  else if k == X_F2I {
+    // 0 for "not a number"; a negative answer for a positive number stands for "too large" and is turned around
+    let x: i64 = rf(a, 1);
+    vr(PS66 + 8, l, 194, 7, x, x); e1(7);
+    EVM = 135;
+    vr(PS66 + 8, l, 122, 0, 0, x);
+    EVM = 0;
+    EVF = 1;
+    vr(PS66 + 8, l, 223, 2, x, 0);
+    vr(PS66 + 8, l, 114, 4, 2, 2); e1(63);
+    vr(PS66 + 8, l, 239, q, 0, 2);
+    EVF = 0;
+  }
   else if k == X_SET {
     x_vcmp(IT[i], m, rf(a, 1), rf(IB[i], 2));
     movi(0, 1);
@@ -906,6 +918,21 @@ fn x_ins(i: i64, f: i64) {
     let q: i64 = rd(d, 0);
     let r: i64 = rf(a, 1);
     if VC[a] == 3 { vr(PSF2, 0, 44, q, 0, r); } else { vr(PSF3 + 8, 0, 44, q, 0, r); }
+    // the processor answers the smallest number for everything that does not fit. Wanted, as on ARM: the largest number
+    // for what is too large, 0 for "not a number"
+    var kind: i64 = PS0;
+    if VC[a] == 3 { kind = PS66; }
+    opr(1, 0, 131, 7, q); e1(1);             // cmp q, 1 overflows for the smallest number only
+    e1(113); e1(0);                          // jno
+    let from: i64 = CN0;
+    vr(kind, 0, 80, q, 0, r);                   // vmovmskps q, r
+    opr(1, 0, 131, 4, q); e1(1);
+    opr(1, 0, 131, 0, q); e1(255);
+    opr(1, 1, 186, 7, q); e1(63);            // btc q, 63: the largest number, or the smallest if the sign is set
+    vr(kind, 0, 46, r, 0, r);
+    e1(123); e1(3);                          // jnp
+    opr(1, 0, 49, q, q);
+    CODE[from - 1] = CN0 - from;
     done(d, q);
   }
   else if o == O_CVT { let q: i64 = rfd(d, 0); let r: i64 = rf(a, 1); vr(fps(VC[a]), 0, 90, q, r, r); fdone(d, q); }

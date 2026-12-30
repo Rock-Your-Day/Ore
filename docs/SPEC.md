@@ -86,8 +86,8 @@ global; there are no array literals elsewhere. Text literals are `[u8]@static`, 
 
 `i32 i8 u8` exist only as elements and fields: reading gives an `i64`, storing keeps the low bits.
 So `s[0]` of a text is an `i64`, and a parameter for one character has type `i64`.
-Nothing converts by itself: `f64(i)`, `f32(x)`, `i64(x)` (cuts off the fraction; also takes a `bool` and
-enums without values). A number with a point or exponent (`2.5`, `1e-3`) is a float of the type needed;
+Nothing converts by itself: `f64(i)`, `f32(x)`, `i64(x)` (cuts off the fraction; too large gives the
+largest or smallest `i64`, "not a number" gives 0; also takes a `bool` and enums without values). A number with a point or exponent (`2.5`, `1e-3`) is a float of the type needed;
 `5` is always an `i64`, so write `let x: f64 = 5.0;`. Numbers are exactly rounded; out of range, or with more than 32
 digits that count, they are an error.
 
@@ -308,7 +308,7 @@ need; the kernel ends it if it ever tries one. `main` with `sys` is not limited.
 | `len copy sub row fix flat bytes new push pop append resize` | see Memory |
 | `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error |
 | `clock()` | nanoseconds since some start; needs `clock` |
-| `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64` |
+| `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64`. Which bits a calculated "not a number" has depends on the processor; everything else is the same everywhere |
 | `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit product of two numbers without a sign |
 | `trailing_zeros(x)` `leading_zeros(x)` `count_ones(x)` | bits of an i64: zeros below the lowest 1 and above the highest 1 (64 if there is none), number of ones |
 | `same(f, g)` | whether two names or function parameters are the same function; known when compiling |

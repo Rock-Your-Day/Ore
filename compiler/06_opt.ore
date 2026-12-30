@@ -1119,6 +1119,7 @@ fn sources() {
 fn optimize() {
   jumps();
   leaving();
+  tiles();
   vectorize();
   straight();
   halves();

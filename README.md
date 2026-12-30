@@ -235,6 +235,7 @@ Language model, 1.8 million parameters:
 | `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
+| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products), compared with a compiler without it |
 | `tests/floats.py`, `literals.py`, `math64.py`, `json_text.py` | numbers and texts against Python |
 | `tests/lock.py`, `tests/packages.py` | what a program gave up stays closed, checked call by call; changed or greedy packages are refused |
 | `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |

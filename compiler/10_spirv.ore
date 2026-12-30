@@ -270,7 +270,15 @@ fn s_ins(i: i64) {
     sdef(d, sexact(v2(129, X_F32, l, h)));
   }
   else if o == O_I2F { sdef(d, v1(111, X_F32, suse(a))); }
-  else if o == O_F2I { sdef(d, v1(110, X_U64, suse(a))); }
+  else if o == O_F2I {
+    // the same answers as on processors for what does not fit
+    let x: i64 = suse(a);
+    let top: i64 = sconst(X_F32, 1593835520);
+    var r: i64 = v1(110, X_U64, x);
+    r = v3(169, X_U64, v2(190, X_BOOL, x, top), sconst(X_U64, (1 << 63) - 1), r);
+    r = v3(169, X_U64, v2(190, X_BOOL, x, sconst(X_F32, 3741319168)), r, sconst(X_U64, 1 << 63));
+    sdef(d, v3(169, X_U64, v2(180, X_BOOL, x, x), r, sconst(X_U64, 0)));
+  }
   else if o == O_BITS { sdef(d, v1(113, X_U64, v1(124, X_U32, suse(a)))); }
   else if o == O_FBITS { sdef(d, v1(124, X_F32, v1(113, X_U32, suse(a)))); }
   else if o <= O_MAX {

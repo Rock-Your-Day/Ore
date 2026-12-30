@@ -91,7 +91,7 @@ def run(code, name, push, mem):
             elif op == 169: c, x, y = g(a[2]), g(a[3]), g(a[4]); v[a[1]] = tuple(p if q else r for q, p, r in zip(c, x, y)) if isinstance(c, tuple) else x if c else y
             elif op == 80: v[a[1]] = tuple(g(i) for i in a[2:])
             elif op == 81: v[a[1]] = g(a[2])[a[3]]
-            elif op == 110: v[a[1]] = int(g(a[2])) & M[64]
+            elif op == 110: x = g(a[2]); v[a[1]] = int(x) & M[64] if abs(x) < 2.0 ** 63 else 0x1234567  # undefined
             elif op == 111: v[a[1]] = i2f(sg(g(a[2])))
             elif op == 113: v[a[1]] = g(a[2]) & M[ty[a[0]][1]]
             elif op == 114: v[a[1]] = None; src = [t for t in (8, 32) if any(o2 == 61 and r[1] == a[2] and ty[r[0]][1] == t for o2, r in code)][0]; v[a[1]] = sg(g(a[2]), src) & M[64]
