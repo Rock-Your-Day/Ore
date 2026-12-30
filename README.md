@@ -4,18 +4,22 @@ A programming language built from nothing, for AI to write.
 
 There is no C, no LLVM, no assembler and no library underneath. The chain starts with 226 bytes of
 machine code, written out by hand in hex with every byte explained, and ends with a compiler
-written in Ore that compiles itself. The same source runs on Intel/AMD and ARM processors, on Linux
-or as a bootable image with no operating system, and its kernels run on GPUs.
+written in Ore that compiles itself. The same source runs on Intel/AMD, ARM and RISC-V processors, on Linux and Windows, as
+WebAssembly, or as a bootable image with no operating system, and its kernels run on GPUs.
 
 As proof that it does real work, this repository contains a small language model that was trained and runs in Ore, and
-a [server for open models](llm/README.md) such as Qwen3 1.7B: a web API and a chat page over HTTPS in one file of 340 KB,
+a [server for open models](llm/README.md) such as Qwen3 1.7B: a web API and a chat page over HTTPS in one file of 360 KB,
 which also starts as a virtual machine of its own, with no operating system in it.
 
 ```
-./bootstrap.sh                                    # build the compiler from the hex seed (under a second)
+./bootstrap.sh                                    # build the compiler from the hex seed (about a second)
 tools/ore run examples/hello.ore                  # compile and run
-tools/ore build -t "arm64 linux" -o out FILE...   # or "x86_avx512 linux", "x86_avx2 bare", "arm64 bare", "spirv"
+tools/ore build -t "arm64 linux" -o out FILE...   # or "riscv64 linux", "x86_sse2 windows", "wasm wasi", "arm64 bare", ...
 ```
+
+Every machine can build for every other one, with nothing to install; [all targets](docs/SPEC.md#targets-vectors-and-program-data).
+`./bootstrap.sh --hosts` also builds the compiler itself for ARM, RISC-V, Windows and as WebAssembly, which runs wherever Node does.
+Only `tools/ore`, the script that puts the files together, needs a Unix shell.
 
 Talk to the language model (it writes in the style of Shakespeare):
 
@@ -71,11 +75,16 @@ content and get only the permissions you approved.
 **Encryption from the ground up.** TLS 1.3 in 1,450 lines of Ore, down to the arithmetic. Browsers, curl, Go and Node
 can use it. **It has not been reviewed by outside experts**; see [Encryption](docs/SPEC.md#encryption) before you rely on it.
 
+**Fast plain loops.** The compiler turns loops into vector instructions, keeps matrix products in registers and removes checks that
+it can prove unnecessary. In [ten programs next to seven compilers and languages](bench/README.md#running-time) Ore is the fastest or level with the fastest in every one;
+in [eight that it was not tuned for](bench/README.md#programs-that-ore-was-not-tuned-for) it is level with C.
+
 **No operating system needed.** The same program, built for a `bare` target, is an image that a virtual machine starts
 directly, with its own memory protection, all cores, disks and TCP/IP.
 
-**Same answer everywhere.** The model produces the same bits on AVX-512, AVX2 and ARM64, and writes the
-same text with no operating system.
+**Same answer everywhere.** A program prints the same on every target, to the last bit of every float; C and Go do not promise
+that. The language model gives identical bits on nine targets, among them RISC-V, WebAssembly and Windows, and writes the same text
+with no operating system.
 
 ## How Ore differs from other languages
 
@@ -115,6 +124,7 @@ squares`. If the loop body changed another element, it would not compile either.
 | Several cores | `parallel` blocks over data | threads and locks | threads, locks, channels, async | goroutines and channels | processes, threads |
 | Building blocks | functions, structs, enums, generics | functions, structs, macros | also traits, closures, macros | also interfaces, closures | also classes and nearly anything else |
 | Code for graphics cards | the same language | extensions such as CUDA | separate projects | separate projects | separate projects |
+| Building for another system | `-t TARGET`; nothing to install | another compiler for each | a download for each, and often a C linker | set two variables | the program travels as it is, if Python is there |
 | Without an operating system | the same program, another target | with start code and drivers of your own | with start code and drivers of your own | separate projects | separate projects |
 | Where the compiler comes from | 226 bytes in this repository, in under a second | an older C compiler | an older Rust compiler and LLVM | an older Go compiler | a C compiler |
 | Libraries | a small one: text, maps, JSON, HTTP, TLS and little more | fifty years' worth | very many | very many | the most |
@@ -127,12 +137,15 @@ no error, only strange behaviour, often much later. Ore has no such undefined be
 refuses the mistake, or the program stops and names the line. In the [test of 17 mistakes](bench/README.md#mistakes), nine go
 unnoticed in C and three in Ore.
 
-The price is speed in plain loops. Across ten programs Ore takes 1.6 times as long as gcc, whose optimizer has grown for decades.
-The gap is small in ordinary number loops (3 to 26%) and large where gcc finds vector instructions
-or replaces a division (3 to 5 times). In
-return Ore compiles faster, starts faster, and does not need a C library.
+Speed is no longer the price. Over [ten programs](bench/README.md#running-time) Ore needs 55% of gcc's time, because its compiler finds vector instructions
+in more places and its library sorts faster; half of them are ties. On eight programs it was not tuned for it needs 107%: behind where bytes are added up in
+bulk and where an interpreter jumps between many cases, close to gcc or ahead elsewhere. Ore also starts faster and does not need a C library. For
+the hardest inner loops, C lets you choose every instruction, and hand-tuned libraries such as OpenBLAS are still ahead.
 
-*Take C* for existing C code, for small chips Ore does not support, or to get the last bit of speed out of plain loops.
+A C program can behave differently on another machine: `long` has another size, and `a * b + c` may be rounded once or twice. In our
+[test](bench/README.md#portability) three of eleven programs went wrong as WebAssembly and one each on Windows, ARM and RISC-V. In Ore none did.
+
+*Take C* for existing C code, for systems and small chips Ore does not support, or for control over every instruction.
 
 ### Next to Rust
 
@@ -145,32 +158,34 @@ Rust is the closest relative: both find memory mistakes and data races when comp
 - **Permissions.** Rust's types say nothing about what a function does to the outside. A library you add may read your files. In Ore
   it cannot unless you approve it, and `main` lists everything the program can do.
 - **One way to write things.** Ore has no traits, macros, closures, operator overloading or async, and works out no types. Programs are
-  about 10% longer and each line can be understood by itself, by a person or by an AI with the 33 KB specification.
+  about 10% longer and each line can be understood by itself, by a person or by an AI with the 35 KB specification.
 - **Parallel work is simpler and more limited.** `parallel` blocks give the same result on any number of cores, with no locks to get wrong.
   But there are no background threads and no channels, so a server for thousands of slow connections is a job for Rust.
 - **Trust in the compiler.** Rust's compiler is built with an older Rust compiler and LLVM. Ore's grows from 226 bytes that you can read.
+- **Building for other machines** needs nothing in Ore. In Rust it needs a download per target, and for some a linker from elsewhere. Rust in turn supports far more
+  systems, among them macOS, phones and small chips.
 
-Rust is faster: it takes about 60% of Ore's time over the ten programs. *Take Rust* for speed in general code, for large programs with
-many authors, for anything that needs libraries, and for encryption that has been reviewed.
+In the ten programs Ore takes 55% of Rust's time, in the eight it was not tuned for 114%: call it level, with exceptions both ways. *Take Rust* for large programs with
+many authors, for anything that needs libraries, for macOS and phones, and for encryption that has been reviewed.
 
 ### Next to Go
 
-Go is simple and quick to compile, as Ore is, and equally fast here: 1.5 times C against Ore's 1.6. Go frees memory with a garbage collector, which
-makes writing easier and costs memory and a little time. Go lets data races, ignored errors, unclosed files and forgotten cases pass; Ore refuses
+Go is simple, quick to compile and easy to build for other systems, as Ore is. In the ten programs it takes 2.7 times as long. Go frees memory with a garbage
+collector, which makes writing easier and costs memory and a little time. Go lets data races, ignored errors, unclosed files and forgotten cases pass; Ore refuses
 all four. A web server in Go takes 13 MB where Ore's takes 0.6.
 
 *Take Go* for network services: thousands of connections at once, HTTP/2, databases, and a library that is proven in daily use.
 
 ### Next to Java and JavaScript
 
-Both compile while the program runs, so they need time to start (22 to 35 ms against 0.3) and a runtime of over 100 MB. In long runs
+Both compile while the program runs, so they need time to start (22 to 37 ms against 0.3) and a runtime of over 100 MB. In long runs
 that matters less. JavaScript lets most mistakes pass: eleven of 17.
 
 *Take them* for web pages, phones, and wherever their frameworks do the work.
 
 ### Next to Python
 
-Python is the shortest to write: the ten programs have a third fewer characters. It is also about 24 times slower than Ore in plain
+Python is the shortest to write: the ten programs have a third fewer characters. It is also about 70 times slower than Ore in plain
 code, and finds mistakes only when the line runs. With NumPy or PyTorch the heavy work happens in C, and it is as
 fast as C.
 
@@ -184,11 +199,12 @@ Those languages have been used by very many people for years. Ore is new and unp
 
 **[All benchmarks, how they were made, and why Ore wins or loses](bench/README.md)**
 
-The same ten programs in seven languages, on one machine:
+The same ten programs in seven languages, on one machine. Ore's optimizer was built with these ten in view, so also look at
+[the eight it had not seen](bench/README.md#programs-that-ore-was-not-tuned-for):
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/charts/speed-dark.svg">
-  <img alt="Running time of ten programs next to C: Rust 0.97, clang 1.10, Go 1.47, Ore 1.57, Java 1.82, JavaScript 2.25, Python 37" src="bench/charts/speed-light.svg">
+  <img alt="Running time of ten programs next to C: Ore 0.55, Rust 0.98, clang 1.12, Go 1.49, Java 1.81, JavaScript 2.25, Python 37" src="bench/charts/speed-light.svg">
 </picture>
 
 The same 17 mistakes in every language:
@@ -200,29 +216,33 @@ The same 17 mistakes in every language:
 
 | | Ore | next to it |
 |---|---:|---|
-| Smallest program: start to end | 0.3 ms | C 0.8, Go 0.8, Rust 0.9, Python 13, JavaScript 22, Java 35 |
+| Ten programs, C (gcc) = 1 | 0.55 | Rust 0.98, clang 1.12, Go 1.49 |
+| Eight programs the optimizer had not seen, C (gcc) = 1 | 1.07 | Rust 0.94, clang 1.32 |
+| Eleven programs on seven kinds of machines: right answers, of 77 | 75 | Rust 54, Go 53, C 49 |
+| Smallest program: start to end | 0.3 ms | C 0.7, Go 0.8, Rust 1.0, Python 12, JavaScript 22, Java 37 |
 | ... size, with nothing else needed | 24 KB | Go 1,480 KB; C 690 KB with its library inside |
-| Product of two 2000 x 2000 matrices, four cores | 427 billion operations/s | OpenBLAS 617, expert C 456 |
-| Qwen3 1.7B, reading a prompt | 321-330 tokens/s | llama.cpp 178-231 |
-| Qwen3 1.7B, writing | 19 tokens/s | llama.cpp 21-23 |
-| Web server, a new connection for each request | 52,000/s | nginx 92,000, Go 43,000, JavaScript 22,000 |
-| Encryption (ChaCha20-Poly1305), one core | 693 MB/s | OpenSSL 2,474 |
+| Product of two 2000 x 2000 matrices, four cores | 559 billion operations/s | OpenBLAS 715, expert C 535 |
+| Qwen3 1.7B, reading a prompt | 462-471 tokens/s | llama.cpp 290-304 |
+| Qwen3 1.7B, writing | 24 tokens/s | llama.cpp 30 |
+| Web server, a new connection for each request | 58,000/s | nginx 96,000, Go 46,000, JavaScript 20,000 |
+| Encryption (ChaCha20-Poly1305), one core | 870 MB/s | OpenSSL 3,808 |
 
 Language model, 1.8 million parameters:
 
-- Training takes 155 to 170 ms per step on four cores and 469 on one: the full 4,000 steps take about 12
-  minutes instead of 35. Both gave the same 7.4 MB of weights, bit for bit.
+- Training takes about 126 ms per step on four cores and 364 on one: the full 4,000 steps take about 9
+  minutes instead of 24. The 7.4 MB of weights are the same, bit for bit, on one core and on four, and also with the compiler
+  from before it had an optimizer.
 - It started from random numbers and learned from 1 MB of Shakespeare. Loss on text it never saw fell
   from 1.98 at step 500 to 1.50. Its gradients match a separate 64-bit implementation to about 7
   digits, and its output probabilities to 0.000003.
-- Writing text, one token at a time on one core, median of three runs: Ore 3,200 tokens per second, C with gcc
-  3,500, C with clang 3,100. The runs vary by more than these differences: call it a tie. A later run gave 3,720, 3,820 and 3,440.
+- Writing text, one token at a time on one core, median of three runs: Ore 3,900 tokens per second, C with gcc
+  4,000, C with clang 3,600: a tie.
 
 | | |
 |---|---|
-| Compiler | 8,300 lines of Ore; 872 KB; compiles itself in 39 ms |
-| Web server with HTTPS | 105 lines of Ore on top of the library; 160 KB; needs nothing but the Linux kernel |
-| Model server with HTTPS, API and chat page | 340 KB; as a bootable x86 image 385 KB |
+| Compiler | 14,500 lines of Ore; 1.6 MB; compiles itself in 0.35 seconds |
+| Web server with HTTPS | 105 lines of Ore on top of the library; 164 KB; needs nothing but the Linux kernel |
+| Model server with HTTPS, API and chat page | 356 KB; as a bootable x86 image 416 KB |
 | Bootable "hello" image | 28 KB |
 | Bootable language model | 7.4 MB, nearly all of it weights; 256 MB virtual machine |
 
@@ -231,10 +251,13 @@ Language model, 1.8 million parameters:
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | every test program on five targets, using QEMU for ARM and for the bootable images |
+| `tests/run.py` | every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
+| `tests/wasm.py`, `tests/windows.py` | files, arguments and permissions of WebAssembly and Windows programs; what a program may not do it does not import |
 | `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
+| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations), compared with a compiler without it |
 | `tests/floats.py`, `literals.py`, `math64.py`, `json_text.py` | numbers and texts against Python |
 | `tests/lock.py`, `tests/packages.py` | what a program gave up stays closed, checked call by call; changed or greedy packages are refused |
 | `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |
@@ -249,13 +272,13 @@ Language model, 1.8 million parameters:
 | `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `tests/docs.py` | compiles every example in the specification |
-| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py` | speed, mistakes and web servers next to six other languages; `bench/report.py` turns the results into tables and charts |
+| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
 
 Plain `./bootstrap.sh` needs only a shell and basic file tools. The checks above use Python, QEMU,
 Vulkan or a C compiler as measuring instruments; none of them is part of Ore.
 
-To train the model again (about 12 minutes on four cores). The full run gave the same file, bit for bit,
+To train the model again (about 9 minutes on four cores). The full run gave the same file, bit for bit,
 on one core and on four; a 40-step run did so on AVX-512 and AVX2 as well:
 
 ```
@@ -266,8 +289,10 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 ## What it does not do yet
 
-- **The compiler does not optimize much.** It reads a program once: no vector instructions of its own, no shift for a division
-  by 2. Plain number loops can take 2 to 5 times as long as with gcc.
+- **There is no target for macOS, iPhones, Android or the BSDs**, because none could be tested here. WebAssembly programs run there in a browser
+  or in Node, on one core and without a network.
+- **The optimizer is young.** It is at its best with loops over numbers. Arithmetic on bytes is not turned into vectors, a `match` with many cases is a
+  row of comparisons, and there is much that gcc and LLVM know and it does not.
 - **It cannot call C libraries**, and whole numbers that grow too large wrap around without an error.
 - **No real GPU has run it.** Kernels were checked with the Khronos validator, a strict interpreter
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
@@ -275,7 +300,7 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 - **The encryption has had no outside review.** The tests above are ours. Keep a proven server in front of
   anything that matters until specialists have looked at it. It has no certificate authorities: a program that calls a
   server has to know its key, so it cannot talk to arbitrary web sites.
-- **ARM and bootable images were run in QEMU, not on hardware.** The entry point and devices that Firecracker
+- **ARM, RISC-V and bootable images were run in QEMU and Windows programs in Wine, not on real machines.** The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was
   written on cannot start one. On ARM, Firecracker wants another image format. AVX-512 and AMX images could not be tried either.
 - **Bootable images are simple.** One fixed IPv4 address, TCP only, 64 connections, disks read only, no name lookup.
@@ -297,4 +322,5 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 `boot/` seed, assembler and small compiler · `compiler/` the compiler, in Ore · `lib/` runtime and
 libraries, in Ore · `lm/` the small language model and its training · `llm/` server for open models · `bench/` [benchmarks](bench/README.md) against other languages · `tests/` ·
-`tools/ore` build script
+`tools/ore` build script, `tools/wasm.mjs` runs WebAssembly programs in Node or a browser ·
+[`CLAUDE.md`](CLAUDE.md) guide for an AI that works on this repository

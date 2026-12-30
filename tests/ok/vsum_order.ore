@@ -1,6 +1,7 @@
 //= 1.0 2.0
 // four lanes at a time, vsum adds in the same order on every target; the values make the order visible
 fn sum4[a](x: [f32]@a) -> f32 {
+  if VL < 4 { return (x[0] + x[2]) + (x[1] + x[3]); }
   region t { let y: [f32]@t = new(t, [f32], 64); for i in 0..4 { y[i] = x[i]; } return vsum(vload(y, 0)); }
 }
 global A: [f32: 4] = [100000000.0, 1.0, -100000000.0, 0.0];

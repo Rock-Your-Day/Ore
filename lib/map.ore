@@ -2,30 +2,34 @@
 // Map[K, V]: values found by key. Keys are numbers, bools, text or structs of those. Entries keep the
 // order in which they were added: for i in 0..size(m) { key_at(m, i) ... value_at(m, i) }.
 // Text keys are not copied: they must live in the region of the map; use copied(r, text) for others.
-struct Map[K: type, V: type]@r { slots: list [i64]@r, keys: list [K]@r, vals: list [V]@r }
+struct Map[K: type, V: type]@r { slots: list [u32]@r, keys: list [K]@r, vals: list [V]@r }
 
 fn new_map[K: type, V: type](r: region) -> Map[K, V]@r {
-  return Map(new(r, list [i64]), new(r, list [K]), new(r, list [V]));
+  return Map(new(r, list [u32]), new(r, list [K]), new(r, list [V]));
 }
 fn size[K: type, V: type, r](m: Map[K, V]@r) -> i64 { return len(m.keys); }
 fn key_at[K: type, V: type, r](m: Map[K, V]@r, i: i64) -> K { return m.keys[i]; }
 fn value_at[K: type, V: type, r](m: Map[K, V]@r, i: i64) -> V { return m.vals[i]; }
-// A slot holds 1 + the entry's position, with 32 bits of its hash above; 0 is free.
+// The number of slots is a power of 2 and at least twice the number of entries. A slot holds 1 + the entry's position in
+// the lower bits, as many as the place of a slot has, and bits of its hash above; 0 is free.
+fn map_mark[r](s: [u32]@r, h: i64) -> i64 { return lshr(h, 32) & (((1 << 32) - len(s))); }
 fn map_slot[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q, h: i64) -> i64 {
   // the slot of k, or the free slot where it belongs
-  let mask: i64 = len(m.slots) - 1;
-  var i: i64 = h & mask;
+  let s: [u32]@r = flat(m.slots);
+  let keys: [K]@r = flat(m.keys);
+  let mark: i64 = map_mark(s, h);
+  var i: i64 = h & (len(s) - 1);
   while true {
-    let s: i64 = m.slots[i & mask];
-    if s == 0 { return i & mask; }
-    if (s >> 32) == (h >> 32) { if equal(m.keys[(s & 4294967295) - 1], k) { return i & mask; } }
-    i = i + 1;
+    let e: i64 = s[i];
+    if e == 0 { return i; }
+    if (e ^ mark) < len(s) { if equal(keys[(e ^ mark) - 1], k) { return i; } }
+    i = (i + 1) & (len(s) - 1);
   }
 }
 // Position of the entry with key k, or -1.
 fn index_of[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> i64 {
   if len(m.keys) == 0 { return -1; }
-  return (m.slots[map_slot(m, k, hash(k))] & 4294967295) - 1;
+  return (m.slots[map_slot(m, k, hash(k))] & (len(m.slots) - 1)) - 1;
 }
 fn has[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> bool { return index_of(m, k) >= 0; }
 fn get[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> Option[V]@r {
@@ -39,21 +43,36 @@ fn get_or[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q, other: V) -> V {
   return m.vals[i];
 }
 // Adds an entry or replaces the value of the one that is there.
-fn put[K: type, V: type, r](m: Map[K, V]@r, k: K, v: V) {
-  let n: i64 = len(m.keys);
-  if ((n + 1) * 2) > len(m.slots) {
-    // twice the room; every entry finds its slot again
-    let c: i64 = max(16, len(m.slots) * 2);
-    resize(m.slots, 0);
-    resize(m.slots, c);
-    for i in 0..n { let h: i64 = hash(m.keys[i]); m.slots[map_free(m, h)] = ((h >> 32) << 32) | (i + 1); }
-  }
+fn put[K: type, V: type, r](m: Map[K, V]@r, k: K, v: V) { m.vals[map_place(m, k, v)] = v; }
+// Adds n to the number stored under k, or stores n if there is none.
+fn add_to[K: type, r](m: Map[K, i64]@r, k: K, n: i64) { let i: i64 = map_place(m, k, 0); m.vals[i] = m.vals[i] + n; }
+fn map_place[K: type, V: type, r](m: Map[K, V]@r, k: K, v: V) -> i64 {
+  // the position of the entry with key k; if there is none it is added, with value v
+  if ((len(m.keys) + 1) * 2) > len(m.slots) { map_more(m); }
   let h: i64 = hash(k);
-  let s: i64 = map_slot(m, k, h);
-  if m.slots[s] != 0 { m.vals[(m.slots[s] & 4294967295) - 1] = v; return; }
-  m.slots[s] = ((h >> 32) << 32) | (n + 1);
+  let s: [u32]@r = flat(m.slots);
+  let keys: [K]@r = flat(m.keys);
+  let mark: i64 = map_mark(s, h);
+  var i: i64 = h & (len(s) - 1);
+  while true {
+    let e: i64 = s[i];
+    if e == 0 { break; }
+    if (e ^ mark) < len(s) { if equal(keys[(e ^ mark) - 1], k) { return (e ^ mark) - 1; } }
+    i = (i + 1) & (len(s) - 1);
+  }
+  let n: i64 = len(m.keys);
+  s[i] = mark | (n + 1);
   push(m.keys, k);
   push(m.vals, v);
+  return n;
+}
+fn map_more[K: type, V: type, r](m: Map[K, V]@r) {
+  // twice the room; every entry finds its slot again
+  let c: i64 = max(16, len(m.slots) * 2);
+  assert(c <= (1 << 32));
+  resize(m.slots, 0);
+  resize(m.slots, c);
+  for i in 0..len(m.keys) { let h: i64 = hash(m.keys[i]); m.slots[map_free(m, h)] = map_mark(flat(m.slots), h) | (i + 1); }
 }
 fn map_free[K: type, V: type, r](m: Map[K, V]@r, h: i64) -> i64 {
   let mask: i64 = len(m.slots) - 1;
@@ -69,13 +88,13 @@ fn remove[K: type, V: type, Q: type, r](m: Map[K, V]@r, k: Q) -> bool {
   let last: i64 = len(m.keys) - 1;
   if at != last {
     let s: i64 = map_slot(m, m.keys[last], hash(m.keys[last]));
-    m.slots[s] = ((m.slots[s] >> 32) << 32) | (at + 1);
+    m.slots[s] = (m.slots[s] - (last + 1)) + (at + 1);
   }
   // close the gap: move back every later entry that may not be found past a free slot
   var hole: i64 = map_slot(m, k, hash(k));
   var i: i64 = (hole + 1) & mask;
   while m.slots[i] != 0 {
-    let e: i64 = (m.slots[i] & 4294967295) - 1;
+    let e: i64 = (m.slots[i] & mask) - 1;
     var home: i64 = hash(k) & mask;
     if e != at { home = hash(m.keys[e]) & mask; } else { home = hash(m.keys[last]) & mask; }
     if ((i - home) & mask) >= ((i - hole) & mask) { m.slots[hole] = m.slots[i]; hole = i; }

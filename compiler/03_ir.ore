@@ -28,41 +28,53 @@ const O_SPLAT: i64 = 23;
 const O_VSUM: i64 = 24;
 const O_FMA: i64 = 25;     // d = a*b + c
 const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
-const O_MULHI: i64 = 27;   // upper half of the unsigned product
+const O_MULHI: i64 = 27;   // upper half of the product, unsigned or, with K = 1, signed
 const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
-const O_LASTPURE: i64 = 28;
-const O_ST: i64 = 30;      // mem[a + b*scale + disp] = c
-const O_LABEL: i64 = 31;   // K = label
-const O_BR: i64 = 32;      // K = label
-const O_BRC: i64 = 33;     // if a cc b goto K; cc in D (+8 = negated float test)
-const O_LOOP: i64 = 34;    // K = head label, D = end label, B = continue label
-const O_ENDL: i64 = 35;    // end of loop, K = head label
-const O_TRC: i64 = 36;     // trap if a cc b; cc in D, trap kind in K
-const O_TRAP: i64 = 37;
-const O_PARAM: i64 = 38;   // d = incoming slot K; slots 0 and 1 are registers
-const O_ARG: i64 = 39;     // outgoing slot K = a; only other O_ARG may stand between this and the call
-const O_CALL: i64 = 40;    // K = function
-const O_GETR: i64 = 41;    // d = result part K; parts from 2 on use the argument slots K - 2
-const O_RETV: i64 = 42;    // result part K = a
-const O_RET: i64 = 43;
-const O_SYS: i64 = 44;     // d = system call, arguments in outgoing slots
-const O_OUTB: i64 = 45;    // port a = b
-const O_INB: i64 = 46;     // d = port a
-const O_TCFG: i64 = 47;    // AMX
-const O_TZERO: i64 = 48;
-const O_TLOAD: i64 = 49;   // tile K, address a, stride b
-const O_TSTORE: i64 = 50;
-const O_TDP: i64 = 51;     // K = d*64 + a*8 + b
-const O_TREL: i64 = 52;
-const O_IF: i64 = 53;      // structured-if marker, K = merge label
-const O_FADR: i64 = 54;    // d = address of function K
-const O_CALLI: i64 = 55;   // call the function at address a
-const O_XADD: i64 = 56;    // atomic: d = mem[a], mem[a] += b
-const O_XCHG: i64 = 57;    // atomic: d = mem[a], mem[a] = b
-const O_PAUSE: i64 = 58;   // waiting for another core
-const O_SP: i64 = 59;      // d = stack pointer
-const O_VDOT: i64 = 61;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
-const O_SARG: i64 = 60;    // outgoing slot K = a for a system call, always in memory
+const O_VX: i64 = 29;      // operation K & 255 on lanes, see 06_vec
+const O_COUNT: i64 = 30;   // bits of a: 0 zeros below the lowest 1, 1 zeros above the highest 1, 2 ones;
+                            // 3, 4: the lower 4 bytes or all 8 in the opposite order
+const O_LASTPURE: i64 = 30;
+const O_ST: i64 = 31;      // mem[a + b*scale + disp] = c
+const O_LABEL: i64 = 32;   // K = label
+const O_BR: i64 = 33;      // K = label
+const O_BRC: i64 = 34;     // if a cc b goto K; cc in D (+8 = negated float test)
+const O_LOOP: i64 = 35;    // K = head label, D = end label, B = continue label
+const O_ENDL: i64 = 36;    // end of loop, K = head label
+const O_TRC: i64 = 37;     // trap if a cc b; cc in D, trap kind in K
+const O_TRAP: i64 = 38;
+const O_PARAM: i64 = 39;   // d = incoming slot K, see 09_calls.ore
+const O_ARG: i64 = 40;     // outgoing slot K = a; only other O_ARG may stand between this and the call
+const O_CALL: i64 = 41;    // K = function
+const O_GETR: i64 = 42;    // d = result part K
+const O_RETV: i64 = 43;    // result part K = a
+const O_RET: i64 = 44;
+const O_SYS: i64 = 45;     // d = system call, arguments in outgoing slots
+const O_OUTB: i64 = 46;    // port a = b
+const O_INB: i64 = 47;     // d = port a
+const O_TCFG: i64 = 48;    // AMX
+const O_TZERO: i64 = 49;
+const O_TLOAD: i64 = 50;   // tile K, address a, stride b
+const O_TSTORE: i64 = 51;
+const O_TDP: i64 = 52;     // K = d*64 + a*8 + b
+const O_TREL: i64 = 53;
+const O_IF: i64 = 54;      // structured-if marker, K = merge label
+const O_FADR: i64 = 55;    // d = address of function K
+const O_CALLI: i64 = 56;   // call the function at address a
+const O_XADD: i64 = 57;    // atomic: d = mem[a], mem[a] += b
+const O_XCHG: i64 = 58;    // atomic: d = mem[a], mem[a] = b
+const O_PAUSE: i64 = 59;   // waiting for another core
+const O_SP: i64 = 60;      // d = stack pointer
+const O_VDOT: i64 = 62;    // d = sums of byte products as f32 lanes: K groups at a (u8) times 4 bytes at b (i8) each
+const O_SARG: i64 = 61;    // outgoing slot K = a for a system call, always in memory
+
+// the following only come from the vector stage; T + 64 = only the lanes in mask register 1
+const O_WLD: i64 = 63;     // d = lanes from mem[a + b*scale + disp], elements of type T
+const O_WST: i64 = 64;     // the reverse, from c
+const O_VSEL: i64 = 65;    // d = a in the lanes of mask 1, else b
+const O_VCMP: i64 = 66;    // mask 7 = lanes of mask 1 with a cc b; cc in D as for O_BRC
+const O_KOP: i64 = 67;     // K = operation*512 + d*64 + a*8 + b on mask registers
+const O_KTAIL: i64 = 68;   // mask 1 = the first a of K lanes
+const O_KBR: i64 = 69;     // goto K if mask 1 is empty (D = 0) or not (D = 1)
 
 const C_EQ: i64 = 0;       // condition codes; c ^ 1 negates
 const C_NE: i64 = 1;
@@ -96,7 +108,7 @@ global IF: [i64: 60000];   // function it was written in
 global NI: i64;
 
 const INF: i64 = 4611686018427387904;
-global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64
+global VC: [i64: 40000];   // class: 0 integer, 1 f32, 2 vf32, 3 f64, 4 vector of f64 or i64
 global VK: [i64: 40000];   // 1 = constant (value in VLO)
 global VLO: [i64: 40000];  // proven range, inclusive
 global VHI: [i64: 40000];
@@ -209,7 +221,7 @@ fn emit(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64) {
 global INL: i64;           // depth of inlined functions
 fn wrong(code: i64, kind: i64) {
   if NOEMIT > 0 { return; }
-  if INL == 0 { fail(code); }
+  if (INL + UNR) == 0 { fail(code); }
   emit(O_TRAP, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kind);
 }
 fn setlab(l: i64) { emit(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, l); }
@@ -298,6 +310,64 @@ fn setrange(r: i64, lo: i64, hi: i64) {
   if (lo > (0 - INF)) && (lo < INF) { VLO[r] = lo; } else { VLO[r] = 0 - INF; }
   if (hi > (0 - INF)) && (hi < INF) { VHI[r] = hi; } else { VHI[r] = INF; }
 }
+// Multiplier and shift that divide by d > 2: the quotient of x is the upper half of x * DMG, shifted right by DSH, for
+// x >= 0; one more for x < 0. DMG stands for a number above 2^63 where it is negative. After "Hacker's Delight".
+global DMG: i64;
+global DSH: i64;
+fn magic(d: i64) {
+  let big: i64 = 9223372036854775807;
+  let most: i64 = big - (((big % d) + 1) % d);       // the largest x with x % d == d - 1
+  var p: i64 = 0;
+  // 2^(63 + p) = q1 * most + r1 = q2 * d + r2
+  var q1: i64 = big / most;
+  var r1: i64 = (big % most) + 1;
+  if r1 == most { q1 = q1 + 1; r1 = 0; }
+  var q2: i64 = big / d;
+  var r2: i64 = (big % d) + 1;
+  if r2 == d { q2 = q2 + 1; r2 = 0; }
+  var more: bool = 1 == 1;
+  while more {
+    p = p + 1;
+    q1 = q1 * 2;
+    if r1 >= (most - r1) { q1 = q1 + 1; r1 = r1 - (most - r1); } else { r1 = r1 * 2; }
+    q2 = q2 * 2;
+    if r2 >= (d - r2) { q2 = q2 + 1; r2 = r2 - (d - r2); } else { r2 = r2 * 2; }
+    more = (q1 >= 0) && ((q1 < (d - r2)) || ((q1 == (d - r2)) && (r1 == 0)));       // below 0: past 2^63
+  }
+  DMG = q2 + 1;
+  DSH = p - 1;
+}
+fn quotient(a: i64, k: i64) -> i64 {
+  // a / k for a constant k, without a division
+  var d: i64 = k;
+  if k < 0 { d = 0 - k; }
+  var q: i64 = a;
+  let n: i64 = log2(d);
+  if n > 0 {
+    // rounding towards zero: add d - 1 to negative numbers first
+    if VLO[a] < 0 {
+      var s: i64 = a;
+      if n > 1 { s = ibin(O_SHR, a, kc(63)); }
+      q = ibin(O_ADD, a, ibin(O_LSHR, s, kc(64 - n)));
+    }
+    q = ibin(O_SHR, q, kc(n));
+  }
+  else if d > 1 {
+    magic(d);
+    q = pure(O_MULHI, Y_I64, 0, a, kc(DMG), 0 - 1, 1);
+    if DMG < 0 { q = ibin(O_ADD, q, a); }
+    q = ibin(O_SHR, q, kc(DSH));
+    if VLO[a] < 0 { q = ibin(O_SUB, q, ibin(O_SHR, a, kc(63))); }
+  }
+  if k < 0 { q = ibin(O_SUB, kc(0), q); }
+  return q;
+}
+fn tighten(r: i64, lo: i64, hi: i64) {
+  // r is also known to be in this range
+  if VK[r] == 1 { return; }
+  if VLO[r] < lo { VLO[r] = lo; }
+  if VHI[r] > hi { VHI[r] = hi; }
+}
 // Integer binary operation with folding, strength reduction and range tracking.
 fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
   var o: i64 = o0;
@@ -334,7 +404,16 @@ fn ibin(o0: i64, a0: i64, b0: i64) -> i64 {
       else if o == O_REM { o = O_AND; b = kc(k - 1); }
     }
   }
-  else if (o == O_DIV) || (o == O_REM) {
+  if ((o == O_DIV) || (o == O_REM)) && ((VK[b] == 1) && ((ARCHV != 2) && (VLO[b] != (1 << 63)))) {
+    // by a constant
+    let k: i64 = VLO[b];
+    let q: i64 = quotient(a, k);
+    if o == O_DIV { if (VLO[a] >= 0) && ((k > 0) && (VHI[a] < INF)) { tighten(q, 0, VHI[a] / k); } return q; }
+    let m: i64 = ibin(O_SUB, a, ibin(O_MUL, q, kc(k)));
+    if k > 0 { if VLO[a] >= 0 { tighten(m, 0, k - 1); } else { tighten(m, 1 - k, k - 1); } }
+    return m;
+  }
+  if (VK[b] == 0) && ((o == O_DIV) || (o == O_REM)) {
     if VLO[b] <= 0 { emit(O_TRC, Y_I64, C_EQ, b, kc(0), 0 - 1, R_DIV); }
   }
   let r: i64 = pure(o, Y_I64, 0, a, b, 0 - 1, 0);

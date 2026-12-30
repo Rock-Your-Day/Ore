@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Programs on machines without an operating system: faults, sizes of machines, clock, disks, calls to
-other machines, idle time, encryption. Usage: machine.py [x86|arm ...]"""
+other machines, idle time, encryption. Usage: machine.py [x86|old|arm ...]"""
 import concurrent.futures as cf, ctypes, os, random, re, socket, ssl, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp()
 Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1",
      "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}
+Q["old"] = Q["x86"].replace("-cpu max", "-cpu core2duo"); TARGET = {"x86": "x86_avx2 bare", "old": "x86_sse2 bare", "arm": "arm64 bare"}        # an x86 processor of 2006
 END = " -display none -serial stdio -no-reboot -global virtio-mmio.force-legacy=false"
 NET = " -netdev user,id=n0{} -device virtio-net-device,netdev=n0"; IP = "ip=10.0.2.15::10.0.2.2:255.255.255.0 -- "
 bad = checks = 0; lock = threading.Lock()
@@ -14,7 +15,7 @@ def check(what, ok, seen=""):
         checks += 1
         if not ok: bad += 1; print("FAIL", what, repr(seen)[:400], flush=True)
 def build(a, name):
-    subprocess.run([root + "/tools/ore", "build", "-t", "x86_avx2 bare" if a == "x86" else "arm64 bare", "-o", f"{t}/{name}-{a}", f"{root}/tests/{'tls' if name == 'echo' else 'net'}/{name}.ore"], check=True)
+    subprocess.run([root + "/tools/ore", "build", "-t", TARGET[a], "-o", f"{t}/{name}-{a}", f"{root}/tests/{'tls' if name == 'echo' else 'net'}/{name}.ore"], check=True)
 def boot(a, name, line, more="-m 256 -smp 4"):
     try: r = subprocess.run((Q[a] + END + " " + more + f" -kernel {t}/{name}-{a}").split() + ["-append", line], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired as e: return f"no end after 30 seconds: {e.stdout}"
@@ -65,15 +66,15 @@ def secret(a, chance=True):
                 threading.Thread(target=lambda: c.sendall(b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)).start(); d = b""
                 while b := c.recv(1 << 20): d += b
             check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), len(d))
-        except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError), repr(e))
+        except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError) and v.poll() is None, repr(e))
     finally: v.kill(); v.wait()
 subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "30", "-keyout", t + "/key", "-out", t + "/crt"], check=True, capture_output=True)
 open(t + "/pem", "wb").write(open(t + "/key", "rb").read() + open(t + "/crt", "rb").read())
-which = sys.argv[1:] or ["x86", "arm"]
+which = sys.argv[1:] or ["x86", "old", "arm"]
 with cf.ThreadPoolExecutor(4) as ex:
     list(ex.map(lambda x: build(*x), [(a, n) for a in which for n in ("faults", "disk", "call", "web", "echo")]))
     jobs = [f for a in which for f in [lambda a=a, k=k: fault(a, k) for k in FAULT] + [lambda a=a, m=m: size(a, m) for m in ("-m 32 -smp 1", "-m 3000 -smp 32") + (("-m 256 -smp 12 -M gic-version=3",) if a == "arm" else ())] + [lambda a=a: disk(a), lambda a=a: call(a)]]
     for j in [ex.submit(f) for f in jobs]: j.result()
-for a in which: secret(a); secret(a, False); idle(a)
+for a in which: a == "old" or secret(a); secret(a, False); idle(a)          # the old one has no generator
 if "arm" in which: idle("arm", "-M gic-version=3")
 print(f"{checks} checks, {bad} failures"); sys.exit(bad > 0)

@@ -20,6 +20,11 @@ global MDP: i64;
 global SYSAD: i64;         // code offset of the system-call stub
 global CBASE: i64;         // address of code offset 0
 
+// Windows only, see 08_windows
+global WTHR: i64;           // code offset where new threads start; number 63 stands for its address
+global WLAST: i64;          // the function that is about to be called
+global IDATA: i64;          // address of the import table: for function n the 16 bytes at n * 16 hold where it is, and 0
+const IDSIZE: i64 = 8192;
 fn e1(b: i64) { CODE[CN0] = b; CN0 = CN0 + 1; }
 fn e2(a: i64, b: i64) { e1(a); e1(b); }
 fn e3(a: i64, b: i64, c: i64) { e1(a); e1(b); e1(c); }
@@ -59,17 +64,21 @@ fn modmem(reg: i64, n: i64) {
 fn hi(r: i64) -> i64 { if r < 0 { return 0; } return (r >> 3) & 1; }
 // Legacy encoding. w: 1 = 64-bit; two = 1 for the 0F map; force = REX needed for byte registers
 fn opr(w: i64, two0: i64, opc: i64, reg: i64, rm: i64) {
-  e1(((64 + (w * 8)) + (hi(reg) * 4)) + hi(rm));
+  let x: i64 = ((w * 8) + (hi(reg) * 4)) + hi(rm);
+  if ((x > 0) || (two0 == 1)) || ((opc & 1) == 0) { e1(64 + x); }       // an odd one works on no byte registers
   if two0 == 1 { e1(15); }
   e1(opc);
   e1((192 + ((reg & 7) * 8)) + (rm & 7));
 }
 fn opm(w: i64, two0: i64, opc: i64, reg: i64) {
-  e1((((64 + (w * 8)) + (hi(reg) * 4)) + (hi(MXR) * 2)) + hi(MBR));
+  let x: i64 = (((w * 8) + (hi(reg) * 4)) + (hi(MXR) * 2)) + hi(MBR);
+  if (x > 0) || ((opc & 1) == 0) { e1(64 + x); }        // odd ones work on no byte registers
   if two0 == 1 { e1(15); }
   e1(opc);
   modmem(reg, 1);
 }
+global EVM: i64;           // added to the last byte of the next EVEX prefixes: mask register, 128 = others become 0
+global EVF: i64;           // 1 = EVEX even where VEX would do
 // VEX/EVEX. ps = map*16 + W*8 + pp; l = 0 scalar, 1 256-bit, 2 512-bit. x, b = high register bits of rm
 fn vprefix(ps: i64, l: i64, reg: i64, v: i64, x: i64, b: i64, big: bool) {
   let map: i64 = ps >> 4;
@@ -81,23 +90,73 @@ fn vprefix(ps: i64, l: i64, reg: i64, v: i64, x: i64, b: i64, big: bool) {
     e1(98);
     e1((((nr * 128) + ((1 - x) * 64)) + ((1 - b) * 32)) + (((1 - ((reg >> 4) & 1)) * 16) + map));
     e1((((w * 128) + (nv0 * 8)) + 4) + pp);
-    e1((l * 32) + ((1 - ((v >> 4) & 1)) * 8));
+    e1(((l * 32) + ((1 - ((v >> 4) & 1)) * 8)) + EVM);
   }
+  else if ((map == 1) && (w == 0)) && ((x == 0) && (b == 0)) { e2(197, (nr * 128) + ((nv0 * 8) + ((l * 4) + pp))); }
   else {
     e1(196);
     e1(((nr * 128) + ((1 - x) * 64)) + (((1 - b) * 32) + map));
     e1(((w * 128) + (nv0 * 8)) + ((l * 4) + pp));
   }
 }
+// The same instructions as they were before VEX, for processors without AVX: the result takes the place of an operand.
+fn legacy(ps: i64, opc: i64, reg: i64, x: i64, b: i64) {
+  let pp: i64 = ps & 3;
+  if (ps >> 4) != 1 { fail(22); }
+  if pp == 1 { e1(102); } else if pp == 2 { e1(243); } else if pp == 3 { e1(242); }
+  var r: i64 = ((hi(reg) * 4) + (x * 2)) + b;
+  if ((opc == 42) || (opc == 44)) || ((opc == 110) || (opc == 126)) { r = r + (ps & 8); }
+  if r > 0 { e1(64 + r); }
+  e2(15, opc);
+}
+fn s2(ps: i64, opc: i64, reg: i64, rm: i64) {
+  legacy(ps, opc, reg, 0, hi(rm));
+  e1((192 + ((reg & 7) * 8)) + (rm & 7));
+}
+fn s3(ps: i64, opc: i64, reg: i64, v: i64, rm: i64) {
+  // reg = v op rm; register 15 is free for this
+  if (opc >= 113) && (opc <= 115) {
+    // shifts: the result is v, and reg says which one
+    if v != rm { s2(PS0, 40, v, rm); }
+    s2(ps, opc, reg, v);
+    return;
+  }
+  var y: i64 = rm;
+  var one: i64 = 0;                    // 1 = only one operand
+  if ((opc == 40) || (opc == 46)) || ((opc == 44) || (opc == 80)) { one = 1; }
+  if ((opc == 91) || (opc == 112)) || ((opc == 110) || (opc == 126)) { one = 1; }
+  if (opc == 81) && ((ps & 3) < 2) { one = 1; }
+  if (one == 0) && (reg != v) {
+    if (reg == rm) && (opc != 42) {
+      if ((opc == 88) || (opc == 89)) || ((opc == 254) || (opc == 239)) { s2(ps, opc, reg, v); return; }
+      s2(PS0, 40, 15, rm);
+      y = 15;
+    }
+    s2(PS0, 40, reg, v);
+  }
+  s2(ps, opc, reg, y);
+}
+fn wfree(ps: i64, opc: i64, big: bool) -> i64 {
+  // without the bit W where it means nothing: in the 0F map, for all but numbers from and to integer registers
+  if (big || ((ps >> 4) != 1)) || (((opc == 42) || (opc == 44)) || ((opc == 110) || (opc == 126))) { return ps; }
+  return ps & 23;
+}
 fn vr(ps: i64, l: i64, opc: i64, reg: i64, v: i64, rm: i64) {
-  let big: bool = ((l == 2) || (reg > 15)) || ((v > 15) || (rm > 15));
-  vprefix(ps, l, reg, v, (rm >> 4) & 1, (rm >> 3) & 1, big);
+  if VLV == 4 { s3(ps, opc, reg, v, rm); return; }
+  let big: bool = (((l == 2) || (reg > 15)) || ((v > 15) || (rm > 15))) || (EVF == 1);
+  vprefix(wfree(ps, opc, big), l, reg, v, (rm >> 4) & 1, (rm >> 3) & 1, big);
   e1(opc);
   e1((192 + ((reg & 7) * 8)) + (rm & 7));
 }
 fn vm(ps: i64, l: i64, opc: i64, reg: i64, v: i64, n: i64) {
-  let big: bool = (l == 2) || ((reg > 15) || (v > 15));
-  vprefix(ps, l, reg, v, hi(MXR), hi(MBR), big);
+  if VLV == 4 {
+    if ((opc >= 88) && (opc <= 95)) && (reg != v) { s2(PS0, 40, reg, v); }
+    legacy(ps, opc, reg, hi(MXR), hi(MBR));
+    modmem(reg, 1);
+    return;
+  }
+  let big: bool = ((l == 2) || (EVF == 1)) || ((reg > 15) || (v > 15));
+  vprefix(wfree(ps, opc, big), l, reg, v, hi(MXR), hi(MBR), big);
   e1(opc);
   if big { modmem(reg, n); } else { modmem(reg, 1); }
 }
@@ -135,11 +194,11 @@ fn rd(v: i64, s: i64) -> i64 {
 }
 fn done(v: i64, r: i64) { if VLOC[v] >= 100 { slot(v); opm(1, 0, 137, r); } }
 // Float operands; l = vector length code of the class
-fn vl(c: i64) -> i64 { if c != 2 { return 0; } if VLV == 16 { return 2; } return 1; }
-fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } return PS0; }
+fn vl(c: i64) -> i64 { if (c != 2) && (c != 4) { return 0; } if VLV == 16 { return 2; } if VLV == 4 { return 0; } return 1; }
+fn fps(c: i64) -> i64 { if c == 1 { return PSF3; } if c == 3 { return PSF2; } if c >= 4 { return PS66 + 8; } return PS0; }
 fn fmovr(d: i64, a: i64, c: i64) { if d != a { vr(PS0, vl(c), 40, d, 0, a); } }
 fn fconst(s: i64, b: i64, c: i64) {
-  if b == 0 { vr(PS0, 0, 87, s & 7, s & 7, s & 7); if s > 7 { fail(22); } }
+  if (b == 0) && (s < 8) { vr(PS0, 0, 87, s, s, s); }
   else { movi(0, b); if c == 3 { vr(PS66 + 8, 0, 110, s, 0, 0); } else { vr(PS66, 0, 110, s, 0, 0); } }
 }
 fn rf(v: i64, s: i64) -> i64 {
@@ -148,7 +207,7 @@ fn rf(v: i64, s: i64) -> i64 {
   if VLOC[v] >= 100 { slot(v); vm(fps(c), vl(c), 16, s, 0, esize0(c)); return s; }
   return VLOC[v] - 32;
 }
-fn esize0(c: i64) -> i64 { if c == 1 { return 4; } if c == 3 { return 8; } return VLV * 4; }
+fn esize0(c: i64) -> i64 { if c == 1 { return 4; } if c == 3 { return 8; } if c == 5 { return 16; } return VLV * 4; }
 fn rfd(v: i64, s: i64) -> i64 {
   if (VLOC[v] >= 100) || (VLOC[v] < 0) { return s; }
   return VLOC[v] - 32;
@@ -179,39 +238,90 @@ fn mem(a: i64, b: i64, k: i64) {
   MDP = d;
 }
 
+fn needs(a: i64, b: i64, k: i64) -> i64 {
+  // the registers that mem may change: 1 = rax, 2 = rcx, 3 = both
+  let d: i64 = k >> 4;
+  var n: i64 = 0;
+  if VK[a] == 1 { if no(small(VLO[a] + d)) || ((VLO[a] + d) < 0) { n = 1; } }
+  else { if no(small(d)) { n = 3; } else if VLOC[a] >= 100 { n = 1; } }
+  if b >= 0 { if (VK[b] == 1) || (VLOC[b] >= 100) { n = n | 2; } }
+  return n;
+}
+fn operand(i: i64, q: i64, a: i64) -> bool {
+  // Instruction i reads its second operand from memory: puts operand a into q and sets up the address, or, if q is part
+  // of the address, puts the second operand into rcx and returns false.
+  mem(IX[i], IY[i], IZ[i]);
+  if (q == MBR) || (q == MXR) { opm(OPW, 0, 139, 1); return 1 == 0; }
+  if VK[a] == 0 { if VLOC[a] < 100 { movr(q, VLOC[a]); return 1 == 1; } }
+  let b: i64 = MBR; let x: i64 = MXR; let c: i64 = MSC; let d: i64 = MDP;
+  rto(q, a);
+  MBR = b; MXR = x; MSC = c; MDP = d;
+  return 1 == 1;
+}
+fn frommem(i: i64, d: i64, a: i64) {
+  // d = a op memory
+  let o: i64 = IO[i];
+  let q: i64 = rd(d, 0);
+  var c: i64 = 3;
+  if o == O_SUB { c = 43; }
+  if o == O_AND { c = 35; }
+  if o == O_OR { c = 11; }
+  if o == O_XOR { c = 51; }
+  if operand(i, q, a) { if o == O_MUL { opm(OPW, 1, 175, q); } else { opm(OPW, 0, c, q); } }
+  else {
+    let x: i64 = ri(a, 0);
+    if q == x { if o == O_MUL { opr(OPW, 1, 175, q, 1); } else { opr(OPW, 0, c, q, 1); } }
+    else {
+      // q is free once the address has been used
+      movr(q, x);
+      if o == O_MUL { opr(OPW, 1, 175, q, 1); } else { opr(OPW, 0, c, q, 1); }
+    }
+  }
+  done(d, q);
+}
+global OPW: i64;           // 0 = only the lower 32 bits count, the upper ones become 0
 fn alu(opc: i64, ext: i64, d: i64, a: i64, b: i64, comm: bool) {
   // d = a op b; opc is the "op rm, reg" form, ext the /digit of the immediate form
+  if (comm && (VK[a] == 1)) && (VK[b] == 0) { alu(opc, ext, d, b, a, comm); return; }
   let q: i64 = rd(d, 0);
   if VK[b] == 1 {
     if small(VLO[b]) {
       rto(q, a);
       let k: i64 = VLO[b];
-      if (k >= (0 - 128)) && (k < 128) { opr(1, 0, 131, ext, q); e1(k & 255); }
-      else { opr(1, 0, 129, ext, q); e4(k); }
+      if (k >= (0 - 128)) && (k < 128) { opr(OPW, 0, 131, ext, q); e1(k & 255); }
+      else { opr(OPW, 0, 129, ext, q); e4(k); }
       done(d, q);
+      setflags(d, q, ext);
       return;
     }
   }
+  if VK[b] == 0 { if VLOC[b] >= 100 { rto(q, a); slot(b); opm(OPW, 0, opc + 2, q); done(d, q); setflags(d, q, ext); return; } }
   let y: i64 = ri(b, 1);
   let x: i64 = ri(a, 0);
   if q == y {
-    if comm { opr(1, 0, opc, x, q); done(d, q); return; }
+    if comm { opr(OPW, 0, opc, x, q); done(d, q); setflags(d, q, ext); return; }
     movr(0, x);
-    opr(1, 0, opc, y, 0);
+    opr(OPW, 0, opc, y, 0);
     movr(q, 0);
     done(d, q);
     return;
   }
   movr(q, x);
-  opr(1, 0, opc, y, q);
+  opr(OPW, 0, opc, y, q);
   done(d, q);
+  setflags(d, q, ext);
+}
+fn setflags(d: i64, q: i64, ext: i64) {
+  // the flags now tell about q. After a sum or difference that may overflow, and for 32 bits, only whether it is 0
+  if VLOC[d] != q { return; }
+  if ((ext == 0) || (ext == 5)) || (OPW == 0) { flags(q, 1); } else { flags(q, 0); }
 }
 fn addop(d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
   if VK[b] == 1 {
     if small(VLO[b]) && (VLOC[a] != VLOC[d]) {
       MBR = ri(a, 0); MXR = 0 - 1; MSC = 0; MDP = VLO[b];
-      opm(1, 0, 141, q);
+      opm(OPW, 0, 141, q);
       done(d, q);
       return;
     }
@@ -221,21 +331,38 @@ fn addop(d: i64, a: i64, b: i64) {
     let x: i64 = MXR;
     let y: i64 = ri(a, 0);
     MBR = y; MXR = x; MSC = 0; MDP = 0;
-    opm(1, 0, 141, q);
+    opm(OPW, 0, 141, q);
     done(d, q);
     return;
   }
   alu(1, 0, d, a, b, 1 == 1);
 }
+fn both(i: i64) -> bool {
+  // the product of instruction i and, by the next instruction, its upper half: one multiplication
+  let j: i64 = i + 1;
+  if IO[j] != O_MULHI { return 1 == 0; }
+  if ((IK[j] != 0) || (OPW != 1)) || ((IA[j] != IA[i]) || (IB[j] != IB[i])) { return 1 == 0; }
+  if (IX[i] != (0 - 2)) || ((IX[j] != (0 - 2)) || (VK[IA[i]] == 1)) { return 1 == 0; }
+  if (VLOC[ID[i]] < 0) || (VLOC[ID[j]] < 0) { return 1 == 0; }
+  let y: i64 = ri(IA[i], 1);
+  rto(0, IB[i]);
+  opr(1, 0, 247, 4, y);
+  var q: i64 = rd(ID[i], 0);
+  movr(q, 0); done(ID[i], q);
+  q = rd(ID[j], 2);
+  movr(q, 2); done(ID[j], q);
+  GEND = j + 1;
+  return 1 == 1;
+}
 fn mulop(d: i64, a: i64, b: i64) {
   let q: i64 = rd(d, 0);
   if VK[b] == 1 {
-    if small(VLO[b]) { let x: i64 = ri(a, 0); opr(1, 0, 105, q, x); e4(VLO[b]); done(d, q); return; }
+    if small(VLO[b]) { let x: i64 = ri(a, 0); opr(OPW, 0, 105, q, x); e4(VLO[b]); done(d, q); return; }
   }
   let y: i64 = ri(b, 1);
   let x: i64 = ri(a, 0);
-  if q == y { opr(1, 1, 175, q, x); }
-  else { movr(q, x); opr(1, 1, 175, q, y); }
+  if q == y { opr(OPW, 1, 175, q, x); }
+  else { movr(q, x); opr(OPW, 1, 175, q, y); }
   done(d, q);
 }
 fn shift(o: i64, d: i64, a: i64, b: i64) {
@@ -278,8 +405,68 @@ fn divop(o: i64, d: i64, a: i64, b: i64) {
   if o == O_DIV { movr(q, 0); } else { movr(q, 2); }
   done(d, q);
 }
+global FLR: i64;           // the flags are those of the value in this register, if FLC is the current place
+global FLC: i64;
+global FLK: i64;           // 1 = for == and != only
+fn flags(q: i64, k: i64) { FLR = q; FLC = CN0; FLK = k; }
+fn before0(i: i64) -> i64 {
+  // the instruction that comes right before i
+  var j: i64 = i - 1;
+  while j >= 0 { if IO[j] != O_NOP { return j; } j = j - 1; }
+  return 0 - 1;
+}
+fn after0(i: i64) -> i64 {
+  var j: i64 = i + 1;
+  while j < NI { if IO[j] != O_NOP { return j; } j = j + 1; }
+  return 0 - 1;
+}
+fn bitsonly(p: i64, i: i64) -> bool {
+  // is the result of p, a & b, only compared with 0 by the next instruction i?
+  if (p < 0) || (i < 0) { return 1 == 0; }
+  if (IO[p] != O_AND) || ((IX[p] != (0 - 2)) || (IX[i] != (0 - 2))) { return 1 == 0; }
+  if (IO[i] != O_BRC) && (IO[i] != O_TRC) { return 1 == 0; }
+  if (IA[i] != ID[p]) || (ID[i] > C_NE) { return 1 == 0; }
+  if (IT[i] != Y_I64) || (VK[IB[i]] != 1) { return 1 == 0; }
+  if (VLO[IB[i]] != 0) || ((VS0[ID[p]] != p) || (VE0[ID[p]] != i)) { return 1 == 0; }
+  if (VK[IA[p]] == 1) || (VLOC[ID[p]] < 0) { return 1 == 0; }
+  if VK[IB[p]] == 1 { return (VLO[IB[p]] >= 0) && (VLO[IB[p]] < 2147483648); }
+  return IT[p] == Y_I64;
+}
+fn cmpof(i: i64) {
+  // compares the operands of instruction i
+  let p: i64 = before0(i);
+  if bitsonly(p, i) {
+    let x: i64 = ri(IA[p], 0);
+    if VK[IB[p]] == 0 { opr(1, 0, 133, ri(IB[p], 1), x); }
+    else if VLO[IB[p]] < 128 { opr(0, 0, 246, 0, x); e1(VLO[IB[p]]); }
+    else { opr(0, 0, 247, 0, x); e4(VLO[IB[p]]); }
+    return;
+  }
+  if ((FLC == CN0) && (IX[i] == (0 - 2))) && ((IO[i] == O_BRC) || (IO[i] == O_TRC)) {
+    let v: i64 = IA[i];
+    if (VK[v] == 0) && (VK[IB[i]] == 1) {
+      if (VLOC[v] == FLR) && (VLO[IB[i]] == 0) { if (ID[i] <= C_NE) || ((FLK == 0) && (ID[i] <= C_GE)) { return; } }
+    }
+  }
+  if IX[i] == (0 - 2) { cmp(IA[i], IB[i]); return; }
+  let a: i64 = IA[i];
+  if VK[a] == 0 { if VLOC[a] < 100 { mem(IX[i], IY[i], IZ[i]); opm(1, 0, 59, VLOC[a]); return; } }
+  mem(IX[i], IY[i], IZ[i]);
+  opm(1, 0, 139, 1);
+  opr(1, 0, 57, 1, ri(a, 0));
+}
 fn cmp(a: i64, b: i64) {
+  if (VK[a] == 0) && (VLOC[a] >= 100) {
+    // from the stack
+    if VK[b] == 1 {
+      let k: i64 = VLO[b];
+      if (k >= (0 - 128)) && (k < 128) { slot(a); opm(1, 0, 131, 7); e1(k & 255); return; }
+      if small(k) { slot(a); opm(1, 0, 129, 7); e4(k); return; }
+    }
+    else if VLOC[b] < 100 { slot(a); opm(1, 0, 57, VLOC[b]); return; }
+  }
   let x: i64 = ri(a, 0);
+  if VK[b] == 0 { if VLOC[b] >= 100 { slot(b); opm(1, 0, 59, x); return; } }
   if VK[b] == 1 {
     let k: i64 = VLO[b];
     if k == 0 { opr(1, 0, 133, x, x); return; }
@@ -357,7 +544,8 @@ fn x_epilogue() {
     if USED[r] == 1 { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k; opm(1, 0, 139, r); k = k + 8; }
     r = r + 1;
   }
-  if FRAME > 0 { opr(1, 0, 129, 0, 4); e4(FRAME); }
+  if (FRAME > 0) && (FRAME < 128) { opr(1, 0, 131, 0, 4); e1(FRAME); }
+  else if FRAME > 0 { opr(1, 0, 129, 0, 4); e4(FRAME); }
   e1(195);
 }
 fn x_float(i: i64) {
@@ -371,15 +559,21 @@ fn x_float(i: i64) {
     if VK[IA[i]] == 1 { if q < 8 { fconst(q, VLO[IA[i]], c); } else { fconst(0, VLO[IA[i]], c); fmovr(q, 0, c); } }
     else { let a: i64 = rf(IA[i], q); fmovr(q, a, c); }
   }
-  else if o == O_SQRT { let a: i64 = rf(IA[i], 1); if c != 2 { vr(ps, l, 81, q, a, a); } else { vr(ps, l, 81, q, 0, a); } }
+  else if o == O_SQRT { let a: i64 = rf(IA[i], 1); if (c == 1) || (c == 3) { vr(ps, l, 81, q, a, a); } else { vr(ps, l, 81, q, 0, a); } }
+  else if (o == O_FMA) && (VLV == 4) {
+    if (c != 1) && (c != 2) { fail(22); }
+    fmovr(0, rf(IA[i], 0), c); fmovr(1, rf(IB[i], 1), c); fmovr(2, rf(IC[i], 2), c);
+    callto(0 - 2);
+    fmovr(q, 0, c);
+  }
   else if o == O_FMA {
     let a: i64 = rf(IA[i], 1);
     let b: i64 = rf(IB[i], 2);
     let k: i64 = IC[i];
     var x: i64 = 1;
-    if c == 2 { x = 0; }
+    if (c == 2) || (c == 4) { x = 0; }
     var pm: i64 = PS38;
-    if c == 3 { pm = PS38 + 8; }
+    if (c == 3) || (c == 4) { pm = PS38 + 8; }
     if (q == a) || (q == b) {
       let z: i64 = rf(k, 0);
       if q == z { vr(pm, l, 184 + x, q, a, b); }
@@ -400,8 +594,9 @@ fn x_float(i: i64) {
     if o == O_DIV { opc = 94; }
     if o == O_MAX { opc = 95; }
     let a: i64 = rf(IA[i], 1);
-    let b: i64 = rf(IB[i], 2);
-    vr(ps, l, opc, q, a, b);
+    if (IX[i] > (0 - 2)) && ((VLV == 4) && ((c != 1) && (c != 3))) { mem(IX[i], IY[i], IZ[i]); vm(ps, l, 16, 2, 0, 16); vr(ps, l, opc, q, a, 2); }    // it may lie anywhere
+    else if IX[i] > (0 - 2) { mem(IX[i], IY[i], IZ[i]); vm(ps, l, opc, q, a, esize0(c)); }
+    else { vr(ps, l, opc, q, a, rf(IB[i], 2)); }
   }
   fdone(d, q);
 }
@@ -416,12 +611,15 @@ fn x_load(i: i64) {
     fdone(d, q);
     return;
   }
+  if (t == Y_VCV) && (VLV == 4) { let q: i64 = rfd(d, 0); vm(PS0, 0, 16, q, 0, 16); s2(PS0, 91, q, q); fdone(d, q); return; }
+  if (t == Y_SPL) && (VLV == 4) { let q: i64 = rfd(d, 0); vm(PSF3, 0, 16, q, 0, 4); s2(PS0, 198, q, q); e1(0); fdone(d, q); return; }
   if t == Y_VCV { let q: i64 = rfd(d, 0); vm(PS0, vl(2), 91, q, 0, VLV * 4); fdone(d, q); return; }
   if t == Y_SPL { let q: i64 = rfd(d, 0); vm(PS38, vl(2), 24, q, 0, 4); fdone(d, q); return; }
   let q: i64 = rd(d, 0);
   if (t == Y_U8) || (t == Y_BOOL) { opm(0, 1, 182, q); }
   else if t == Y_I8 { opm(1, 1, 190, q); }
   else if t == Y_I32 { opm(1, 0, 99, q); }
+  else if t == Y_U32 { opm(0, 0, 139, q); }
   else { opm(1, 0, 139, q); }
   done(d, q);
 }
@@ -435,10 +633,26 @@ fn x_store(i: i64) {
     vm(fps(c), vl(c), 17, q, 0, esize0(c));
     return;
   }
-  let q: i64 = ri(v, 2);
-  mem(IA[i], IB[i], IK[i]);
+  if VK[v] == 1 {
+    let n: i64 = VLO[v];
+    if small(n) || (esize(t) < 8) {
+      mem(IA[i], IB[i], IK[i]);
+      if esize(t) == 1 { opm(0, 0, 198, 0); e1(n & 255); }
+      else if esize(t) == 4 { opm(0, 0, 199, 0); e4(n & 4294967295); }
+      else { opm(1, 0, 199, 0); e4(n); }
+      return;
+    }
+  }
+  // rax and rcx are all there is for what has no register
+  var q: i64 = 0;
+  if (VK[v] == 1) || (VLOC[v] >= 100) {
+    let n: i64 = needs(IA[i], IB[i], IK[i]);
+    if n == 3 { mem(IA[i], IB[i], IK[i]); opm(1, 0, 141, 0); q = ri(v, 1); MBR = 0; MXR = 0 - 1; MSC = 0; MDP = 0; }
+    else { if n == 1 { q = 1; } q = ri(v, q); mem(IA[i], IB[i], IK[i]); }
+  }
+  else { q = VLOC[v]; mem(IA[i], IB[i], IK[i]); }
   if esize(t) == 1 { opm(0, 0, 136, q); }
-  else if t == Y_I32 { opm(0, 0, 137, q); }
+  else if esize(t) == 4 { opm(0, 0, 137, q); }
   else { opm(1, 0, 137, q); }
 }
 fn x_vsum(i: i64) {
@@ -446,6 +660,15 @@ fn x_vsum(i: i64) {
   let q: i64 = rfd(d, 0);
   let a: i64 = rf(IA[i], 0);
   fmovr(0, a, 2);
+  if VLV == 4 {
+    // (x0 + x2) + (x1 + x3)
+    s2(PS0, 40, 1, 0); s2(PS0, 18, 1, 1); s2(PS0, 88, 0, 1);
+    s2(PS66, 112, 1, 0); e1(85);
+    s2(PSF3, 88, 0, 1);
+    fmovr(q, 0, 1);
+    fdone(d, q);
+    return;
+  }
   if VLV == 16 {
     // vextractf64x4 ymm1, zmm0, 1
     vprefix(57, 2, 0, 0, 0, 0, 1 == 1); e3(27, 193, 1);
@@ -488,6 +711,31 @@ fn x_vdot(i: i64) {
   // widened to 16 bits, first the low half of every group, then the high half
   var h: i64 = 0;
   let q: i64 = rfd(d, 0);
+  if VLV == 4 {
+    while h < 2 {
+      s2(PS66, 239, 0, 0);
+      g = 0;
+      while g < IK[i] {
+        MBR = x; MDP = 4 * g;
+        vm(PSF3, 0, 16, 2, 0, 1);
+        s2(PS66, 96, 2, 2); s2(PS66, 113, 4, 2); e1(8); s2(PS66, 112, 2, 2); e1(68);       // punpcklbw, psraw, pshufd
+        MBR = w; MDP = (16 * g) + (8 * h);
+        vm(PSF2, 0, 16, 1, 0, 1);
+        s2(PS66, 239, 15, 15); s2(PS66, 96, 1, 15);
+        s2(PS66, 245, 2, 1); s2(PS66, 254, 0, 2);                                          // pmaddwd, paddd
+        g = g + 1;
+      }
+      if h == 0 { fmovr(q, 0, 2); if VLOC[d] >= 100 { slot(d); vm(PS0, 0, 17, 0, 0, 16); } }
+      h = h + 1;
+    }
+    if VLOC[d] >= 100 { slot(d); vm(PS0, 0, 16, 1, 0, 16); } else { fmovr(1, q, 2); }
+    fmovr(2, 1, 2);
+    s2(PS0, 198, 1, 0); e1(136); s2(PS0, 198, 2, 0); e1(221);                              // even lanes, odd lanes
+    s2(PS66, 254, 1, 2);
+    s2(PS0, 91, q, 1);
+    fdone(d, q);
+    return;
+  }
   while h < 2 {
     vr(PS66, 1, 239, 0, 0, 0);
     g = 0;
@@ -511,6 +759,185 @@ fn x_vdot(i: i64) {
   vr(PS0, 1, 91, q, 0, 0);
   fdone(d, q);
 }
+// ---- lanes of 64 bits ----
+fn xlanes(k: i64, l: i64, q: i64, a: i64, b: i64) {
+  // vector q = a op b for operations up to X_MAX that take two vectors
+  var ps: i64 = PS66 + 8;
+  var c: i64 = 212;
+  if k == X_SUB { c = 251; }
+  if k == X_AND { c = 219; }
+  if k == X_OR { c = 235; }
+  if k == X_XOR { c = 239; }
+  if (k == X_MUL) || (k >= X_SHLV) { ps = PS38 + 8; EVF = 1; c = 64; }
+  if k == X_SHLV { c = 71; }
+  if k == X_SHRV { c = 70; }
+  if k == X_LSHRV { c = 69; }
+  if k == X_MIN { c = 57; }
+  if k == X_MAX { c = 61; }
+  vr(ps, l, c, q, a, b);
+  EVF = 0;
+}
+fn x_vx(i: i64) {
+  let d: i64 = ID[i];
+  let k: i64 = IK[i] & 255;
+  let m: i64 = IK[i] >> 8;
+  let l: i64 = vl(2);
+  let a: i64 = IA[i];
+  if k == X_ALL {
+    let q: i64 = rd(d, 0);
+    fmovr(0, rf(a, 0), 4);
+    // folds the upper half onto the lower one until one lane is left
+    if l == 2 { vprefix(57, 2, 0, 0, 0, 0, 1 == 1); e3(59, 193, 1); xlanes(m, 1, 0, 0, 1); }        // vextracti64x4
+    vprefix(49, 1, 0, 0, 0, 0, 1 == 0); e3(57, 193, 1); xlanes(m, 0, 0, 0, 1);                       // vextracti128
+    vr(PS66, 0, 112, 1, 0, 0); e1(238); xlanes(m, 0, 0, 0, 1);                                       // vpshufd
+    vr(PS66 + 8, 0, 126, 0, 0, q);
+    done(d, q);
+    return;
+  }
+  let q: i64 = rfd(d, 0);
+  if (VC[d] == 5) || (k >= X_JOIN) {
+    // pairs: vunpcklpd, vunpckhpd
+    let x: i64 = rf(a, 1);
+    if k == X_LOW { fmovr(q, x, 3); }
+    else if k == X_HIGH { vr(PS66 + 8, 0, 21, q, x, x); }
+    else if k == X_JOIN { vr(PS66 + 8, 0, 20, q, x, rf(IB[i], 2)); }
+    else { vr(PS66 + 8, 0, 20, q, x, x); }
+    fdone(d, q);
+    return;
+  }
+  if k <= X_MAX {
+    let x: i64 = rf(a, 1);
+    if (k >= X_SHL) && (k <= X_LSHR) {
+      if k == X_SHR { vr(PS66 + 8, l, 114, 4, q, x); } else { vr(PS66 + 8, l, 115, 6 - ((k - X_SHL) * 2), q, x); }
+      e1(m);
+    }
+    else if (k >= X_SHLV) && (k <= X_LSHRV) {
+      // only the lowest 6 bits of the distance count
+      let y: i64 = rf(IB[i], 2);
+      movi(0, 63);
+      vr(PS38 + 8, l, 124, 0, 0, 0);
+      xlanes(X_AND, l, 0, 0, y);
+      xlanes(k, l, q, x, 0);
+    }
+    else { xlanes(k, l, q, x, rf(IB[i], 2)); }
+  }
+  else if k == X_SPLAT {
+    if VC[a] == 0 {
+      if (VK[a] == 1) && (VLO[a] == 0) { vr(PS66, 0, 239, 0, 0, 0); fmovr(q, 0, 4); }
+      else if l == 2 { vr(PS38 + 8, l, 124, q, 0, ri(a, 0)); }
+      else { vr(PS66 + 8, 0, 110, 0, 0, ri(a, 0)); vr(PS38, l, 89, q, 0, 0); }
+    }
+    else if l == 2 { vr(PS38 + 8, l, 25, q, 0, rf(a, 1)); }
+    else { vr(PS38, l, 25, q, 0, rf(a, 1)); }
+  }
+  else if k == X_STEP {
+    movi(0, 506097522914230528);             // bytes 0 to 7
+    vr(PS66 + 8, 0, 110, 0, 0, 0);
+    vr(PS38, l, 50, q, 0, 0);                // vpmovzxbq
+    if m != 1 { movi(0, m); vr(PS38 + 8, l, 124, 0, 0, 0); xlanes(X_MUL, l, q, q, 0); }
+  }
+  else if k == X_I2F { vr(PSF3 + 8, l, 230, q, 0, rf(a, 1)); }
+  else if k == X_F2I {
+    // 0 for "not a number"; a negative answer for a positive number stands for "too large" and is turned around
+    let x: i64 = rf(a, 1);
+    vr(PS66 + 8, l, 194, 7, x, x); e1(7);
+    EVM = 135;
+    vr(PS66 + 8, l, 122, 0, 0, x);
+    EVM = 0;
+    EVF = 1;
+    vr(PS66 + 8, l, 223, 2, x, 0);
+    vr(PS66 + 8, l, 114, 4, 2, 2); e1(63);
+    vr(PS66 + 8, l, 239, q, 0, 2);
+    EVF = 0;
+  }
+  else if k == X_SET {
+    x_vcmp(IT[i], m, rf(a, 1), rf(IB[i], 2));
+    movi(0, 1);
+    EVM = 135;
+    vr(PS38 + 8, l, 124, q, 0, 0);
+    EVM = 0;
+  }
+  fdone(d, q);
+}
+fn x_vcmp(t: i64, c: i64, a: i64, b: i64) {
+  // mask 7 = a cc b, in the lanes EVM asks for
+  var p: i64 = c & 7;
+  if isflt(t) {
+    // false for NaN, except "not equal"; 8 asks for the opposite
+    if p == C_LT { p = 1; } else if p == C_LE { p = 2; } else if p == C_GE { p = 13; } else if p == C_GT { p = 14; } else if p == C_NE { p = 4; }
+    if c >= 8 { if (p == 1) || (p == 2) { p = p + 4; } else if (p == 13) || (p == 14) { p = p - 4; } else { p = 4 - p; } }
+    var ps: i64 = PS66 + 8;
+    if t == Y_F32 { ps = PS0; }
+    vr(ps, vl(2), 194, 7, a, b);
+    e1(p);
+    return;
+  }
+  var o: i64 = 31;
+  if p >= C_ULT { o = 30; }
+  if (p == C_LT) || (p == C_ULT) { p = 1; } else if (p == C_GE) || (p == C_UGE) { p = 5; } else if p == C_LE { p = 2; } else if p == C_GT { p = 6; } else if p == C_NE { p = 4; }
+  vr(57, vl(2), o, 7, a, b);
+  e1(p);
+}
+fn x_wmem(i: i64) {
+  // vectors from and to memory; small numbers fill lanes of 64 bits
+  let t: i64 = IT[i] & 63;
+  let l: i64 = vl(2);
+  var q: i64 = 0;
+  if IO[i] == O_WST { q = rf(IC[i], 0); } else { q = rfd(ID[i], 0); }
+  mem(IA[i], IB[i], IK[i]);
+  if IO[i] == O_WST { if VC[IC[i]] == 5 { vm(PS66 + 8, 0, 17, q, 0, 16); return; } }
+  else if VC[ID[i]] == 5 { vm(PS66 + 8, 0, 16, q, 0, 16); fdone(ID[i], q); return; }
+  if IT[i] > 63 { EVM = 1; if IO[i] == O_WLD { EVM = 129; } }
+  if IO[i] == O_WST {
+    if t == Y_F32 { vm(PS0, l, 17, q, 0, VLV * 4); }
+    else if esize(t) == 8 { vm(PS66 + 8, l, 17, q, 0, VLV * 4); }
+    else if esize(t) == 4 { vm(34, l, 53, q, 0, VLV * 2); }
+    else { vm(34, l, 50, q, 0, VLV / 2); }
+    EVM = 0;
+    return;
+  }
+  if t == Y_F32 { vm(PS0, l, 16, q, 0, VLV * 4); }
+  else if esize(t) == 8 { vm(PS66 + 8, l, 16, q, 0, VLV * 4); }
+  else if t == Y_I32 { vm(PS38, l, 37, q, 0, VLV * 2); }
+  else if t == Y_U32 { vm(PS38, l, 53, q, 0, VLV * 2); }
+  else if t == Y_I8 { vm(PS38, l, 34, q, 0, VLV / 2); }
+  else { vm(PS38, l, 50, q, 0, VLV / 2); }
+  EVM = 0;
+  fdone(ID[i], q);
+}
+fn x_masks(i: i64) {
+  let o: i64 = IO[i];
+  let k: i64 = IK[i];
+  if o == O_VCMP { let a: i64 = rf(IA[i], 0); let b: i64 = rf(IB[i], 1); EVM = 1; x_vcmp(IT[i], ID[i], a, b); EVM = 0; }
+  else if o == O_VSEL {
+    let a: i64 = rf(IA[i], 0);
+    let b: i64 = rf(IB[i], 1);
+    let q: i64 = rfd(ID[i], 2);
+    var ps: i64 = PS38;
+    if VC[ID[i]] == 4 { ps = PS38 + 8; }
+    EVM = 1;
+    vr(ps, 2, 101, q, b, a);                 // vblendmpd
+    EVM = 0;
+    fdone(ID[i], q);
+  }
+  else if o == O_KTAIL {
+    let r: i64 = ri(IA[i], 1);
+    movi(0, (1 << k) - 1);
+    vr(40, 0, 245, 0, r, 0);                 // bzhi rax, rax, r
+    vr(PS0, 0, 146, 1, 0, 0);                // kmovw k1, eax
+  }
+  else if o == O_KBR { vr(PS0, 0, 152, 1, 0, 1); jcc(4 + ID[i], k); }       // kortestw k1, k1
+  else {
+    let f: i64 = k >> 9;
+    let d: i64 = (k >> 6) & 7;
+    let a: i64 = (k >> 3) & 7;
+    let b: i64 = k & 7;
+    if f == K_ZERO { vr(PS0, 1, 71, d, d, d); }                               // kxorw
+    else if f == K_OR { vr(PS0, 1, 69, d, a, b); }
+    else if f == K_WITHOUT { vr(PS0, 1, 66, d, a, b); }                       // kandnw
+    else { movi(0, (1 << (8 + (b * 8))) - 1); vr(PS0, 0, 146, d, 0, 0); }
+  }
+}
 fn x_tile(o: i64, i: i64) {
   let k: i64 = IK[i];
   if o == O_TCFG { MBR = 0 - 1; MXR = 0 - 1; MSC = 0; MDP = DBASE; vm(32, 0, 73, 0, 0, 1); }
@@ -531,9 +958,11 @@ fn x_branch(i: i64) {
     if c >= 8 { x = x ^ 1; }
     jcc(x, IK[i]);
   }
-  else { cmp(IA[i], IB[i]); jcc(ccx(c), IK[i]); }
+  else { cmpof(i); jcc(ccx(c), IK[i]); }
 }
 fn x_ins(i: i64, f: i64) {
+  OPW = 1;
+  if (IT[i] == Y_U32) && (IO[i] <= O_XOR) { OPW = 0; }
   let o: i64 = IO[i];
   let d: i64 = ID[i];
   let a: i64 = IA[i];
@@ -545,9 +974,37 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_ST { x_store(i); }
   else if o == O_VSUM { x_vsum(i); }
   else if o == O_VDOT { x_vdot(i); }
+  else if o == O_VX { x_vx(i); }
+  else if (o == O_WLD) || (o == O_WST) { x_wmem(i); }
+  else if (o >= O_VSEL) && (o <= O_KBR) { x_masks(i); }
+  else if ((o == O_COUNT) && (k < 3)) && (VLV == 4) {
+    if k == 2 { rto(1, a); callto(0 - 3); }
+    else {
+      opr(1, 1, 188 + k, 0, ri(a, 1));                          // bsf, bsr; they leave no number for 0
+      movi(1, 64 + (k * 63));
+      opr(1, 1, 68, 0, 1);                                      // cmove
+      if k == 1 { opr(1, 0, 131, 6, 0); e1(63); }
+    }
+    let q: i64 = rd(d, 0); movr(q, 0); done(d, q);
+  }
+  else if o == O_COUNT {
+    let x: i64 = ri(a, 1);
+    let q: i64 = rd(d, 0);
+    var c: i64 = 188 + k;                                       // tzcnt, lzcnt
+    if k == 2 { c = 184; if q != x { opr(0, 0, 49, q, q); } }    // popcnt; some processors wait for the old value otherwise
+    if k > 2 {
+      // bswap
+      if k == 4 { movr(q, x); e1(72 + hi(q)); }
+      else { if q != x { opr(0, 0, 139, q, x); } if q > 7 { e1(65); } }
+      e2(15, 200 + (q & 7));
+    }
+    else { e1(243); opr(1, 1, c, q, x); }
+    done(d, q);
+  }
+  else if (o == O_MULHI) && (i < GEND) { }
   else if o == O_MULHI {
     rto(0, a);
-    opr(1, 0, 247, 4, ri(b, 1));           // mul
+    opr(1, 0, 247, 4 + k, ri(b, 1));       // mul, imul
     let q: i64 = rd(d, 0);
     movr(q, 2);
     done(d, q);
@@ -567,7 +1024,8 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_SPLAT {
     let q: i64 = rfd(d, 0);
-    vr(PS38, vl(2), 24, q, 0, rf(a, 1));
+    if VLV == 4 { fmovr(q, rf(a, 1), 2); s2(PS0, 198, q, q); e1(0); }
+    else { vr(PS38, vl(2), 24, q, 0, rf(a, 1)); }
     fdone(d, q);
   }
   else if o == O_I2F {
@@ -581,6 +1039,21 @@ fn x_ins(i: i64, f: i64) {
     let q: i64 = rd(d, 0);
     let r: i64 = rf(a, 1);
     if VC[a] == 3 { vr(PSF2, 0, 44, q, 0, r); } else { vr(PSF3 + 8, 0, 44, q, 0, r); }
+    // the processor answers the smallest number for everything that does not fit. Wanted, as on ARM: the largest number
+    // for what is too large, 0 for "not a number"
+    var kind: i64 = PS0;
+    if VC[a] == 3 { kind = PS66; }
+    opr(1, 0, 131, 7, q); e1(1);             // cmp q, 1 overflows for the smallest number only
+    e1(113); e1(0);                          // jno
+    let from: i64 = CN0;
+    vr(kind, 0, 80, q, 0, r);                   // vmovmskps q, r
+    opr(1, 0, 131, 4, q); e1(1);
+    opr(1, 0, 131, 0, q); e1(255);
+    opr(1, 1, 186, 7, q); e1(63);            // btc q, 63: the largest number, or the smallest if the sign is set
+    vr(kind, 0, 46, r, 0, r);
+    e1(123); e1(3);                          // jnp
+    opr(1, 0, 49, q, q);
+    CODE[from - 1] = CN0 - from;
     done(d, q);
   }
   else if o == O_CVT { let q: i64 = rfd(d, 0); let r: i64 = rf(a, 1); vr(fps(VC[a]), 0, 90, q, r, r); fdone(d, q); }
@@ -601,7 +1074,7 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_SET {
     var c: i64 = 0;
-    if isflt(IT[i]) { c = fcmp(k, a, b); } else { cmp(a, b); c = ccx(k); }
+    if isflt(IT[i]) { c = fcmp(k, a, b); } else { cmpof(i); c = ccx(k); }
     let q: i64 = rd(d, 0);
     opr(0, 1, 144 + c, 0, 0);
     opr(0, 1, 182, q, 0);
@@ -610,53 +1083,55 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_LEA { mem(a, b, k); let q: i64 = rd(d, 0); opm(1, 0, 141, q); done(d, q); }
   else if (o <= O_FMA) && (VC[d] > 0) { x_float(i); }
   else if o == O_MOV { let q: i64 = rd(d, 0); rto(q, a); done(d, q); }
+  else if (IX[i] > (0 - 2)) && ((o >= O_ADD) && (o <= O_XOR)) { frommem(i, d, a); }
+  else if ((o == O_LSHR) || (o == O_AND)) && (k > 0) {
+    // turned right by b, in 32 or 64 bits; or b without a
+    let q: i64 = rd(d, 0);
+    if (o == O_LSHR) && (VLV == 4) { rto(q, a); opr(k - 1, 0, 193, 1, q); e1(VLO[b]); }
+    else if VLV == 4 { rto(1, a); opr(1, 0, 247, 2, 1); opr(1, 0, 33, ri(b, 0), 1); movr(q, 1); }
+    else if o == O_LSHR { vr(43 + (k * 8), 0, 240, q, 0, ri(a, 1)); e1(VLO[b]); }
+    else { let y: i64 = ri(b, 0); vr(40, 0, 242, q, ri(a, 1), y); }
+    done(d, q);
+  }
   else if o == O_ADD { addop(d, a, b); }
   else if o == O_SUB { alu(41, 5, d, a, b, 1 == 0); }
+  else if (o == O_AND) && bitsonly(i, after0(i)) { }
   else if o == O_AND { alu(33, 4, d, a, b, 1 == 1); }
   else if o == O_OR { alu(9, 1, d, a, b, 1 == 1); }
   else if o == O_XOR { alu(49, 6, d, a, b, 1 == 1); }
-  else if o == O_MUL { mulop(d, a, b); }
+  else if o == O_MUL { if no(both(i)) { mulop(d, a, b); } }
   else if ((o == O_SHL) || (o == O_SHR)) || (o == O_LSHR) { shift(o, d, a, b); }
   else if (o == O_DIV) || (o == O_REM) { divop(o, d, a, b); }
   else if (o == O_MIN) || (o == O_MAX) {
-    rto(0, a);
-    let y: i64 = ri(b, 1);
-    opr(1, 0, 57, y, 0);
-    if o == O_MIN { opr(1, 1, 79, 0, y); } else { opr(1, 1, 76, 0, y); }
-    let q: i64 = rd(d, 0);
-    movr(q, 0);
+    var q: i64 = rd(d, 0);
+    if q == VLOC[b] { q = 0; }
+    if (VLV != 4) && ((VK[b] == 1) && ((VLO[b] == 0) && (o == O_MAX))) {
+      // max(a, 0): the bits of a that are not in a >> 63
+      let x: i64 = ri(a, 0);
+      movr(1, x);
+      opr(1, 0, 193, 7, 1); e1(63);
+      vr(40, 0, 242, q, 1, x);
+    }
+    else {
+      rto(q, a);
+      let y: i64 = ri(b, 1);
+      opr(1, 0, 57, y, q);
+      if o == O_MIN { opr(1, 1, 79, q, y); } else { opr(1, 1, 76, q, y); }
+    }
+    movr(rd(d, q), q);
     done(d, q);
   }
-  else if (o == O_LABEL) || (o == O_LOOP) { LAB[k] = CN0; }
+  else if o == O_LABEL { mark(k, 0); FLC = 0 - 1; }
+  else if o == O_LOOP { mark(k, inmost(i)); FLC = 0 - 1; }
   else if o == O_BR { if no(nextis(i, k)) { e1(233); fixup(k); } }
   else if o == O_BRC { x_branch(i); }
-  else if o == O_TRC { cmp(a, b); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
+  else if o == O_TRC { cmpof(i); jcc(ccx(d), trapto(k, IL[i], IF[i])); }
   else if o == O_TRAP { e1(233); fixup(trapto(k, IL[i], IF[i])); }
-  else if o == O_PARAM {
-    if (VLOC[d] >= 0) && (k < 2) {
-      // rcx rdx, or xmm1 xmm2
-      if VC[d] == 0 { let q: i64 = rd(d, k + 1); movr(q, k + 1); done(d, q); }
-      else { let q: i64 = rfd(d, k + 1); fmovr(q, k + 1, VC[d]); fdone(d, q); }
-    }
-    else if VLOC[d] >= 0 {
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME + 8) + (k * 8);
-      if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
-      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
-    }
-  }
-  else if (o == O_ARG) && (k < 2) {
-    if VC[a] == 0 { rto(k + 1, a); }
-    else { let q: i64 = rf(a, k + 1); fmovr(k + 1, q, VC[a]); }
-  }
-  else if (o == O_ARG) || (o == O_SARG) {
-    if VC[a] == 0 {
-      if (VK[a] == 1) && small(VLO[a]) {
-        MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8;
-        opm(1, 0, 199, 0); e4(VLO[a]);
-      }
-      else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
-    }
-    else { let q: i64 = rf(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
+  else if ((o == O_PARAM) || (o == O_ARG)) || ((o == O_GETR) || (o == O_RETV)) { group(i); }
+  else if o == O_SARG {
+    if (OSV == 3) && (k == 0) { w_uses(a); }
+    if (VK[a] == 1) && small(VLO[a]) { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 199, 0); e4(VLO[a]); }
+    else { let q: i64 = ri(a, 0); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = k * 8; opm(1, 0, 137, q); }
   }
   else if o == O_CALL { callto(k); }
   else if o == O_CALLI { rto(0, a); e2(255, 208); }
@@ -676,30 +1151,9 @@ fn x_ins(i: i64, f: i64) {
   }
   else if o == O_PAUSE { e2(243, 144); }
   else if o == O_SP { let q: i64 = rd(d, 0); movr(q, 4); done(d, q); }
-  else if (o == O_GETR) && (k > 1) {
-    if VLOC[d] >= 0 {
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (k - 2) * 8;
-      if VC[d] == 0 { let q: i64 = rd(d, 0); opm(1, 0, 139, q); done(d, q); }
-      else { let q: i64 = rfd(d, 0); let c: i64 = VC[d]; vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
-    }
-  }
-  else if (o == O_RETV) && (k > 1) {
-    // rax and rdx may already hold parts 0 and 1
-    if VC[a] == 0 { let q: i64 = ri(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); opm(1, 0, 137, q); }
-    else { let q: i64 = rf(a, 1); MBR = 4; MXR = 0 - 1; MSC = 0; MDP = (FRAME - 8) + (k * 8); let c: i64 = VC[a]; vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
-  }
-  else if o == O_GETR {
-    if VLOC[d] >= 0 {
-      if VC[d] == 0 { let q: i64 = rd(d, k * 2); movr(q, k * 2); done(d, q); }
-      else { let q: i64 = rfd(d, 0); fmovr(q, 0, VC[d]); fdone(d, q); }
-    }
-    else if VC[d] == 2 { fail(22); }
-  }
-  else if o == O_RETV {
-    if VC[a] == 0 { rto(k * 2, a); } else { let q: i64 = rf(a, 0); fmovr(0, q, VC[a]); }
-  }
   else if o == O_RET { x_epilogue(); }
-  else if o == O_SYS { e1(232); e4(SYSAD - (CN0 + 4)); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
+  else if (o == O_SYS) && ((OSV == 3) && (WLAST == 63)) { let q: i64 = rd(d, 0); opr(1, 0, 199, 0, q); e4(CBASE + WTHR); done(d, q); }
+  else if o == O_SYS { callto(0 - 1); let q: i64 = rd(d, 0); movr(q, 0); done(d, q); }
   else if o == O_OUTB { rto(2, a); rto(0, b); e1(238); }
   else if o == O_INB { rto(2, a); e1(236); let q: i64 = rd(d, 0); opr(0, 1, 182, q, 0); done(d, q); }
   else if (o >= O_TCFG) && (o <= O_TREL) { x_tile(o, i); }
@@ -711,15 +1165,21 @@ fn stacklow() -> i64 {
 }
 fn x_fn(f: i64) {
   NFX = 0;
+  FLC = 0 - 1;
+  GEND = 0;
   NTR = 0;
-  while (CN0 & 15) != 0 { e1(204); }
+  NLE = 0;
+  while (CN0 & 31) != 0 { e1(204); }
+  let start: i64 = CN0;
+  let call0: i64 = NCX;
   FAD[f] = CN0;
   SPB = NOUT * 8;
   FRAME = SPB + (NSPILL * 8);
   var r: i64 = 0;
   while r < 16 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
   if FRAME > 65000 { P = FTK[f]; fail(22); }
-  if FRAME > 0 { opr(1, 0, 129, 5, 4); e4(FRAME); }
+  if (FRAME > 0) && (FRAME < 128) { opr(1, 0, 131, 5, 4); e1(FRAME); }
+  else if FRAME > 0 { opr(1, 0, 129, 5, 4); e4(FRAME); }
   if OSV == 1 {
     // no guard page here: compare rsp with the limit
     opr(1, 0, 129, 7, 4);
@@ -743,7 +1203,7 @@ fn x_fn(f: i64) {
       i = n;
       while i < NTR {
         if TRF[i] == g {
-          LAB[TRK[i]] = CN0;
+          mark(TRK[i], 0);
           // no room left on the main stack: the message starts again from the top
           if (TRC[i] >> 24) == R_STACK { e1(188); e4(BEND - 65600); }
           movi(1, TRC[i]);
@@ -752,17 +1212,14 @@ fn x_fn(f: i64) {
         }
         i = i + 1;
       }
-      LAB[common] = CN0;
+      mark(common, 0);
       // rt_trap(code, function name, name length) never returns
       opr(1, 0, 131, 5, 4); e1(40);
       movi(2, DBASE + FNS[g]);
-      movi(0, NLEN[FNM[g]]);
-      MBR = 4; MXR = 0 - 1; MSC = 0; MDP = 16;
-      opm(1, 0, 137, 0);
+      movi(6, NLEN[FNM[g]]);
       callto(GX[K_RT_TRAP]);
     }
     n = n + 1;
   }
-  i = 0;
-  while i < NFX { patch4(FXS[i], LAB[FXL[i]] - (FXS[i] + 4)); i = i + 1; }
+  relax(start, call0);
 }

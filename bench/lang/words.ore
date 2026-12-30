@@ -6,7 +6,7 @@ fn main() -> i64 uses read, write {
   region r {
     let in_: Reader@r = input(r);
     let m: Map[[u8]@r, i64]@r = new_map[[u8]@r, i64](r);
-    while true { match next_word(in_) { None { break; } Some(w) { put(m, w, get_or(m, w, 0) + 1); } } }
+    while true { match next_word(in_) { None { break; } Some(w) { add_to(m, w, 1); } } }
     let all: [Entry@r]@r = new(r, [Entry@r], size(m));
     for i in 0..size(m) { all[i] = Entry(key_at(m, i), value_at(m, i)); }
     sort(all, before);

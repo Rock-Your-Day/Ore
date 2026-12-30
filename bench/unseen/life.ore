@@ -1,0 +1,23 @@
+// Conway's game of life on a board of N x N bytes with an empty border, 200 steps. life N
+use io, text;
+fn step_[a, b](from: [u8]@a, to: [u8]@b, n: i64) {
+  for y in 1..(n - 1) {
+    let up: [u8]@a = sub(from, (y - 1) * n, n); let here: [u8]@a = sub(from, y * n, n); let down: [u8]@a = sub(from, (y + 1) * n, n);
+    let o: [u8]@b = sub(to, y * n, n);
+    for x in 1..(n - 1) {
+      let near: i64 = ((((((up[x - 1] + up[x]) + up[x + 1]) + here[x - 1]) + here[x + 1]) + down[x - 1]) + down[x]) + down[x + 1];
+      o[x] = i64((near == 3) || ((near == 2) && (here[x] == 1)));
+    }
+  }
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let n: i64 = int_or(arg(r, 1), 64); let a: [u8]@r = new(r, [u8], n * n); let b: [u8]@r = new(r, [u8], n * n);
+    var s: i64 = 42;
+    for y in 1..(n - 1) { for x in 1..(n - 1) { s = ((s * 1103515245) + 12345) & 0x7fffffff; a[(y * n) + x] = (s >> 16) & 1; } }
+    for t in 0..100 { step_(a, b, n); step_(b, a, n); }
+    var alive: i64 = 0; for i in 0..(n * n) { alive = alive + a[i]; }
+    print_int(alive); print("\n");
+  }
+  return 0;
+}

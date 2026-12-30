@@ -416,6 +416,108 @@ fn s_for() {
     st = cexpr();
     if (st < 1) || (st > 65536) { P = P - 1; fail(30); }
   }
+  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NLP > 0) && (ARCHV != 2)) {
+    let m: i64 = P;
+    if unrolls((VLO[hi] - VLO[lo]) + (st - 1), st) {
+      // checked once as a loop, then written out
+      let ni: i64 = NI;
+      let nv_: i64 = NVR;
+      UNO = UNO + 1;
+      loopbody(np, n, lo, hi, st);
+      UNO = UNO - 1;
+      NI = ni;
+      NVR = nv_;
+      P = m;
+      written(np, n, VLO[lo], ((VLO[hi] - VLO[lo]) + (st - 1)) / st, st);
+      return;
+    }
+  }
+  UNK = 1;
+  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NOEMIT == 0) && (ARCHV != 2)) {
+    let k: i64 = several(((VLO[hi] - VLO[lo]) + (st - 1)) / st);
+    if k > 1 {
+      let m: i64 = P;
+      let ni: i64 = NI;
+      let nv_: i64 = NVR;
+      UNO = UNO + 1;
+      loopbody(np, n, lo, hi, st);
+      UNO = UNO - 1;
+      NI = ni;
+      NVR = nv_;
+      P = m;
+      UNK = k;
+    }
+  }
+  loopbody(np, n, lo, hi, st);
+}
+global UNK: i64;           // rounds in one pass of the next loop
+fn several(times: i64) -> i64 {
+  // A loop that hands values from variable to variable, as in "c = b; b = a;", makes 8 rounds in one pass: then the
+  // values can stay where they are
+  if (UNO > 0) || ((NI > 20000) || (NVR > 15000)) { return 1; }
+  if (times < 8) || ((times & 7) != 0) { return 1; }
+  var i: i64 = P;
+  var depth: i64 = 0;
+  var n: i64 = 0;
+  while ((depth > 0) || (i == P)) && (i < NT) {
+    if TK[i] == '{' { depth = depth + 1; }
+    if TK[i] == '}' { depth = depth - 1; }
+    if TK[i] == T_NAME {
+      let k: i64 = TV[i];
+      if ((k == K_PARALLEL) || (k == K_FOR)) || ((k == K_WHILE) || (k == K_REGION)) { return 1; }
+      if ((TK[i + 1] == '=') && (TK[i + 2] == T_NAME)) && (TK[i + 3] == ';') { n = n + 1; }
+    }
+    i = i + 1;
+  }
+  if (n < 3) || ((i - P) > 400) { return 1; }
+  return 8;
+}
+// ---- short loops ----
+// A loop inside another one that runs a few times, a number known here, is written out: its body is parsed that often.
+global UNO: i64;           // > 0 while such a body is only checked
+global UNR: i64;           // > 0 while it is written out
+const UNTIMES: i64 = 7;    // times
+const UNTOKENS: i64 = 1500; // tokens in all
+fn unrolls(d: i64, st: i64) -> bool {
+  if ((UNO > 0) || (NOEMIT > 0)) || ((d < st) || (d >= ((UNTIMES + 1) * st))) { return 1 == 0; }
+  if (NI > 20000) || (NVR > 15000) { return 1 == 0; }
+  var i: i64 = P;
+  var depth: i64 = 0;
+  while ((depth > 0) || (i == P)) && (i < NT) {
+    if TK[i] == '{' { depth = depth + 1; }
+    if TK[i] == '}' { depth = depth - 1; }
+    if TK[i] == T_NAME { if TV[i] == K_PARALLEL { return 1 == 0; } }
+    i = i + 1;
+  }
+  return ((i - P) * (d / st)) <= UNTOKENS;
+}
+fn written(np: i64, n: i64, lo: i64, times: i64, st: i64) {
+  let lb: i64 = label();
+  let at: i64 = P;
+  let nl: i64 = NL;
+  var k: i64 = 0;
+  UNR = UNR + 1;
+  while k < times {
+    let lc: i64 = label();
+    P = np;
+    bind(n, Y_I64, kc(lo + (k * st)), 0 - 1, 0);
+    P = at;
+    pushloop(lc, lb);
+    block();
+    poploop();
+    NL = nl;
+    REACH = 1;
+    setlab(lc);
+    k = k + 1;
+  }
+  UNR = UNR - 1;
+  setlab(lb);
+}
+fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st1: i64) {
+  let times: i64 = UNK;
+  let st: i64 = st1 * times;
+  UNK = 1;
+  var hi: i64 = hi0;
   if VM[hi] == 1 { let h: i64 = nv(0); mov(h, hi, Y_I64); hi = h; }
   VPIN[hi] = 1;
   let i: i64 = nv(0);
@@ -446,13 +548,24 @@ fn s_for() {
   }
   let nl: i64 = NL;
   let e: i64 = P;
-  P = np;
-  bind(n, Y_I64, i, 0 - 1, 0);
-  P = e;
-  pushloop(lc, lb);
-  block();
-  poploop();
-  NL = nl;
+  var k: i64 = 0;
+  if times > 1 { UNR = UNR + 1; }
+  while k < times {
+    var to: i64 = lc;
+    var c: i64 = i;
+    if k < (times - 1) { to = label(); }
+    if k > 0 { c = nv(0); VLO[c] = VLO[i] + (k * st1); VHI[c] = VHI[i] + (k * st1); emit(O_ADD, Y_I64, c, i, kc(k * st1), 0 - 1, 0); }
+    P = np;
+    bind(n, Y_I64, c, 0 - 1, 0);
+    P = e;
+    pushloop(to, lb);
+    block();
+    poploop();
+    NL = nl;
+    k = k + 1;
+    if k < times { REACH = 1; setlab(to); }
+  }
+  if times > 1 { UNR = UNR - 1; }
   if ARCHV == 2 { jump(lc); }
   REACH = 1;
   setlab(lc);
@@ -546,11 +659,8 @@ fn s_return() {
   eat(';');
 }
 fn retval(t: i64, a: i64, b: i64) {
-  // structs are returned in memory, in the caller's argument slots; everything else in registers
-  var k: i64 = 0;
-  if isst(t) { k = 2; }
   var j: i64 = 0;
-  while j < leaves(t) { emit(O_RETV, valty(leafty(t, j)), 0 - 1, part(t, a, b, j), 0 - 1, 0 - 1, k + j); j = j + 1; }
+  while j < leaves(t) { emit(O_RETV, valty(leafty(t, j)), 0 - 1, part(t, a, b, j), 0 - 1, 0 - 1, j); j = j + 1; }
   emit(O_RET, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0);
 }
 fn s_jump(isbreak: i64) {
@@ -615,7 +725,8 @@ global INN: i64;           // returns seen, or -1 when the value of the last one
 global NRB: i64;           // regions and loops that belong to callers
 global NLPB: i64;
 global INS: [i64: 16];     // functions being inlined, the compiled one first
-const INMAX: i64 = 80;     // tokens
+const INMAX: i64 = 80;      // tokens; twice that for a call in a loop
+
 
 fn measure(f: i64) {
   var i: i64 = FTK[f];
@@ -624,15 +735,20 @@ fn measure(f: i64) {
   while i < P {
     if TK[i] == T_NAME {
       if TV[i] == K_PARALLEL { FSZ[f] = 100000; }
-      if (TV[i] == K_FOR) || (TV[i] == K_WHILE) { FLP[f] = 1; }
+      if (TV[i] == K_WHILE) && (FLP[f] == 0) { FLP[f] = 1; }
+      if TV[i] == K_FOR { FLP[f] = 2; }
     }
     i = i + 1;
   }
   FSZ[f] = FSZ[f] + (P - FTK[f]);
 }
+global NCALL: [i64: 16384]; // how often a name stands in the source: 2 = a function that is called in one place
+fn countnames() { var i: i64 = 0; while i < NT { if TK[i] == T_NAME { NCALL[TV[i]] = NCALL[TV[i]] + 1; } i = i + 1; } }
 fn inlinable(f: i64) -> bool {
   if ((ARCHV == 2) || (NOEMIT > 0)) || ((PASS == 1) || (INL > 4)) { return 1 == 0; }
-  if ((FSZ[f] > INMAX) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
+  var most: i64 = INMAX;
+  if NLP > 0 { most = 2 * INMAX; if NCALL[FNM[f]] == 2 { most = 20 * INMAX; } }
+  if ((FSZ[f] > most) || (NI > 20000)) || (NVR > 15000) { return 1 == 0; }
   // small recursive functions are unrolled a little
   var i: i64 = 0;
   var n: i64 = 0;
@@ -658,7 +774,7 @@ fn inlined(f: i64, base: i64) {
     setv(pt, CSR[base + i]);
     ES = CSS[base + i];
     if pt == Y_FNREF { ER = FPF[(f * MAXP) + i]; }
-    else if FLP[f] == 1 { keep(); }
+    else if FLP[f] > 0 { keep(); }
     else { pin(); }
     if pt == Y_REGION { ES = FPR[(f * MAXP) + i]; }
     bind(FPM[(f * MAXP) + i], pt, ER, ES, 0);
@@ -819,7 +935,7 @@ fn d_global() {
   if is('[') { t = ptype(1); if YK[t] != Y_TENSOR { if no(is('@')) { fail(5); } P = p; } }
   if YK[t] != Y_TENSOR {
     t = memty();
-    if ((t == Y_U8) || (t == Y_I8)) || (t == Y_I32) { P = P - 1; fail(37); }
+    if ((t == Y_U8) || (t == Y_I8)) || ((t == Y_I32) || (t == Y_U32)) { P = P - 1; fail(37); }
     if YK[t] == Y_LIST { P = p; fail(36); }
     if isst(t) { if SVO[YE[t]] == 1 { P = p; fail(36); } }
   }
@@ -869,9 +985,8 @@ fn d_global() {
     }
   }
   else {
-    BSSN = align(BSSN, 64);
-    VA[NV] = BSSN;
-    BSSN = BSSN + sz;
+    VA[NV] = sz;                             // its place comes later
+    BSSN = BSSN + align(sz, 64);
   }
   NV = NV + 1;
   eat(';');
@@ -1062,13 +1177,18 @@ fn skip(o: i64, c: i64) {
 fn d_target() {
   // target <cpu> <os>;   must be the first line
   if isk(K_X86_AVX512) { ARCHV = 0; VLV = 16; AMXV = 1; }
+  else if isk(K_X86_SSE2) { ARCHV = 0; VLV = 4; AMXV = 0; }
   else if isk(K_X86_AVX2) { ARCHV = 0; VLV = 8; AMXV = 0; }
   else if isk(K_ARM64) { ARCHV = 1; VLV = 4; AMXV = 0; }
+  else if isk(K_RISCV64) { ARCHV = 3; VLV = 1; AMXV = 0; if TV[P + 1] != K_LINUX { P = P + 1; fail(1); } }
+  else if isk(K_WASM) { ARCHV = 4; VLV = 4; AMXV = 0; if TV[P + 1] != K_WASI { P = P + 1; fail(1); } }
   else if isk(K_SPIRV) { ARCHV = 2; VLV = 4; AMXV = 0; P = P + 1; eat(';'); return; }
   else { fail(1); }
   P = P + 1;
   if isk(K_LINUX) { OSV = 0; }
   else if isk(K_BARE) { OSV = 1; AMXV = 0; }
+  else if ARCHV == 4 { OSV = 2; }
+  else if isk(K_WINDOWS) && (ARCHV == 0) { OSV = 3; AMXV = 0; }
   else { fail(1); }
   P = P + 1;
   bases();

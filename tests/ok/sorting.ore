@@ -1,0 +1,34 @@
+// The sort of the library, which has several ways to do it, against its plain merge sort
+//= 0
+use io, text, sort;
+struct P { k: i64, i: i64 }
+fn mine(a: i64, b: i64) -> bool { return a < b; }
+fn mdown(a: i64, b: i64) -> bool { return a > b; }
+fn mup64(a: f64, b: f64) -> bool { return a < b; }
+fn mdown64(a: f64, b: f64) -> bool { return a > b; }
+fn byk(a: P, b: P) -> bool { return a.k < b.k; }
+fn bykd(a: P, b: P) -> bool { return a.k > b.k; }
+fn slow[T: type, a](x: [T]@a, before: fn(T, T) -> bool) { region t { merge_sort(x, new(t, [T], len(x)), before); } }
+fn main() -> i64 uses read, write {
+  var bad: i64 = 0; var z: i64 = 88172645463325252;
+  for round in 0..120 {
+    region r {
+      z = z ^ (z << 13); z = z ^ lshr(z, 7); z = z ^ (z << 17);
+      var n: i64 = (z & 1023); if (round % 60) == 7 { n = 70000; }
+      let kind: i64 = lshr(z, 20) % 8; let cut: i64 = lshr(z, 30) & 63;
+      let a: [i64]@r = new(r, [i64], n); let b: [i64]@r = new(r, [i64], n); let p: [P]@r = new(r, [P], n); let q: [P]@r = new(r, [P], n);
+      let f: [f64]@r = new(r, [f64], n); let g: [f64]@r = new(r, [f64], n);
+      for i in 0..n {
+        z = z ^ (z << 13); z = z ^ lshr(z, 7); z = z ^ (z << 17);
+        var v: i64 = z >> cut;
+        if kind == 1 { v = i; } if kind == 2 { v = -i; } if kind == 3 { v = z & 3; } if kind == 4 { v = i % 17; } if kind == 5 { v = i; if (z & 63) == 0 { v = z & 1023; } } if kind == 6 { v = (v >> 12) << 12; }
+        a[i] = v; b[i] = v; p[i] = P(v, i); q[i] = p[i]; f[i] = f64(v % 1000) / 8.0; if (z & 7) == 0 { f[i] = 0.0 * f[i]; } g[i] = f[i];
+      }
+      if (round & 1) == 0 { sort(a, up); slow(b, mine); sort(p, byk); slow(q, byk); sort(f, up64); slow(g, mup64); }
+      else { sort(a, down); slow(b, mdown); sort(p, bykd); slow(q, bykd); sort(f, down64); slow(g, mdown64); }
+      for i in 0..n { if (a[i] != b[i]) || (((p[i].k != q[i].k) || (p[i].i != q[i].i)) || (bits(f[i]) != bits(g[i]))) { bad = bad + 1; } }
+    }
+  }
+  print_int(bad); print("\n");
+  return 0;
+}

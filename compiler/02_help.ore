@@ -43,6 +43,7 @@ fn saytype(t: i64) {
   if t == Y_U8 { sayname(K_U8); return; }
   if t == Y_I8 { sayname(K_I8); return; }
   if t == Y_I32 { sayname(K_I32); return; }
+  if t == Y_U32 { sayname(K_U32); return; }
   if t == Y_REGION { sayname(K_REGION); return; }
   if t == Y_FNREF { sayname(K_FN); return; }
   if t == Y_HANDLE { sayname(K_OWN); mput(' '); sayname(K_STREAM); return; }

@@ -1,0 +1,22 @@
+// A value read in the test of a loop and used only in its body is read again for every round
+//= 5 5  6 4  7 3  8 2  9 1  10 0
+struct P { k: i64, i: i64 }
+fn byk(a: P, b: P) -> bool { return a.k < b.k; }
+fn insert[a](x: [P]@a) {
+  for i in 1..len(x) {
+    let v: P = x[i];
+    var j: i64 = i;
+    while j > 0 { if !byk(v, x[j - 1]) { break; } x[j] = x[j - 1]; j = j - 1; }
+    x[j] = v;
+  }
+}
+fn main() -> i64 uses write {
+  region r {
+    let p: [P]@r = new(r, [P], 6);
+    for i in 0..6 { p[i] = P(10 - i, i); }
+    insert(p);
+    for i in 0..6 { print_int(p[i].k); print(" "); print_int(p[i].i); if i < 5 { print("  "); } }
+    print("\n");
+  }
+  return 0;
+}

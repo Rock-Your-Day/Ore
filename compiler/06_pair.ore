@@ -1,0 +1,444 @@
+//@compiler/06_pair.ore
+// Two equal calculations on 64-bit floats that do not need each other become one on a pair: two lanes in a register of
+// 128 bits. Pairs start at two stores next to each other, at sums of two products, and at divisions and square roots,
+// which take as long for two as for one. From there they grow to where their operands come from, as long as that saves
+// instructions. Then the piece of code is written anew in an order in which everything is made before it is used.
+const X_JOIN: i64 = 21;    // operations of O_VX: pair (a, b)
+const X_LOW: i64 = 22;     // float = first lane of a
+const X_HIGH: i64 = 23;    // second lane
+const MAXPB: i64 = 1500;   // instructions in a piece
+global PBA: i64;           // the piece: first instruction, and the one behind the last
+global PBZ: i64;
+global PEH: [i64: 60000];  // what an instruction needs to come first: PET, more in PEN
+global PET: [i64: 200000];
+global PEN: [i64: 200000];
+global NPE: i64;
+global PWG: [i64: 60000];  // the group of an instruction, or -1
+global PGA: [i64: 8192];   // its two instructions, and the pair they make; -1 for stores
+global PGB: [i64: 8192];
+global PGV: [i64: 8192];
+global NPG: i64;
+global PJA: [i64: 8192];   // pairs joined from two values
+global PJB: [i64: 8192];
+global PJV: [i64: 8192];
+global NPJ: i64;
+global PST: [i64: 60000];  // stamps
+global PSTP: i64;
+global PMD: [i64: 60000];  // 1 = made, 2 = being made
+global PXT: [i64: 60000];  // 1 = the value stands alone in its register again
+global PUS: [i64: 60000];  // uses of the result in this piece
+global PLD: [i64: 40000];  // last instruction of this piece that sets a variable
+global PCB: i64;           // steps left for a look at the costs
+
+fn pairclass() -> i64 { if ARCHV != 0 { return 4; } return 5; }        // there all vectors have 128 bits
+fn inpiece(j: i64) -> bool { return (j >= PBA) && (j < PBZ); }
+fn needsfirst(i: i64, j: i64) {
+  // instruction i must stay behind j
+  if (j < PBA) || (i == j) { return; }
+  if NPE >= 199990 { return; }
+  PET[NPE] = j; PEN[NPE] = PEH[i]; PEH[i] = NPE;
+  NPE = NPE + 1;
+}
+fn needsvalue(i: i64, v: i64) {
+  if v < 0 { return; }
+  if VK[v] == 1 { return; }
+  let j: i64 = PLD[v];
+  if j >= PBA { needsfirst(i, j); PUS[j] = PUS[j] + 1; }
+}
+fn steady(v: i64) -> bool {
+  // the same value in all of the piece?
+  if v < 0 { return 1 == 1; }
+  if (VK[v] == 1) || (DCT[v] == 1) { return 1 == 1; }
+  var j: i64 = DHD[v];
+  while j >= 0 { if inpiece(j) { return 1 == 0; } j = DNX[j]; }
+  return 1 == 1;
+}
+fn elsewhere(j: i64, i: i64) -> bool {
+  // do the loads or stores j and i touch different places?
+  if no(sameval(IB[j], IB[i])) || (((IK[j] & 15) != (IK[i] & 15)) || (IA[j] != IA[i])) { return 1 == 0; }
+  if no(steady(IA[i])) || no(steady(IB[i])) { return 1 == 0; }
+  let p: i64 = IK[j] >> 4;
+  let q: i64 = IK[i] >> 4;
+  return ((p + esize(IT[j])) <= q) || ((q + esize(IT[i])) <= p);
+}
+fn needlist() {
+  // fills the lists
+  NPE = 0;
+  var trc: i64 = 0 - 1;
+  var i: i64 = PBA;
+  while i < PBZ {
+    PEH[i] = 0 - 1; PWG[i] = 0 - 1; PMD[i] = 0; PXT[i] = 0; PUS[i] = 0; PST[i] = 0;
+    if hasd(IO[i]) { PLD[ID[i]] = 0 - 1; }
+    i = i + 1;
+  }
+  i = PBA;
+  while i < PBZ {
+    let o: i64 = IO[i];
+    if o != O_NOP {
+      needsvalue(i, IA[i]); needsvalue(i, IB[i]); needsvalue(i, IC[i]);
+      if hasd(o) {
+        let d: i64 = ID[i];
+        if DCT[d] != 1 {
+          // behind the last value and all that read it
+          var j: i64 = i - 1;
+          var more: bool = 1 == 1;
+          while more && (j >= PBA) {
+            if IO[j] != O_NOP {
+              if reads(j, d) { needsfirst(i, j); }
+              if hasd(IO[j]) { if ID[j] == d { needsfirst(i, j); more = 1 == 0; } }
+            }
+            j = j - 1;
+          }
+        }
+        PLD[d] = i;
+      }
+      if (o == O_LD) || (o == O_ST) {
+        var j: i64 = i - 1;
+        while j >= PBA {
+          if (IO[j] == O_ST) || ((IO[j] == O_LD) && (o == O_ST)) { if no(elsewhere(j, i)) { needsfirst(i, j); } }
+          j = j - 1;
+        }
+      }
+      // what a check protects stays behind it
+      if ((o == O_LD) || (o == O_ST)) || ((o == O_TRC) || ((o == O_DIV) || (o == O_REM))) { if trc >= 0 { needsfirst(i, trc); } }
+      if o == O_TRC { trc = i; }
+    }
+    i = i + 1;
+  }
+}
+fn reaches(i: i64, to: i64) -> bool {
+  // does i need 'to', directly or through others?
+  if i == to { return 1 == 1; }
+  if PST[i] == PSTP { return 1 == 0; }
+  PST[i] = PSTP;
+  let g: i64 = PWG[i];
+  if g >= 0 {
+    if PST[PGA[g]] != PSTP { if reaches(PGA[g], to) { return 1 == 1; } }
+    if PST[PGB[g]] != PSTP { if reaches(PGB[g], to) { return 1 == 1; } }
+  }
+  var e: i64 = PEH[i];
+  while e >= 0 { if reaches(PET[e], to) { return 1 == 1; } e = PEN[e]; }
+  return 1 == 0;
+}
+fn together(i: i64, j: i64) -> bool {
+  // can instructions i and j be one?
+  if (i < 0) || ((j < 0) || (i == j)) { return 1 == 0; }
+  if no(inpiece(i)) || no(inpiece(j)) { return 1 == 0; }
+  if (PWG[i] >= 0) || (PWG[j] >= 0) { return 1 == 0; }
+  let o: i64 = IO[i];
+  if (IO[j] != o) || ((IT[i] != Y_F64) || (IT[j] != Y_F64)) { return 1 == 0; }
+  if (o == O_LD) || (o == O_ST) {
+    if (IA[i] != IA[j]) || (no(sameval(IB[i], IB[j])) || (IK[j] != (IK[i] + 128))) { return 1 == 0; }
+    if no(steady(IA[i])) || no(steady(IB[i])) { return 1 == 0; }
+  }
+  else {
+    if no(((o >= O_ADD) && (o <= O_DIV)) || ((o == O_MIN) || ((o == O_MAX) || (o == O_SQRT)))) { return 1 == 0; }
+    if IK[i] != IK[j] { return 1 == 0; }
+  }
+  if o != O_ST { if ((VM[ID[i]] != 0) || (VM[ID[j]] != 0)) || ((VC[ID[i]] != 3) || (VC[ID[j]] != 3)) { return 1 == 0; } }
+  PSTP = PSTP + 1;
+  if reaches(i, j) { return 1 == 0; }
+  PSTP = PSTP + 1;
+  return no(reaches(j, i));
+}
+fn haspair(a: i64, b: i64) -> i64 {
+  // the group whose lanes are a and b, or -1
+  let i: i64 = only(a);
+  let j: i64 = only(b);
+  if ((i < 0) || (j < 0)) || (no(inpiece(i)) || no(inpiece(j))) { return 0 - 1; }
+  if PWG[i] < 0 { return 0 - 1; }
+  if (PGA[PWG[i]] == i) && (PGB[PWG[i]] == j) { return PWG[i]; }
+  return 0 - 1;
+}
+fn weight(o: i64) -> i64 { if (o == O_DIV) || (o == O_SQRT) { return 5; } return 1; }
+fn paircost(a: i64, b: i64, deep: i64) -> i64 {
+  // instructions more, or fewer, if a and b are wanted as a pair
+  PCB = PCB - 1;
+  if a == b { if inpiece(only(a)) { return 1; } return 0; }
+  if haspair(a, b) >= 0 { return 0; }
+  if (deep > 12) || (PCB < 0) { return 1; }
+  let i: i64 = only(a);
+  let j: i64 = only(b);
+  if no(together(i, j)) { return 1; }
+  var c: i64 = 0 - weight(IO[i]);
+  if IO[i] != O_LD {
+    c = c + paircost(IA[i], IA[j], deep + 1);
+    if (IB[i] >= 0) && ((IA[i] != IB[i]) || (IA[j] != IB[j])) { c = c + paircost(IB[i], IB[j], deep + 1); }
+  }
+  if c > 1 { return 1; }
+  return c;
+}
+fn pairup(i: i64, j: i64) {
+  // makes i and j a group, and groups of what they need where that is cheaper than joining
+  if NPG >= 8190 { return; }
+  let g: i64 = NPG;
+  PGA[g] = i; PGB[g] = j; PGV[g] = 0 - 1;
+  PWG[i] = g; PWG[j] = g;
+  NPG = NPG + 1;
+  if IO[i] != O_ST { PGV[g] = nv(pairclass()); }
+  if IO[i] == O_LD { return; }
+  if IO[i] == O_ST { pairvalues(IC[i], IC[j]); return; }
+  pairvalues(IA[i], IA[j]);
+  if IB[i] >= 0 { pairvalues(IB[i], IB[j]); }
+}
+fn pairvalues(a: i64, b: i64) {
+  if (a == b) || (haspair(a, b) >= 0) { return; }
+  PCB = 200;
+  if paircost(a, b, 0) < 1 { if together(only(a), only(b)) { pairup(only(a), only(b)); } }
+}
+fn ready(a: i64, b: i64) -> bool { return (a == b) || (haspair(a, b) >= 0); }
+fn beginnings() {
+  // stores next to each other
+  var i: i64 = PBA;
+  while i < PBZ {
+    if ((IO[i] == O_ST) && (IT[i] == Y_F64)) && (PWG[i] < 0) {
+      var j: i64 = PBA;
+      while j < PBZ {
+        if (IO[j] == O_ST) && (IK[j] == (IK[i] + 128)) {
+          if together(i, j) {
+            PCB = 200;
+            if paircost(IC[i], IC[j], 0) < 1 { pairup(i, j); j = PBZ; }
+          }
+        }
+        j = j + 1;
+      }
+    }
+    i = i + 1;
+  }
+  // sums of two that would otherwise have to be taken out of a pair one by one
+  i = PBA;
+  while i < PBZ {
+    if ((IO[i] == O_ADD) && (IT[i] == Y_F64)) && (PWG[i] < 0) {
+      let x: i64 = only(IA[i]);
+      let y: i64 = only(IB[i]);
+      if together(x, y) { if (IO[x] != O_LD) && (ready(IA[x], IA[y]) && ready(IB[x], IB[y])) { pairup(x, y); } }
+    }
+    i = i + 1;
+  }
+  // divisions, then square roots
+  var o: i64 = O_DIV;
+  while o > 0 {
+    i = PBA;
+    while i < PBZ {
+      if ((IO[i] == o) && (IT[i] == Y_F64)) && (PWG[i] < 0) {
+        var j: i64 = i + 1;
+        while (j < PBZ) && (j < (i + 150)) {
+          if IO[j] == o {
+            if together(i, j) {
+              PCB = 200;
+              if paircost(ID[i], ID[j], 0) < 0 { pairup(i, j); j = PBZ; }
+            }
+          }
+          j = j + 1;
+        }
+      }
+      i = i + 1;
+    }
+    if o == O_DIV { o = O_SQRT; } else { o = 0; }
+  }
+}
+fn alone(v: i64) {
+  // v in a register of its own
+  let j: i64 = only(v);
+  if j < 0 { return; }
+  if no(inpiece(j)) { return; }
+  let g: i64 = PWG[j];
+  if (g < 0) || (PXT[j] == 1) { return; }
+  PXT[j] = 1;
+  if PGA[g] == j { jput(O_VX, Y_F64, v, PGV[g], 0 - 1, 0 - 1, X_LOW, j); } else { jput(O_VX, Y_F64, v, PGV[g], 0 - 1, 0 - 1, X_HIGH, j); }
+}
+fn lane(v: i64) -> i64 {
+  // a register whose first lane is v: for calculations on one float, which look at that lane only
+  let j: i64 = only(v);
+  if j >= 0 {
+    if inpiece(j) { if (PWG[j] >= 0) && (PXT[j] == 0) { if PGA[PWG[j]] == j { return PGV[PWG[j]]; } } }
+  }
+  alone(v);
+  return v;
+}
+fn aspair(a: i64, b: i64, like: i64) -> i64 {
+  let g: i64 = haspair(a, b);
+  if g >= 0 { return PGV[g]; }
+  var k: i64 = 0;
+  while k < NPJ { if (PJA[k] == a) && (PJB[k] == b) { return PJV[k]; } k = k + 1; }
+  let x: i64 = lane(a);
+  let y: i64 = lane(b);
+  let r: i64 = nv(pairclass());
+  if a == b { jput(O_VX, Y_F64, r, x, 0 - 1, 0 - 1, X_SPLAT, like); } else { jput(O_VX, Y_F64, r, x, y, 0 - 1, X_JOIN, like); }
+  if (NPJ < 8190) && (steady(a) && steady(b)) { PJA[NPJ] = a; PJB[NPJ] = b; PJV[NPJ] = r; NPJ = NPJ + 1; }
+  return r;
+}
+fn first0(i: i64) {
+  var e: i64 = PEH[i];
+  while e >= 0 { makeit(PET[e]); e = PEN[e]; }
+}
+fn makeit(i: i64) {
+  // puts i into the new list, after all it needs
+  if PMD[i] == 1 { return; }
+  if PMD[i] == 2 { fail(22); }                 // two that need each other: 'together' does not allow it
+  let g: i64 = PWG[i];
+  if g < 0 {
+    PMD[i] = 2;
+    first0(i);
+    PMD[i] = 1;
+    let o: i64 = IO[i];
+    if o == O_NOP { return; }
+    if (IT[i] == Y_F64) && (((o >= O_ADD) && (o <= O_DIV)) || ((o == O_MIN) || ((o == O_MAX) || (o == O_SQRT)))) {
+      if VC[ID[i]] == 3 {
+        let x: i64 = lane(IA[i]);
+        var y: i64 = IB[i];
+        if y >= 0 { y = lane(y); }
+        jput(o, Y_F64, ID[i], x, y, 0 - 1, IK[i], i);
+        return;
+      }
+    }
+    alone(IA[i]);
+    alone(IB[i]);
+    alone(IC[i]);
+    jcopy(i);
+    return;
+  }
+  let p: i64 = PGA[g];
+  let q: i64 = PGB[g];
+  PMD[p] = 2; PMD[q] = 2;
+  first0(p);
+  first0(q);
+  PMD[p] = 1; PMD[q] = 1;
+  if IO[p] == O_LD { jput(O_WLD, Y_F64, PGV[g], IA[p], IB[p], 0 - 1, IK[p], p); return; }
+  if IO[p] == O_ST { let c: i64 = aspair(IC[p], IC[q], p); jput(O_WST, Y_F64, 0 - 1, IA[p], IB[p], c, IK[p], p); return; }
+  let a: i64 = aspair(IA[p], IA[q], p);
+  var b: i64 = 0 - 1;
+  if IB[p] >= 0 { b = aspair(IB[p], IB[q], p); }
+  jput(IO[p], Y_F64, PGV[g], a, b, 0 - 1, IK[p], p);
+}
+fn takeslong(i: i64) -> bool { return ((IO[i] == O_DIV) || (IO[i] == O_SQRT)) && (VC[ID[i]] > 0); }
+fn started(i: i64) {
+  // The processor has one unit for divisions and square roots, and it is slow. It must not wait for work: when the code
+  // gets to one, the next two are started too, with all they need, before what uses this one.
+  if no(takeslong(i)) { return; }
+  var early: i64 = 0;
+  var j: i64 = i + 1;
+  while (j < PBZ) && (early < 2) {
+    if takeslong(j) {
+      var first: i64 = j;
+      if PWG[j] >= 0 { first = min2(PGA[PWG[j]], PGB[PWG[j]]); }
+      if (first > i) && (first == j) { if PMD[j] == 0 { makeit(j); } early = early + 1; }
+    }
+    j = j + 1;
+  }
+}
+fn pairs() {
+  if (ARCHV > 1) && (ARCHV != 4) { return; }
+  definitions();
+  var i: i64 = 0;
+  while i < NVR { UCT[i] = 0; PLD[i] = 0 - 1; i = i + 1; }
+  i = 0;
+  while i < NI { tally(i, 1); i = i + 1; }
+  NJ = 0;
+  PSTP = 1;
+  i = 0;
+  while i < NI {
+    if no(isplain(IO[i])) || (IO[i] == O_IF) { jcopy(i); i = i + 1; }
+    else {
+      var z: i64 = i;
+      var floats: i64 = 0;
+      var slow: i64 = 0;                 // divisions and square roots
+      while ((z < NI) && ((z - i) < MAXPB)) && (isplain(IO[z]) && (IO[z] != O_IF)) {
+        if (IT[z] == Y_F64) && ((IO[z] >= O_ADD) && (IO[z] <= O_SQRT)) { floats = floats + 1; }
+        if IO[z] != O_NOP { if takeslong(z) { slow = slow + 1; } }
+        z = z + 1;
+      }
+      PBA = i; PBZ = z;
+      NPG = 0;
+      if ((floats > 3) || (slow > 1)) && (NVR < (MAXV - 6000)) { needlist(); if NPE < 199990 { beginnings(); } else { slow = 0; } } else { slow = 0; }
+      if (NPG == 0) && (slow < 2) { while i < z { jcopy(i); i = i + 1; } }
+      else {
+        NPJ = 0;
+        while i < z { makeit(i); started(i); i = i + 1; }
+        i = PBA;
+        while i < z {
+          if (PWG[i] >= 0) && (IO[i] != O_ST) { if UCT[ID[i]] > PUS[i] { alone(ID[i]); } }
+          i = i + 1;
+        }
+      }
+    }
+  }
+  jdone();
+}
+// ---- stores nobody reads, tests with a known answer ----
+fn laststores() {
+  // a store is left out if the next one to the same place comes before anything that may read it
+  definitions();
+  PBA = 0; PBZ = NI;
+  var i: i64 = 0;
+  while i < NI {
+    if IO[i] == O_ST {
+      var j: i64 = i + 1;
+      while (j < NI) && (j < (i + 500)) {
+        let q: i64 = IO[j];
+        var stop: bool = no(isplain(q));
+        if q == O_ST {
+          if ((IT[j] == IT[i]) && (IK[j] == IK[i])) && (sameval(IA[j], IA[i]) && sameval(IB[j], IB[i])) { IO[i] = O_NOP; stop = 1 == 1; }
+        }
+        if q == O_LD { if no(elsewhere(j, i)) { stop = 1 == 1; } }
+        if hasd(q) { if (ID[j] == IA[i]) || (ID[j] == IB[i]) { stop = 1 == 1; } }
+        if stop { j = NI; }
+        j = j + 1;
+      }
+    }
+    i = i + 1;
+  }
+}
+fn holds(c: i64, a: i64, b: i64) -> bool {
+  let s: i64 = 1 << 63;
+  if c == C_EQ { return a == b; }
+  if c == C_NE { return a != b; }
+  if c == C_LT { return a < b; }
+  if c == C_GE { return a >= b; }
+  if c == C_LE { return a <= b; }
+  if c == C_GT { return a > b; }
+  if c == C_ULT { return (a ^ s) < (b ^ s); }
+  return (a ^ s) >= (b ^ s);
+}
+fn answers() {
+  // a loop without rounds, or a test of constants
+  var any: bool = 1 == 0;
+  var i: i64 = 1;
+  while i < NI {
+    if (IO[i] == O_BRC) && (no(isflt(IT[i])) && (VK[IB[i]] == 1)) {
+      var a: i64 = IA[i];
+      let p: i64 = i - 1;
+      if (IO[p] == O_MOV) && (ID[p] == a) { a = IA[p]; }
+      if VK[a] == 1 {
+        if holds(ID[i], VLO[a], VLO[IB[i]]) {
+          // where the jump goes; nothing in between may be reached from elsewhere
+          var z: i64 = i + 1;
+          while (z < NI) && no((IO[z] == O_LABEL) && (IK[z] == IK[i])) { z = z + 1; }
+          if z < NI {
+            var ok: bool = 1 == 1;
+            var j: i64 = 0;
+            while j < NLAB { LMN[j] = 0; j = j + 1; }
+            j = i + 1;
+            while j < z { if (IO[j] == O_LABEL) || (IO[j] == O_LOOP) { LMN[IK[j]] = 1; } j = j + 1; }
+            j = 0;
+            while j < NI {
+              if (j <= i) || (j > z) {
+                let o: i64 = IO[j];
+                if ((o == O_BR) || (o == O_BRC)) || ((o == O_KBR) || (o == O_IF)) { if LMN[IK[j]] == 1 { ok = 1 == 0; } }
+                if o == O_LOOP { if LMN[ID[j]] == 1 { ok = 1 == 0; } if LMN[IB[j]] == 1 { ok = 1 == 0; } }
+              }
+              else if (IO[j] == O_LOOP) || (IO[j] == O_ENDL) { LMN[IK[j]] = LMN[IK[j]] + 2; }
+              j = j + 1;
+            }
+            j = i + 1;
+            while j < z { if (IO[j] == O_LOOP) || (IO[j] == O_ENDL) { if LMN[IK[j]] != 5 { ok = 1 == 0; } } j = j + 1; }
+            if ok { j = i; while j < z { IO[j] = O_NOP; j = j + 1; } any = 1 == 1; }
+          }
+        }
+        else { IO[i] = O_NOP; any = 1 == 1; }
+      }
+    }
+    i = i + 1;
+  }
+  if any { NJ = 0; i = 0; while i < NI { jcopy(i); i = i + 1; } jdone(); }
+}

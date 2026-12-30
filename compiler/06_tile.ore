@@ -1,0 +1,340 @@
+//@compiler/06_tile.ore
+// Three loops around one store, like a product of matrices "for i, for k, for j: c[i, j] = c[i, j] + a[i, k] * b[k, j]",
+// read all of b again for every i. If b is large, that comes from slow memory each time. Here such loops get a second
+// form, which does all i for 8 values of k, then for the next 8, and so on. Every element still gets the same sums in the
+// same order. Code in front makes sure that no check can fail and that nothing overlaps; otherwise the old form runs.
+// Every index and address is a sum of counters, each times a fixed number that is not negative. So it is smallest where
+// all counters are smallest, and largest where they are largest: looking at those two is enough.
+const TILE: i64 = 8;
+const TILEMIN: i64 = 32768;    // elements for one i that make it worthwhile
+global TOK: i64;           // 0 = these loops stay as they are
+global TLP: [i64: 3];      // the loops: outer, middle, inner
+global TCO: [i64: 3];      // their counters, first and last value
+global TLO: [i64: 3];
+global THI: [i64: 3];
+global TSU: [i64: 3];      // what stands for the counters now
+global TP0: i64;           // first and last instruction of all three
+global TPZ: i64;
+global TLV: [i64: 64];     // values from outside, and how many bits they may have
+global TLM: [i64: 64];
+global NTL: i64;
+global TDN: [i64: 60000];  // 1 = the loop with this head label is done
+global TLB: [i64: 60000];  // a label in the second form
+
+fn forloop(l: i64, n: i64) -> bool {
+  // is loop l "for counter in first..last" with steps of 1?
+  let a: i64 = OLA[l];
+  let b: i64 = OLZ[l] - 1;
+  if (b - a) < 3 { return 1 == 0; }
+  if (IO[b] != O_BRC) || ((ID[b] != C_LT) || (IK[b] != IK[a])) { return 1 == 0; }
+  let v: i64 = IA[b];
+  let s: i64 = b - 1;
+  if (VM[v] != 2) || ((IO[s] != O_ADD) || ((ID[s] != v) || (IA[s] != v))) { return 1 == 0; }
+  if (VK[IB[s]] != 1) || (DCT[v] != 2) { return 1 == 0; }
+  if VLO[IB[s]] != 1 { return 1 == 0; }
+  var m: i64 = DHD[v];
+  if m == s { m = DNX[m]; }
+  if (IO[m] != O_MOV) || (m > a) { return 1 == 0; }
+  TLP[n] = l; TCO[n] = v; TLO[n] = IA[m]; THI[n] = IB[b];
+  return 1 == 1;
+}
+fn within(v: i64) -> bool { if VK[v] == 1 { return 1 == 0; } return (DCT[v] > 0) && ((DPO[v] >= TP0) && (DPO[v] <= TPZ)); }
+fn whichof(v: i64) -> i64 { if v == TCO[0] { return 0; } if v == TCO[1] { return 1; } if v == TCO[2] { return 2; } return 0 - 1; }
+fn mostbits(v: i64, lim: i64) {
+  var i: i64 = 0;
+  while i < NTL { if TLV[i] == v { if lim < TLM[i] { TLM[i] = lim; } return; } i = i + 1; }
+  if NTL > 60 { TOK = 0; return; }
+  TLV[NTL] = v; TLM[NTL] = lim;
+  NTL = NTL + 1;
+}
+fn bitsof(v: i64, lim: i64) -> i64 {
+  // v is never negative and has at most this many bits, if values from outside keep to their limits
+  if VK[v] == 1 {
+    if VLO[v] < 0 { TOK = 0; return 0; }
+    var n: i64 = 0;
+    while (VLO[v] >> n) > 0 { n = n + 1; }
+    return n;
+  }
+  if whichof(v) >= 0 { return 20; }
+  if no(within(v)) { mostbits(v, lim); return lim; }
+  let j: i64 = only(v);
+  if j < 0 { TOK = 0; return 0; }
+  let o: i64 = IO[j];
+  var n: i64 = 99;
+  if (IT[j] == Y_I64) && (VC[v] == 0) {
+    if o == O_MOV { return bitsof(IA[j], lim); }
+    if (o == O_ADD) && (IK[j] == 0) { n = maxi(bitsof(IA[j], lim), bitsof(IB[j], lim)) + 1; }
+    if (o == O_MUL) && (IK[j] == 0) { n = bitsof(IA[j], 20) + bitsof(IB[j], 20); }
+    if (o == O_LEA) && (IK[j] >= 0) {
+      n = maxi(bitsof(IA[j], lim), 31);
+      if IB[j] >= 0 { n = maxi(n, bitsof(IB[j], 20) + 4); }
+      n = n + 1;
+    }
+  }
+  if n > 62 { TOK = 0; }
+  return n;
+}
+fn depof(v: i64) -> i64 {
+  // the counters v depends on: 1 outer, 2 middle, 4 inner
+  if v < 0 { return 0; }
+  if VK[v] == 1 { return 0; }
+  let w: i64 = whichof(v);
+  if w >= 0 { return 1 << w; }
+  if no(within(v)) { return 0; }
+  let j: i64 = only(v);
+  if j < 0 { TOK = 0; return 0; }
+  let a: i64 = depof(IA[j]);
+  let b: i64 = depof(IB[j]);
+  if (IO[j] == O_MUL) && ((a > 0) && (b > 0)) { TOK = 0; }
+  return a | b;
+}
+fn corner(v: i64) -> i64 {
+  // the value of v if the counters are TSU
+  if VK[v] == 1 { return v; }
+  let w: i64 = whichof(v);
+  if w >= 0 { return TSU[w]; }
+  if no(within(v)) { return v; }
+  let j: i64 = only(v);
+  let a: i64 = corner(IA[j]);
+  var b: i64 = IB[j];
+  if b >= 0 { b = corner(b); }
+  return jnew(IO[j], IT[j], 0, a, b, IK[j], j);
+}
+fn placeof(i: i64, more: i64) -> i64 {
+  // the address that load or store i uses then, plus 'more' bytes
+  let a: i64 = corner(IA[i]);
+  var b: i64 = IB[i];
+  if b >= 0 { b = corner(b); }
+  return jnew(O_LEA, Y_I64, 0, a, b, IK[i] + (more * 16), i);
+}
+fn sizeok(i: i64) {
+  if IK[i] < 0 { TOK = 0; return; }
+  if bitsof(IA[i], 47) > 60 { TOK = 0; }
+  if IB[i] >= 0 { if bitsof(IB[i], 20) > 56 { TOK = 0; } }
+}
+fn lowest() { TSU[0] = TLO[0]; TSU[1] = TLO[1]; TSU[2] = TLO[2]; }
+fn guarded(i: i64) -> bool {
+  // a branch of the loops themselves?
+  var n: i64 = 0;
+  while n < 3 {
+    let l: i64 = TLP[n];
+    if i == (OLZ[l] - 1) { return 1 == 1; }
+    if (i == (OLA[l] - 1)) && ((IK[i] == ID[OLA[l]]) && (ID[i] == C_GE)) { return (IA[i] == TCO[n]) && (IB[i] == THI[n]); }
+    n = n + 1;
+  }
+  return 1 == 0;
+}
+fn suits() -> i64 {
+  // can the three loops be changed? Returns the store, or -1
+  TOK = 1;
+  NTL = 0;
+  var st: i64 = 0 - 1;
+  var i: i64 = 0;
+  if (OLA[TLP[0]] - TP0) > 2 { return 0 - 1; }
+  while i < 3 {
+    if within(THI[i]) || within(TLO[i]) { return 0 - 1; }
+    if bitsof(TLO[i], 20) > 20 { return 0 - 1; }
+    if bitsof(THI[i], 20) > 20 { return 0 - 1; }
+    i = i + 1;
+  }
+  i = 0;
+  while i < NI {
+    // nothing from inside is used outside
+    if (i < TP0) || (i > TPZ) {
+      if IA[i] >= 0 { if within(IA[i]) { return 0 - 1; } }
+      if (IB[i] >= 0) && (IO[i] != O_LOOP) { if within(IB[i]) { return 0 - 1; } }
+      if IC[i] >= 0 { if within(IC[i]) { return 0 - 1; } }
+    }
+    i = i + 1;
+  }
+  i = TP0;
+  while i <= TPZ {
+    let o: i64 = IO[i];
+    if o == O_ST {
+      if (st >= 0) || (OLI[i] != TLP[2]) { return 0 - 1; }
+      st = i;
+      sizeok(i);
+    }
+    else if o == O_BRC { if no(guarded(i)) { return 0 - 1; } }
+    else if o == O_TRC {
+      if isflt(IT[i]) { return 0 - 1; }
+      if bitsof(IA[i], 47) > 62 { return 0 - 1; }
+      if bitsof(IB[i], 47) > 62 { return 0 - 1; }
+      let a: i64 = depof(IA[i]);
+      let b: i64 = depof(IB[i]);
+      var ok: bool = 1 == 0;
+      if ID[i] == C_UGE { ok = b == 0; }
+      if ID[i] == C_ULT { ok = a == 0; }
+      if (ID[i] == C_LT) && (VK[IB[i]] == 1) { ok = VLO[IB[i]] == 0; }
+      if no(ok) { return 0 - 1; }
+    }
+    else if hasd(o) && (o <= O_LASTPURE) {
+      if (DCT[ID[i]] != 1) && (whichof(ID[i]) < 0) { return 0 - 1; }
+      if (VM[ID[i]] == 1) || ((VC[ID[i]] == 2) || (VC[ID[i]] == 4)) { return 0 - 1; }
+      if o == O_LD { sizeok(i); }
+    }
+    else if (o != O_NOP) && ((o != O_LABEL) && ((o != O_LOOP) && ((o != O_ENDL) && (o != O_IF)))) { return 0 - 1; }
+    if TOK == 0 { return 0 - 1; }
+    i = i + 1;
+  }
+  if st < 0 { return 0 - 1; }
+  // the store must move with the outer counter and not with the middle one; something must be read again for each i
+  if ((depof(IA[st]) | depof(IB[st])) & 3) != 1 { return 0 - 1; }
+  var reads0: bool = 1 == 0;
+  i = OLA[TLP[2]];
+  while i <= TPZ {
+    if (IO[i] == O_LD) && (OLI[i] == TLP[2]) { if (depof(IA[i]) | depof(IB[i])) == 6 { reads0 = 1 == 1; } }
+    i = i + 1;
+  }
+  if (TOK == 0) || no(reads0) { return 0 - 1; }
+  return st;
+}
+fn instead(c: i64, a: i64, b: i64, to: i64) { jput(O_BRC, Y_I64, c, a, b, 0 - 1, to, TP0); }
+fn newlab(l: i64) -> i64 { if TLB[l] < 0 { TLB[l] = label(); TDN[TLB[l]] = 1; } return TLB[l]; }
+fn newname(v: i64) -> i64 {
+  if v < 0 { return v; }
+  if no(within(v)) { return v; }
+  if RNM[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VM[r] = VM[v]; VPIN[r] = VPIN[v]; RNM[v] = r; }
+  return RNM[v];
+}
+fn tile(st: i64) {
+  // the new list: what stood before, the questions, the second form, the old one, the rest
+  let old: i64 = label();
+  let out: i64 = label();
+  var i: i64 = 0;
+  NJ = 0;
+  while i < TP0 { jcopy(i); i = i + 1; }
+  i = 0;
+  while i < NTL { instead(C_NE, jnew(O_LSHR, Y_I64, 0, TLV[i], kc(TLM[i]), 0, TP0), kc(0), old); i = i + 1; }
+  var n: i64 = 0;
+  var rounds0: i64 = 0;
+  var size: i64 = 0;
+  while n < 3 {
+    let r: i64 = jnew(O_SUB, Y_I64, 0, THI[n], TLO[n], 0, TP0);
+    if n == 0 { instead(C_LT, r, kc(4), old); }
+    if n == 1 { instead(C_LT, r, kc(2 * TILE), old); size = r; }
+    if n == 2 { instead(C_LT, r, kc(1), old); size = jnew(O_MUL, Y_I64, 0, size, r, 0, TP0); instead(C_LT, size, kc(TILEMIN), old); }
+    n = n + 1;
+  }
+  let one: i64 = kc(1);
+  let top0: i64 = jnew(O_SUB, Y_I64, 0, THI[0], one, 0, TP0);
+  let top1: i64 = jnew(O_SUB, Y_I64, 0, THI[1], one, 0, TP0);
+  let top2: i64 = jnew(O_SUB, Y_I64, 0, THI[2], one, 0, TP0);
+  // no check fails
+  TSU[0] = top0; TSU[1] = top1; TSU[2] = top2;
+  i = TP0;
+  while i <= TPZ {
+    if IO[i] == O_TRC { if ID[i] != C_LT { let a: i64 = corner(IA[i]); instead(ID[i], a, corner(IB[i]), old); } }
+    i = i + 1;
+  }
+  // the store: what one i writes lies behind what the i before it writes
+  let ss: i64 = esize(IT[st]);
+  let shigh: i64 = placeof(st, ss);
+  lowest();
+  let slow: i64 = placeof(st, 0);
+  TSU[2] = top2;
+  let end1: i64 = placeof(st, ss);
+  lowest();
+  TSU[0] = jnew(O_ADD, Y_I64, 0, TLO[0], one, 0, TP0);
+  instead(C_LT, placeof(st, 0), end1, old);
+  // loads: the same place as the store, or somewhere else. What the outer loop reads before the middle one is read again
+  // in the second form, so that must always be somewhere else
+  i = TP0;
+  while i <= TPZ {
+    if IO[i] == O_LD {
+      if (OLI[i] == TLP[0]) || no(((IA[i] == IA[st]) && (IB[i] == IB[st])) && ((IK[i] == IK[st]) && (IT[i] == IT[st]))) {
+        TSU[0] = top0; TSU[1] = top1; TSU[2] = top2;
+        let high: i64 = placeof(i, esize(IT[i]));
+        lowest();
+        let low: i64 = placeof(i, 0);
+        let ok: i64 = label();
+        instead(C_LE, high, slow, ok);
+        instead(C_LT, low, shigh, old);
+        jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, ok, TP0);
+      }
+    }
+    i = i + 1;
+  }
+  // the second form
+  i = 0;
+  while i < NVR { RNM[i] = 0 - 1; i = i + 1; }
+  i = 0;
+  while i < NLAB { TLB[i] = 0 - 1; i = i + 1; }
+  let k: i64 = nv(0);
+  VM[k] = 2; VLO[k] = VLO[TCO[1]]; VHI[k] = VHI[TCO[1]];
+  let kh: i64 = label();
+  let kc0: i64 = label();
+  let kb: i64 = label();
+  TDN[kh] = 1;
+  jput(O_MOV, Y_I64, k, TLO[1], 0 - 1, 0 - 1, 0, TP0);
+  jput(O_LOOP, 0, kb, 0 - 1, kc0, 0 - 1, kh, TP0);
+  let ke: i64 = jnew(O_MIN, Y_I64, 0, jnew(O_ADD, Y_I64, 0, k, kc(TILE), 0, TP0), THI[1], 0, TP0);
+  i = TP0;
+  while i <= TPZ {
+    let o: i64 = IO[i];
+    if (o == O_LABEL) || (o == O_ENDL) { jput(o, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, newlab(IK[i]), i); }
+    else if o == O_LOOP { jput(o, 0, newlab(ID[i]), 0 - 1, newlab(IB[i]), 0 - 1, newlab(IK[i]), i); }
+    else if o == O_BRC {
+      var b: i64 = IB[i];
+      if IA[i] == TCO[1] { b = ke; }
+      jput(o, IT[i], ID[i], newname(IA[i]), b, 0 - 1, newlab(IK[i]), i);
+    }
+    else if (o != O_NOP) && ((o != O_TRC) && (o != O_IF)) {
+      var a: i64 = newname(IA[i]);
+      if (o == O_MOV) && (ID[i] == TCO[1]) { a = k; }
+      var d: i64 = ID[i];
+      if hasd(o) { d = newname(d); }
+      jput(o, IT[i], d, a, newname(IB[i]), newname(IC[i]), IK[i], i);
+    }
+    i = i + 1;
+  }
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, newlab(ID[OLA[TLP[0]]]), TPZ);
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kc0, TPZ);
+  jput(O_ADD, Y_I64, k, k, kc(TILE), 0 - 1, 0, TPZ);
+  jput(O_BRC, Y_I64, C_LT, k, THI[1], 0 - 1, kh, TPZ);
+  jput(O_ENDL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kh, TPZ);
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, kb, TPZ);
+  jput(O_BR, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, out, TPZ);
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, old, TPZ);
+  i = TP0;
+  while i <= TPZ { jcopy(i); i = i + 1; }
+  jput(O_LABEL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, out, TPZ);
+  while i < NI { jcopy(i); i = i + 1; }
+  jdone();
+}
+fn threefold(l: i64) -> bool {
+  // loop l alone in a loop that is alone in a loop
+  if TDN[IK[OLA[l]]] == 1 { return 1 == 0; }
+  let k: i64 = OLP[l];
+  if k < 0 { return 1 == 0; }
+  let o: i64 = OLP[k];
+  if o < 0 { return 1 == 0; }
+  var n: i64 = 0;
+  while n < NOL { if ((OLP[n] == k) && (n != l)) || (((OLP[n] == o) && (n != k)) || (OLP[n] == l)) { return 1 == 0; } n = n + 1; }
+  if (no(forloop(o, 0)) || no(forloop(k, 1))) || no(forloop(l, 2)) { return 1 == 0; }
+  TPZ = OLZ[o];
+  TP0 = OLA[o] - 1;
+  if IO[TP0] == O_BRC { TP0 = TP0 - 1; }
+  return (TP0 >= 0) && (IO[TP0] == O_MOV);
+}
+fn tiles() {
+  var i: i64 = 0;
+  while i < NLAB { TDN[i] = 0; i = i + 1; }
+  var times: i64 = 0;
+  var more: bool = 1 == 1;
+  while more && (times < 6) {
+    more = 1 == 0;
+    loops();
+    if (NOL < 3) || ((NI > 20000) || (NVR > 15000)) { return; }
+    definitions();
+    var l: i64 = 2;
+    while (l < NOL) && no(more) {
+      if threefold(l) {
+        TDN[IK[OLA[l]]] = 1;
+        let st: i64 = suits();
+        if st >= 0 { tile(st); more = 1 == 1; times = times + 1; }
+      }
+      l = l + 1;
+    }
+  }
+}

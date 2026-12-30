@@ -1,0 +1,1028 @@
+// Every operation that loops over arrays do on several elements at once, next to a loop that never does.
+//= 0 -5297921622639058957
+use io, text;
+global SIZES: [i64: 5] = [1, 7, 8, 40, 100];
+fn f0[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] + b[i]; }
+  return 0;
+}
+fn w0[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] + b[i]; i = i + 1; }
+  return 0;
+}
+fn f1[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] - b[i]; }
+  return 0;
+}
+fn w1[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] - b[i]; i = i + 1; }
+  return 0;
+}
+fn f2[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] * b[i]; }
+  return 0;
+}
+fn w2[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] * b[i]; i = i + 1; }
+  return 0;
+}
+fn f3[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] & b[i]; }
+  return 0;
+}
+fn w3[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] & b[i]; i = i + 1; }
+  return 0;
+}
+fn f4[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] | b[i]; }
+  return 0;
+}
+fn w4[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] | b[i]; i = i + 1; }
+  return 0;
+}
+fn f5[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] ^ b[i]; }
+  return 0;
+}
+fn w5[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] ^ b[i]; i = i + 1; }
+  return 0;
+}
+fn f6[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = min(a[i], b[i]); }
+  return 0;
+}
+fn w6[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = min(a[i], b[i]); i = i + 1; }
+  return 0;
+}
+fn f7[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = max(a[i], b[i]); }
+  return 0;
+}
+fn w7[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = max(a[i], b[i]); i = i + 1; }
+  return 0;
+}
+fn f8[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = abs(a[i]); }
+  return 0;
+}
+fn w8[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = abs(a[i]); i = i + 1; }
+  return 0;
+}
+fn f9[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = (a[i] << 1) + 3; }
+  return 0;
+}
+fn w9[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (a[i] << 1) + 3; i = i + 1; }
+  return 0;
+}
+fn f10[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] << 26; }
+  return 0;
+}
+fn w10[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] << 26; i = i + 1; }
+  return 0;
+}
+fn f11[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] << 33; }
+  return 0;
+}
+fn w11[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] << 33; i = i + 1; }
+  return 0;
+}
+fn f12[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] << 63; }
+  return 0;
+}
+fn w12[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] << 63; i = i + 1; }
+  return 0;
+}
+fn f13[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] >> 1; }
+  return 0;
+}
+fn w13[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] >> 1; i = i + 1; }
+  return 0;
+}
+fn f14[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] >> 26; }
+  return 0;
+}
+fn w14[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] >> 26; i = i + 1; }
+  return 0;
+}
+fn f15[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] >> 33; }
+  return 0;
+}
+fn w15[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] >> 33; i = i + 1; }
+  return 0;
+}
+fn f16[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] >> 63; }
+  return 0;
+}
+fn w16[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] >> 63; i = i + 1; }
+  return 0;
+}
+fn f17[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = lshr(a[i], 1); }
+  return 0;
+}
+fn w17[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = lshr(a[i], 1); i = i + 1; }
+  return 0;
+}
+fn f18[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = lshr(a[i], 31); }
+  return 0;
+}
+fn w18[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = lshr(a[i], 31); i = i + 1; }
+  return 0;
+}
+fn f19[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = lshr(a[i], 40); }
+  return 0;
+}
+fn w19[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = lshr(a[i], 40); i = i + 1; }
+  return 0;
+}
+fn f20[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] << (b[i] & 63); }
+  return 0;
+}
+fn w20[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] << (b[i] & 63); i = i + 1; }
+  return 0;
+}
+fn f21[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] >> (b[i] & 63); }
+  return 0;
+}
+fn w21[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] >> (b[i] & 63); i = i + 1; }
+  return 0;
+}
+fn f22[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = lshr(a[i], b[i] & 63); }
+  return 0;
+}
+fn w22[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = lshr(a[i], b[i] & 63); i = i + 1; }
+  return 0;
+}
+fn f23[r](a: [i64]@r, c: [i64]@r, n: i64, k: i64) -> i64 {
+  for i in 0..n { c[i] = (a[i] * i) + k; }
+  return 0;
+}
+fn w23[r](a: [i64]@r, c: [i64]@r, n: i64, k: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (a[i] * i) + k; i = i + 1; }
+  return 0;
+}
+fn f24[r](c: [i64]@r, n: i64, k: i64) -> i64 {
+  for i in 0..n { c[i] = (i * 3) - k; }
+  return 0;
+}
+fn w24[r](c: [i64]@r, n: i64, k: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (i * 3) - k; i = i + 1; }
+  return 0;
+}
+fn f25[r](c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = i & 5; }
+  return 0;
+}
+fn w25[r](c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = i & 5; i = i + 1; }
+  return 0;
+}
+fn f26[r](c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = i << 2; }
+  return 0;
+}
+fn w26[r](c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = i << 2; i = i + 1; }
+  return 0;
+}
+fn f27[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] / 8; }
+  return 0;
+}
+fn w27[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] / 8; i = i + 1; }
+  return 0;
+}
+fn f28[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] % 8; }
+  return 0;
+}
+fn w28[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] % 8; i = i + 1; }
+  return 0;
+}
+fn f29[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = a[i] / 7; }
+  return 0;
+}
+fn w29[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = a[i] / 7; i = i + 1; }
+  return 0;
+}
+fn f30[r](c: [i64]@r, u: [u8]@r, e: [i8]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = u[i] + e[i]; }
+  return 0;
+}
+fn w30[r](c: [i64]@r, u: [u8]@r, e: [i8]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = u[i] + e[i]; i = i + 1; }
+  return 0;
+}
+fn f31[r](c: [i64]@r, w: [i32]@r, e: [i8]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = w[i] * e[i]; }
+  return 0;
+}
+fn w31[r](c: [i64]@r, w: [i32]@r, e: [i8]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = w[i] * e[i]; i = i + 1; }
+  return 0;
+}
+fn ff32[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = z[i] + 1; }
+  return 0;
+}
+fn w32[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = z[i] + 1; i = i + 1; }
+  return 0;
+}
+fn f33[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = (z[i] << 25) | (z[i] >> 7); }
+  return 0;
+}
+fn w33[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (z[i] << 25) | (z[i] >> 7); i = i + 1; }
+  return 0;
+}
+fn f34[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = ((z[i] << 25) | (z[i] >> 7)) & 0xffffffff; }
+  return 0;
+}
+fn w34[r](c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = ((z[i] << 25) | (z[i] >> 7)) & 0xffffffff; i = i + 1; }
+  return 0;
+}
+fn f35[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = (lshr(a[i], 13) | (a[i] << 51)); }
+  return 0;
+}
+fn w35[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (lshr(a[i], 13) | (a[i] << 51)); i = i + 1; }
+  return 0;
+}
+fn f36[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = (a[i] ^ -1) & b[i]; }
+  return 0;
+}
+fn w36[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = (a[i] ^ -1) & b[i]; i = i + 1; }
+  return 0;
+}
+fn f37[r](a: [i64]@r, c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = ((a[i] & 0xffffffff) ^ 0xffffffff) & z[i]; }
+  return 0;
+}
+fn w37[r](a: [i64]@r, c: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = ((a[i] & 0xffffffff) ^ 0xffffffff) & z[i]; i = i + 1; }
+  return 0;
+}
+fn f38[r](c: [i64]@r, x: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { c[i] = i64(x[i] * 1000.0); }
+  return 0;
+}
+fn w38[r](c: [i64]@r, x: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { c[i] = i64(x[i] * 1000.0); i = i + 1; }
+  return 0;
+}
+fn f39[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = x[i] + y[i]; }
+  return 0;
+}
+fn w39[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = x[i] + y[i]; i = i + 1; }
+  return 0;
+}
+fn f40[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = x[i] - y[i]; }
+  return 0;
+}
+fn w40[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = x[i] - y[i]; i = i + 1; }
+  return 0;
+}
+fn f41[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = x[i] * y[i]; }
+  return 0;
+}
+fn w41[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = x[i] * y[i]; i = i + 1; }
+  return 0;
+}
+fn f42[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = x[i] / y[i]; }
+  return 0;
+}
+fn w42[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = x[i] / y[i]; i = i + 1; }
+  return 0;
+}
+fn f43[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = min(x[i], y[i]); }
+  return 0;
+}
+fn w43[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = min(x[i], y[i]); i = i + 1; }
+  return 0;
+}
+fn f44[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = max(x[i], y[i]); }
+  return 0;
+}
+fn w44[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = max(x[i], y[i]); i = i + 1; }
+  return 0;
+}
+fn f45[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = sqrt(abs(x[i])); }
+  return 0;
+}
+fn w45[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = sqrt(abs(x[i])); i = i + 1; }
+  return 0;
+}
+fn f46[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = (x[i] * y[i]) + x[i]; }
+  return 0;
+}
+fn w46[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = (x[i] * y[i]) + x[i]; i = i + 1; }
+  return 0;
+}
+fn f47[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = fma(x[i], y[i], 0.5); }
+  return 0;
+}
+fn w47[r](x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = fma(x[i], y[i], 0.5); i = i + 1; }
+  return 0;
+}
+fn f48[r](d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = f64(i) * 0.5; }
+  return 0;
+}
+fn w48[r](d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = f64(i) * 0.5; i = i + 1; }
+  return 0;
+}
+fn f49[r](a: [i64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = f64(a[i]) / 3.0; }
+  return 0;
+}
+fn w49[r](a: [i64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = f64(a[i]) / 3.0; i = i + 1; }
+  return 0;
+}
+fn f50[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = 0.0 - x[i]; }
+  return 0;
+}
+fn w50[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = 0.0 - x[i]; i = i + 1; }
+  return 0;
+}
+fn f51[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { d[i] = abs(x[i]); }
+  return 0;
+}
+fn w51[r](x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = abs(x[i]); i = i + 1; }
+  return 0;
+}
+fn f52[r](x: [f64]@r, d: [f64]@r, n: i64, f: f64) -> i64 {
+  for i in 0..n { d[i] = x[i] * f; }
+  return 0;
+}
+fn w52[r](x: [f64]@r, d: [f64]@r, n: i64, f: f64) -> i64 {
+  var i: i64 = 0;
+  while i < n { d[i] = x[i] * f; i = i + 1; }
+  return 0;
+}
+fn f53[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = s[i] + t[i]; }
+  return 0;
+}
+fn w53[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = s[i] + t[i]; i = i + 1; }
+  return 0;
+}
+fn f54[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = s[i] - t[i]; }
+  return 0;
+}
+fn w54[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = s[i] - t[i]; i = i + 1; }
+  return 0;
+}
+fn f55[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = s[i] * t[i]; }
+  return 0;
+}
+fn w55[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = s[i] * t[i]; i = i + 1; }
+  return 0;
+}
+fn f56[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = s[i] / t[i]; }
+  return 0;
+}
+fn w56[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = s[i] / t[i]; i = i + 1; }
+  return 0;
+}
+fn f57[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = min(s[i], t[i]); }
+  return 0;
+}
+fn w57[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = min(s[i], t[i]); i = i + 1; }
+  return 0;
+}
+fn f58[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = max(s[i], t[i]); }
+  return 0;
+}
+fn w58[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = max(s[i], t[i]); i = i + 1; }
+  return 0;
+}
+fn f59[r](s: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = sqrt(abs(s[i])); }
+  return 0;
+}
+fn w59[r](s: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = sqrt(abs(s[i])); i = i + 1; }
+  return 0;
+}
+fn f60[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  for i in 0..n { q[i] = fma(s[i], t[i], 0.5); }
+  return 0;
+}
+fn w60[r](s: [f32]@r, t: [f32]@r, q: [f32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = fma(s[i], t[i], 0.5); i = i + 1; }
+  return 0;
+}
+fn f61[r](s: [f32]@r, q: [f32]@r, n: i64, g: f32) -> i64 {
+  for i in 0..n { q[i] = s[i] * g; }
+  return 0;
+}
+fn w61[r](s: [f32]@r, q: [f32]@r, n: i64, g: f32) -> i64 {
+  var i: i64 = 0;
+  while i < n { q[i] = s[i] * g; i = i + 1; }
+  return 0;
+}
+fn f62[r](a: [i64]@r, u: [u8]@r, n: i64) -> i64 {
+  for i in 0..n { u[i] = a[i] + i; }
+  return 0;
+}
+fn w62[r](a: [i64]@r, u: [u8]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { u[i] = a[i] + i; i = i + 1; }
+  return 0;
+}
+fn f63[r](a: [i64]@r, w: [i32]@r, n: i64) -> i64 {
+  for i in 0..n { w[i] = a[i] + i; }
+  return 0;
+}
+fn w63[r](a: [i64]@r, w: [i32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { w[i] = a[i] + i; i = i + 1; }
+  return 0;
+}
+fn ff64[r](a: [i64]@r, e: [i8]@r, n: i64) -> i64 {
+  for i in 0..n { e[i] = a[i] + i; }
+  return 0;
+}
+fn w64[r](a: [i64]@r, e: [i8]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { e[i] = a[i] + i; i = i + 1; }
+  return 0;
+}
+fn f65[r](a: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  for i in 0..n { z[i] = a[i] + i; }
+  return 0;
+}
+fn w65[r](a: [i64]@r, z: [u32]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { z[i] = a[i] + i; i = i + 1; }
+  return 0;
+}
+fn f66[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if a[i] < b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w66[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if a[i] < b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f67[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if a[i] < b[i] { h = h + b[i]; } }
+  return h;
+}
+fn w67[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if a[i] < b[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f68[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if a[i] <= b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w68[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if a[i] <= b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f69[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if a[i] <= b[i] { h = h + b[i]; } }
+  return h;
+}
+fn w69[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if a[i] <= b[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f70[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if a[i] == b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w70[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if a[i] == b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f71[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if a[i] == b[i] { h = h + b[i]; } }
+  return h;
+}
+fn w71[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if a[i] == b[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f72[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if a[i] != b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w72[r](a: [i64]@r, b: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if a[i] != b[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f73[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if a[i] != b[i] { h = h + b[i]; } }
+  return h;
+}
+fn w73[r](a: [i64]@r, b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if a[i] != b[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f74[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64, k: i64) -> i64 {
+  for i in 0..n { if a[i] > k { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w74[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64, k: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if a[i] > k { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f75[r](a: [i64]@r, b: [i64]@r, n: i64, k: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if a[i] > k { h = h + b[i]; } }
+  return h;
+}
+fn w75[r](a: [i64]@r, b: [i64]@r, n: i64, k: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if a[i] > k { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f76[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if x[i] < y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w76[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if x[i] < y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f77[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if x[i] < y[i] { h = h + b[i]; } }
+  return h;
+}
+fn w77[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if x[i] < y[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f78[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if x[i] <= y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w78[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if x[i] <= y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f79[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if x[i] <= y[i] { h = h + b[i]; } }
+  return h;
+}
+fn w79[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if x[i] <= y[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f80[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if x[i] == y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w80[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if x[i] == y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f81[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if x[i] == y[i] { h = h + b[i]; } }
+  return h;
+}
+fn w81[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if x[i] == y[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f82[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if x[i] != y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w82[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if x[i] != y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f83[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if x[i] != y[i] { h = h + b[i]; } }
+  return h;
+}
+fn w83[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if x[i] != y[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f84[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if x[i] >= y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w84[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, y: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if x[i] >= y[i] { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f85[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if x[i] >= y[i] { h = h + b[i]; } }
+  return h;
+}
+fn w85[r](b: [i64]@r, x: [f64]@r, y: [f64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if x[i] >= y[i] { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f86[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  for i in 0..n { if (i & 3) == 1 { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } }
+  return 0;
+}
+fn w86[r](a: [i64]@r, c: [i64]@r, x: [f64]@r, d: [f64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { if (i & 3) == 1 { c[i] = a[i] - 1; } else { d[i] = x[i] + 1.0; } i = i + 1; }
+  return 0;
+}
+fn f87[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  for i in 0..n { if (i & 3) == 1 { h = h + b[i]; } }
+  return h;
+}
+fn w87[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = 3;
+  var i: i64 = 0;
+  while i < n { if (i & 3) == 1 { h = h + b[i]; } i = i + 1; }
+  return h;
+}
+fn f88[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = h + a[i]; }
+  return h;
+}
+fn w88[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = h + a[i]; i = i + 1; }
+  return h;
+}
+fn f89[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = h ^ b[i]; }
+  return h;
+}
+fn w89[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = h ^ b[i]; i = i + 1; }
+  return h;
+}
+fn f90[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = min(h, a[i]); }
+  return h;
+}
+fn w90[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = min(h, a[i]); i = i + 1; }
+  return h;
+}
+fn f91[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = max(h, b[i]); }
+  return h;
+}
+fn w91[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = max(h, b[i]); i = i + 1; }
+  return h;
+}
+fn f92[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = h & a[i]; }
+  return h;
+}
+fn w92[r](a: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = h & a[i]; i = i + 1; }
+  return h;
+}
+fn f93[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = h | b[i]; }
+  return h;
+}
+fn w93[r](b: [i64]@r, n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = h | b[i]; i = i + 1; }
+  return h;
+}
+fn f94[r](n: i64) -> i64 {
+  var h: i64 = -5;
+  for i in 0..n { h = h * 1; }
+  return h;
+}
+fn w94[r](n: i64) -> i64 {
+  var h: i64 = -5;
+  var i: i64 = 0;
+  while i < n { h = h * 1; i = i + 1; }
+  return h;
+}
+fn f95[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  for i in 0..n { var j: i64 = 0; while (j < 40) && (a[i] != j) { j = j + 1; } c[i] = j; }
+  return 0;
+}
+fn w95[r](a: [i64]@r, c: [i64]@r, n: i64) -> i64 {
+  var i: i64 = 0;
+  while i < n { var j: i64 = 0; while (j < 40) && (a[i] != j) { j = j + 1; } c[i] = j; i = i + 1; }
+  return 0;
+}
+global A: [i64: 100]; global B: [i64: 100]; global CC: [i64: 100]; global X: [f64: 100]; global Y: [f64: 100]; global D: [f64: 100];
+global SS: [f32: 100]; global TT: [f32: 100]; global Q: [f32: 100]; global U: [u8: 100]; global W: [i32: 100]; global E: [i8: 100]; global Z: [u32: 100];
+fn fill() {
+  var z: i64 = 491332545965; var i: i64 = 0;
+  while i < 100 {
+    z = z ^ (z << 13); z = z ^ lshr(z, 7); z = z ^ (z << 17);
+    A[i] = z >> ((i * 7) & 63); B[i] = z ^ (z << 9); if (i % 5) == 0 { B[i] = A[i]; } CC[i] = i;
+    X[i] = f64(z >> 40) / 1024.0; Y[i] = f64(z >> 45) / 64.0; if (i % 7) == 0 { Y[i] = X[i]; } D[i] = 0.0;
+    SS[i] = f32(z >> 50) / 16.0; TT[i] = f32(z >> 53) / 8.0; Q[i] = 0.0; U[i] = z; W[i] = z >> 9; E[i] = z >> 3; Z[i] = z >> 5; i = i + 1;
+  }
+}
+fn total(v: i64) -> i64 {
+  var h: i64 = v; var i: i64 = 0;
+  while i < 100 {
+    h = (((h * 31) + CC[i]) * 31) + bits(D[i]); h = (((h * 31) + bits(Q[i])) * 31) + U[i]; h = (((h * 31) + W[i]) * 31) + E[i]; h = (h * 31) + Z[i]; i = i + 1;
+  }
+  return h;
+}
+fn main() -> i64 uses write {
+  region r {
+    let o: list [u8]@r = new(r, list [u8]); var bad: i64 = 0; var all: i64 = 0;
+    for n in 0..5 {
+      let m: i64 = SIZES[n];
+      region v { fill(); let p: i64 = total(f0(A, B, CC, m)); fill(); let q: i64 = total(w0(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 0\n"); } }
+      region v { fill(); let p: i64 = total(f1(A, B, CC, m)); fill(); let q: i64 = total(w1(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 1\n"); } }
+      region v { fill(); let p: i64 = total(f2(A, B, CC, m)); fill(); let q: i64 = total(w2(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 2\n"); } }
+      region v { fill(); let p: i64 = total(f3(A, B, CC, m)); fill(); let q: i64 = total(w3(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 3\n"); } }
+      region v { fill(); let p: i64 = total(f4(A, B, CC, m)); fill(); let q: i64 = total(w4(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 4\n"); } }
+      region v { fill(); let p: i64 = total(f5(A, B, CC, m)); fill(); let q: i64 = total(w5(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 5\n"); } }
+      region v { fill(); let p: i64 = total(f6(A, B, CC, m)); fill(); let q: i64 = total(w6(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 6\n"); } }
+      region v { fill(); let p: i64 = total(f7(A, B, CC, m)); fill(); let q: i64 = total(w7(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 7\n"); } }
+      region v { fill(); let p: i64 = total(f8(A, CC, m)); fill(); let q: i64 = total(w8(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 8\n"); } }
+      region v { fill(); let p: i64 = total(f9(A, CC, m)); fill(); let q: i64 = total(w9(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 9\n"); } }
+      region v { fill(); let p: i64 = total(f10(A, CC, m)); fill(); let q: i64 = total(w10(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 10\n"); } }
+      region v { fill(); let p: i64 = total(f11(A, CC, m)); fill(); let q: i64 = total(w11(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 11\n"); } }
+      region v { fill(); let p: i64 = total(f12(A, CC, m)); fill(); let q: i64 = total(w12(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 12\n"); } }
+      region v { fill(); let p: i64 = total(f13(A, CC, m)); fill(); let q: i64 = total(w13(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 13\n"); } }
+      region v { fill(); let p: i64 = total(f14(A, CC, m)); fill(); let q: i64 = total(w14(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 14\n"); } }
+      region v { fill(); let p: i64 = total(f15(A, CC, m)); fill(); let q: i64 = total(w15(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 15\n"); } }
+      region v { fill(); let p: i64 = total(f16(A, CC, m)); fill(); let q: i64 = total(w16(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 16\n"); } }
+      region v { fill(); let p: i64 = total(f17(A, CC, m)); fill(); let q: i64 = total(w17(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 17\n"); } }
+      region v { fill(); let p: i64 = total(f18(A, CC, m)); fill(); let q: i64 = total(w18(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 18\n"); } }
+      region v { fill(); let p: i64 = total(f19(A, CC, m)); fill(); let q: i64 = total(w19(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 19\n"); } }
+      region v { fill(); let p: i64 = total(f20(A, B, CC, m)); fill(); let q: i64 = total(w20(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 20\n"); } }
+      region v { fill(); let p: i64 = total(f21(A, B, CC, m)); fill(); let q: i64 = total(w21(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 21\n"); } }
+      region v { fill(); let p: i64 = total(f22(A, B, CC, m)); fill(); let q: i64 = total(w22(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 22\n"); } }
+      region v { fill(); let p: i64 = total(f23(A, CC, m, 1000)); fill(); let q: i64 = total(w23(A, CC, m, 1000)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 23\n"); } }
+      region v { fill(); let p: i64 = total(f24(CC, m, 1000)); fill(); let q: i64 = total(w24(CC, m, 1000)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 24\n"); } }
+      region v { fill(); let p: i64 = total(f25(CC, m)); fill(); let q: i64 = total(w25(CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 25\n"); } }
+      region v { fill(); let p: i64 = total(f26(CC, m)); fill(); let q: i64 = total(w26(CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 26\n"); } }
+      region v { fill(); let p: i64 = total(f27(A, CC, m)); fill(); let q: i64 = total(w27(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 27\n"); } }
+      region v { fill(); let p: i64 = total(f28(A, CC, m)); fill(); let q: i64 = total(w28(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 28\n"); } }
+      region v { fill(); let p: i64 = total(f29(A, CC, m)); fill(); let q: i64 = total(w29(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 29\n"); } }
+      region v { fill(); let p: i64 = total(f30(CC, U, E, m)); fill(); let q: i64 = total(w30(CC, U, E, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 30\n"); } }
+      region v { fill(); let p: i64 = total(f31(CC, W, E, m)); fill(); let q: i64 = total(w31(CC, W, E, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 31\n"); } }
+      region v { fill(); let p: i64 = total(ff32(CC, Z, m)); fill(); let q: i64 = total(w32(CC, Z, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 32\n"); } }
+      region v { fill(); let p: i64 = total(f33(CC, Z, m)); fill(); let q: i64 = total(w33(CC, Z, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 33\n"); } }
+      region v { fill(); let p: i64 = total(f34(CC, Z, m)); fill(); let q: i64 = total(w34(CC, Z, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 34\n"); } }
+      region v { fill(); let p: i64 = total(f35(A, CC, m)); fill(); let q: i64 = total(w35(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 35\n"); } }
+      region v { fill(); let p: i64 = total(f36(A, B, CC, m)); fill(); let q: i64 = total(w36(A, B, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 36\n"); } }
+      region v { fill(); let p: i64 = total(f37(A, CC, Z, m)); fill(); let q: i64 = total(w37(A, CC, Z, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 37\n"); } }
+      region v { fill(); let p: i64 = total(f38(CC, X, m)); fill(); let q: i64 = total(w38(CC, X, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 38\n"); } }
+      region v { fill(); let p: i64 = total(f39(X, Y, D, m)); fill(); let q: i64 = total(w39(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 39\n"); } }
+      region v { fill(); let p: i64 = total(f40(X, Y, D, m)); fill(); let q: i64 = total(w40(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 40\n"); } }
+      region v { fill(); let p: i64 = total(f41(X, Y, D, m)); fill(); let q: i64 = total(w41(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 41\n"); } }
+      region v { fill(); let p: i64 = total(f42(X, Y, D, m)); fill(); let q: i64 = total(w42(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 42\n"); } }
+      region v { fill(); let p: i64 = total(f43(X, Y, D, m)); fill(); let q: i64 = total(w43(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 43\n"); } }
+      region v { fill(); let p: i64 = total(f44(X, Y, D, m)); fill(); let q: i64 = total(w44(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 44\n"); } }
+      region v { fill(); let p: i64 = total(f45(X, D, m)); fill(); let q: i64 = total(w45(X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 45\n"); } }
+      region v { fill(); let p: i64 = total(f46(X, Y, D, m)); fill(); let q: i64 = total(w46(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 46\n"); } }
+      region v { fill(); let p: i64 = total(f47(X, Y, D, m)); fill(); let q: i64 = total(w47(X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 47\n"); } }
+      region v { fill(); let p: i64 = total(f48(D, m)); fill(); let q: i64 = total(w48(D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 48\n"); } }
+      region v { fill(); let p: i64 = total(f49(A, D, m)); fill(); let q: i64 = total(w49(A, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 49\n"); } }
+      region v { fill(); let p: i64 = total(f50(X, D, m)); fill(); let q: i64 = total(w50(X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 50\n"); } }
+      region v { fill(); let p: i64 = total(f51(X, D, m)); fill(); let q: i64 = total(w51(X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 51\n"); } }
+      region v { fill(); let p: i64 = total(f52(X, D, m, 1.25)); fill(); let q: i64 = total(w52(X, D, m, 1.25)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 52\n"); } }
+      region v { fill(); let p: i64 = total(f53(SS, TT, Q, m)); fill(); let q: i64 = total(w53(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 53\n"); } }
+      region v { fill(); let p: i64 = total(f54(SS, TT, Q, m)); fill(); let q: i64 = total(w54(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 54\n"); } }
+      region v { fill(); let p: i64 = total(f55(SS, TT, Q, m)); fill(); let q: i64 = total(w55(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 55\n"); } }
+      region v { fill(); let p: i64 = total(f56(SS, TT, Q, m)); fill(); let q: i64 = total(w56(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 56\n"); } }
+      region v { fill(); let p: i64 = total(f57(SS, TT, Q, m)); fill(); let q: i64 = total(w57(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 57\n"); } }
+      region v { fill(); let p: i64 = total(f58(SS, TT, Q, m)); fill(); let q: i64 = total(w58(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 58\n"); } }
+      region v { fill(); let p: i64 = total(f59(SS, Q, m)); fill(); let q: i64 = total(w59(SS, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 59\n"); } }
+      region v { fill(); let p: i64 = total(f60(SS, TT, Q, m)); fill(); let q: i64 = total(w60(SS, TT, Q, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 60\n"); } }
+      region v { fill(); let p: i64 = total(f61(SS, Q, m, 0.75)); fill(); let q: i64 = total(w61(SS, Q, m, 0.75)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 61\n"); } }
+      region v { fill(); let p: i64 = total(f62(A, U, m)); fill(); let q: i64 = total(w62(A, U, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 62\n"); } }
+      region v { fill(); let p: i64 = total(f63(A, W, m)); fill(); let q: i64 = total(w63(A, W, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 63\n"); } }
+      region v { fill(); let p: i64 = total(ff64(A, E, m)); fill(); let q: i64 = total(w64(A, E, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 64\n"); } }
+      region v { fill(); let p: i64 = total(f65(A, Z, m)); fill(); let q: i64 = total(w65(A, Z, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 65\n"); } }
+      region v { fill(); let p: i64 = total(f66(A, B, CC, X, D, m)); fill(); let q: i64 = total(w66(A, B, CC, X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 66\n"); } }
+      region v { fill(); let p: i64 = total(f67(A, B, m)); fill(); let q: i64 = total(w67(A, B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 67\n"); } }
+      region v { fill(); let p: i64 = total(f68(A, B, CC, X, D, m)); fill(); let q: i64 = total(w68(A, B, CC, X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 68\n"); } }
+      region v { fill(); let p: i64 = total(f69(A, B, m)); fill(); let q: i64 = total(w69(A, B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 69\n"); } }
+      region v { fill(); let p: i64 = total(f70(A, B, CC, X, D, m)); fill(); let q: i64 = total(w70(A, B, CC, X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 70\n"); } }
+      region v { fill(); let p: i64 = total(f71(A, B, m)); fill(); let q: i64 = total(w71(A, B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 71\n"); } }
+      region v { fill(); let p: i64 = total(f72(A, B, CC, X, D, m)); fill(); let q: i64 = total(w72(A, B, CC, X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 72\n"); } }
+      region v { fill(); let p: i64 = total(f73(A, B, m)); fill(); let q: i64 = total(w73(A, B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 73\n"); } }
+      region v { fill(); let p: i64 = total(f74(A, CC, X, D, m, 1000)); fill(); let q: i64 = total(w74(A, CC, X, D, m, 1000)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 74\n"); } }
+      region v { fill(); let p: i64 = total(f75(A, B, m, 1000)); fill(); let q: i64 = total(w75(A, B, m, 1000)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 75\n"); } }
+      region v { fill(); let p: i64 = total(f76(A, CC, X, Y, D, m)); fill(); let q: i64 = total(w76(A, CC, X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 76\n"); } }
+      region v { fill(); let p: i64 = total(f77(B, X, Y, m)); fill(); let q: i64 = total(w77(B, X, Y, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 77\n"); } }
+      region v { fill(); let p: i64 = total(f78(A, CC, X, Y, D, m)); fill(); let q: i64 = total(w78(A, CC, X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 78\n"); } }
+      region v { fill(); let p: i64 = total(f79(B, X, Y, m)); fill(); let q: i64 = total(w79(B, X, Y, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 79\n"); } }
+      region v { fill(); let p: i64 = total(f80(A, CC, X, Y, D, m)); fill(); let q: i64 = total(w80(A, CC, X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 80\n"); } }
+      region v { fill(); let p: i64 = total(f81(B, X, Y, m)); fill(); let q: i64 = total(w81(B, X, Y, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 81\n"); } }
+      region v { fill(); let p: i64 = total(f82(A, CC, X, Y, D, m)); fill(); let q: i64 = total(w82(A, CC, X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 82\n"); } }
+      region v { fill(); let p: i64 = total(f83(B, X, Y, m)); fill(); let q: i64 = total(w83(B, X, Y, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 83\n"); } }
+      region v { fill(); let p: i64 = total(f84(A, CC, X, Y, D, m)); fill(); let q: i64 = total(w84(A, CC, X, Y, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 84\n"); } }
+      region v { fill(); let p: i64 = total(f85(B, X, Y, m)); fill(); let q: i64 = total(w85(B, X, Y, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 85\n"); } }
+      region v { fill(); let p: i64 = total(f86(A, CC, X, D, m)); fill(); let q: i64 = total(w86(A, CC, X, D, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 86\n"); } }
+      region v { fill(); let p: i64 = total(f87(B, m)); fill(); let q: i64 = total(w87(B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 87\n"); } }
+      region v { fill(); let p: i64 = total(f88(A, m)); fill(); let q: i64 = total(w88(A, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 88\n"); } }
+      region v { fill(); let p: i64 = total(f89(B, m)); fill(); let q: i64 = total(w89(B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 89\n"); } }
+      region v { fill(); let p: i64 = total(f90(A, m)); fill(); let q: i64 = total(w90(A, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 90\n"); } }
+      region v { fill(); let p: i64 = total(f91(B, m)); fill(); let q: i64 = total(w91(B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 91\n"); } }
+      region v { fill(); let p: i64 = total(f92(A, m)); fill(); let q: i64 = total(w92(A, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 92\n"); } }
+      region v { fill(); let p: i64 = total(f93(B, m)); fill(); let q: i64 = total(w93(B, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 93\n"); } }
+      region v { fill(); let p: i64 = total(f94(m)); fill(); let q: i64 = total(w94(m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 94\n"); } }
+      region v { fill(); let p: i64 = total(f95(A, CC, m)); fill(); let q: i64 = total(w95(A, CC, m)); all = (all * 31) + q; if p != q { bad = bad + 1; append(o, "differs: 95\n"); } }
+    }
+    add_int(o, bad); push(o, ' '); add_int(o, all); push(o, '\n'); print(o);
+  }
+  return 0;
+}

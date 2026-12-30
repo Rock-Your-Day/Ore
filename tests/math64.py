@@ -11,8 +11,8 @@ for n in F: src += f"    for i in 0..{N} {{ add_int(o, bits({n.split()[0]}(from_
 open(t + "/m.ore", "w").write(src + "    print(o);\n  }\n  return 0;\n}\n")
 b = lambda x: struct.unpack("<q", struct.pack("<d", x))[0]; f = lambda i: struct.unpack("<d", struct.pack("<q", i))[0]
 xs = [[g() for _ in range(N)] for _, g, _ in F.values()]; inp = "".join(f"{b(x)}\n" for l in xs for x in l); outs = []; bad = 0
-for target, emu in (("x86_avx512 linux", []), ("x86_avx2 linux", []), ("arm64 linux", ["qemu-aarch64", "-cpu", "max"])):
-    if "512" in target and "avx512f" not in open("/proc/cpuinfo").read(): continue
+from targets import RUN
+for target, emu in RUN.items():
     subprocess.run([root + "/tools/ore", "build", "-t", target, "-o", t + "/m", t + "/m.ore"], check=True); outs.append(subprocess.run(emu + [t + "/m"], input=inp, capture_output=True, text=True).stdout)
 o = [f(int(l)) for l in outs[0].split()]
 for i, (n, (g, _, lim)) in enumerate(F.items()):

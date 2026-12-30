@@ -1,0 +1,29 @@
+// Values handed from variable to variable in loops of 8, 16 and 12 rounds, with continue, break, an exchange, and a ring
+//= 12392348039107283 1187775953 103226171 266362 4819 1886620529109057 3753147176 52111120 266364 5592 35339065291459747 3752932626 48143136 266366 6365
+const M: i64 = 0xffffffff;
+fn ror(x: i64, n: i64) -> i64 { return ((x >> n) | (x << (32 - n))) & M; }
+fn fib(n0: i64) -> i64 { var a: i64 = n0; var b: i64 = 1; var c: i64 = 0; var d: i64 = 5; for i in 0..64 { let t: i64 = (a + b) + (d ^ i); d = c; c = b; b = a; a = t; } return (a ^ b) ^ (c ^ d); }
+fn mix(s: i64) -> i64 {
+  var a: i64 = s & M; var b: i64 = (s * 7) & M; var c: i64 = (s * 31) & M; var d: i64 = 9; var e: i64 = 77; var f: i64 = 3; var g: i64 = 1; var h: i64 = 2;
+  for i in 0..16 {
+    let t: i64 = ((h + ((ror(e, 6) ^ ror(e, 11)) ^ ror(e, 25))) + ((e & f) ^ ((e ^ M) & g))) + (i * 1779033703);
+    let u: i64 = ((ror(a, 2) ^ ror(a, 13)) ^ ror(a, 22)) + (((a & b) ^ (a & c)) ^ (b & c));
+    h = g; g = f; f = e; e = (d + t) & M; d = c; c = b; b = a; a = (t + u) & M;
+  }
+  return ((a ^ b) ^ (c ^ d)) + ((e ^ f) ^ (g ^ h));
+}
+fn jumps(s: i64) -> i64 {
+  var a: i64 = s; var b: i64 = 2; var c: i64 = 3; var d: i64 = 4; var n: i64 = 0;
+  for i in 0..24 { if (a & 3) == 1 { a = a + i; continue; } if n > 40 { break; } let t: i64 = a; a = b; b = c; c = d; d = t + (i * 3); n = n + (d & 7); }
+  return (((a * 1000) + b) * 1000) + ((c * 1000) + (d + n));
+}
+fn ring(s: i64) -> i64 {
+  var a: i64 = s; var b: i64 = 20; var c: i64 = 300; var d: i64 = 4000; var e: i64 = 50000;
+  for i in 0..8 { let t: i64 = a; a = b; b = c; c = t; let u: i64 = d; d = e; e = u; }
+  return ((a + (b * 2)) + (c * 3)) + ((d * 4) + (e * 5));
+}
+fn twelve(s: i64) -> i64 { var a: i64 = s; var b: i64 = 1; var c: i64 = 1; var d: i64 = 1; for i in 0..12 { let t: i64 = (a + b) + (c + d); a = b; b = c; c = d; d = t; } return d; }
+fn main() -> i64 uses write {
+  for s in 1..4 { if s > 1 { print(" "); } print_int(fib(s)); print(" "); print_int(mix(s)); print(" "); print_int(jumps(s)); print(" "); print_int(ring(s)); print(" "); print_int(twelve(s)); }
+  print("\n"); return 0;
+}

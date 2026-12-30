@@ -17,6 +17,30 @@ fn find_byte[a](t: [u8]@a, c: i64, from: i64) -> i64 {
   for i in max(from, 0)..len(t) { if t[i] == c { return i; } }
   return -1;
 }
+// The first white space of t at or after position i, or the end of t. Looks at 8 bytes at a time.
+fn find_space[a](t: [u8]@a, from: i64) -> i64 {
+  let n: i64 = len(t);
+  var i: i64 = max(from, 0);
+  raw {
+    let p: i64 = addr(t);
+    while (i + 8) <= n {
+      let x: i64 = peek(i64, p + i);
+      // the upper bit of bytes up to 32: right for the first of them
+      let m: i64 = ((x - 0x2121212121212121) & (x ^ -1)) & -9187201950435737472;
+      if m == 0 { i = i + 8; }
+      else {
+        i = i + (trailing_zeros(m) >> 3);
+        if is_space(peek(u8, p + i)) { return i; }
+        i = i + 1;
+      }
+    }
+    while i < n {
+      if is_space(peek(u8, p + i)) { return i; }
+      i = i + 1;
+    }
+  }
+  return max(i, n);
+}
 fn find[a, b](t: [u8]@a, what: [u8]@b, from: i64) -> i64 {
   var i: i64 = max(from, 0);
   while (i + len(what)) <= len(t) {
@@ -310,7 +334,7 @@ fn read_all(r: region) -> [u8]@r uses read {
     let got: i64 = read(0, sub(flat(l), n, room));
     if got <= 0 { break; }
     n = n + got;
-    if got == room { room = min(room * 2, 16777216); }
+    if got == room { room = min(room * 2, 262144); }           // no more than fits into the cache
   }
   resize(l, n);
   return flat(l);
@@ -330,10 +354,10 @@ fn next_word[r](in_: Reader@r) -> Option[[u8]@r]@r {
   var i: i64 = in_.at[0];
   while i < len(t) { if !is_space(t[i]) { break; } i = i + 1; }
   let s: i64 = i;
-  while i < len(t) { if is_space(t[i]) { break; } i = i + 1; }
+  i = find_space(t, i);
   in_.at[0] = i;
   if i <= s { return Option.None; }
-  return Option.Some(part(t, s, i));
+  return Option.Some(sub(t, s, i - s));
 }
 // The next word as a number; None at the end or if it is not one.
 fn next_int[r](in_: Reader@r) -> Option[i64] {

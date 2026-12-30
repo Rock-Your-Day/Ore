@@ -2,7 +2,7 @@
 // Runtime: start-up, traps, memory and system access. The only library code that needs 'raw'.
 // Expects: const HEAP_BYTES: i64 = ...;  (written by tools/ore)
 const RT_CORES: i64 = 128;      // threads at most, the main one included
-global RT_HEAP: [i64: (((HEAP_BYTES / 8) * (1 - OS)) + 1)];      // on Linux; bare machines use all the memory there is
+global RT_HEAP: [i64: (((HEAP_BYTES / 8) * i64((OS & 1) == 0)) + 1)];      // bare machines use all the memory there is, and Windows is asked for it
 global RT_TOP: i64;             // bytes of the heap handed out so far
 const RT_LARGE: i64 = 10;       // size classes from here on (64 KB) are shared
 global RT_BIG: [i64: 64];       // free blocks of these
@@ -22,7 +22,9 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
       if AMX == 1 { RT_AMX = i64(syscall(158, 4131, 18) == 0); }       // may use the tile registers
       if (PERMS & 8) == 0 { rt_lock_down(); }
     }
-    else { bare_start(sp); }
+    if OS == 1 { bare_start(sp); }
+    if OS == 2 { wasi_start(); }
+    if OS == 3 { win_start(); }
   }
   exit(main());
 }
@@ -61,7 +63,7 @@ fn rt_rules(perms: i64) {
     let all: i64 = 4294967295;
     let stream_: i64 = perms & 48;                 // file or net
     rt_bpf(32, 0, 0, 4);
-    if ARCH == 0 { rt_bpf(21, 1, 0, 3221225534); } else { rt_bpf(21, 1, 0, 3221225655); }
+    if ARCH == 0 { rt_bpf(21, 1, 0, 3221225534); } else if ARCH == 3 { rt_bpf(21, 1, 0, 3221225715); } else { rt_bpf(21, 1, 0, 3221225655); }
     rt_bpf(6, 0, 0, 2147483648);                   // calls made in the manner of another processor
     rt_bpf(32, 0, 0, 0);
     // most frequent first
@@ -100,7 +102,7 @@ fn rt_rules(perms: i64) {
       rt_allow(rt_nr(74, 82));                                            // fsync
       rt_allow(rt_nr(263, 35));                                           // unlinkat
       rt_allow(rt_nr(258, 34));                                           // mkdirat
-      rt_allow(rt_nr(264, 38));                                           // renameat
+      rt_allow(rt_nr(316, 276));                                          // renameat2
     }
     rt_allow(444); rt_allow(445); rt_allow(446);                          // Landlock: gives up even more
     // threads: a stack that cannot hold code, its guard, and clone with exactly these flags
@@ -138,10 +140,7 @@ fn rt_exit(code: i64) uses sys {
 }
 fn rt_end(code: i64) uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { let _: i64 = rt_sys3(231, code, 0, 0); }
-      else { let _: i64 = rt_sys3(94, code, 0, 0); }
-    }
+    if OS != 1 { let _: i64 = rt_sys3(rt_nr(231, 94), code, 0, 0); }
     else {
       if code != 0 { log("exit "); rt_lognum(code); log("\n"); }
       rt_poweroff();
@@ -188,20 +187,14 @@ fn rt_getc() -> i64 {
 }
 fn rt_write(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { return rt_sys3(1, fd, p, n); }
-      return rt_sys3(64, fd, p, n);
-    }
+    if OS != 1 { return rt_sys3(rt_nr(1, 64), fd, p, n); }
     for i in 0..n { rt_putc(peek(u8, p + i)); }
   }
   return n;
 }
 fn rt_read(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS == 0 {
-      if ARCH == 0 { return rt_sys3(0, fd, p, n); }
-      return rt_sys3(63, fd, p, n);
-    }
+    if OS != 1 { return rt_sys3(rt_nr(0, 63), fd, p, n); }
     // bare: standard input is the serial line, one line at a time; ctrl-D ends it
     var i: i64 = 0;
     while i < n {
@@ -220,7 +213,7 @@ fn rt_clock() -> i64 uses sys {
   if OS == 1 { return bare_clock(); }
   region r {
     let ts: [i64]@r = new(r, [i64], 2);
-    if OS == 0 { raw { let _: i64 = syscall(rt_nr(228, 113), 1, addr(ts)); } }
+    raw { let _: i64 = syscall(rt_nr(228, 113), 1, addr(ts)); }
     return (ts[0] * 1000000000) + ts[1];
   }
 }
@@ -273,7 +266,7 @@ fn rt_take(n: i64) -> i64 uses sys {
       if busy { rt_lock(addr(RT_JOB) + 640); }
       let size: i64 = (64 << c) + 64;
       var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
-      if OS == 1 { start = RT_FROM; room = RT_ROOM; }
+      if (OS & 1) == 1 { start = RT_FROM; room = RT_ROOM; }
       var k: i64 = 64;
       if (c >= RT_LARGE) || ((RT_TOP + size) > room) { k = max(c, RT_LARGE); if RT_BIG[k] == 0 { k = 64; } }
       if (k == 64) && ((RT_TOP + size) > room) {
@@ -292,18 +285,44 @@ fn rt_take(n: i64) -> i64 uses sys {
       else {
         p = start + RT_TOP;
         RT_TOP = RT_TOP + size;
+        if OS == 3 { if !win_grow(RT_TOP) { if busy { rt_unlock(addr(RT_JOB) + 640); } rt_trap(150994944, 0, 0); } }
         if busy { rt_unlock(addr(RT_JOB) + 640); }
-        if (OS == 0) && (size >= 4194304) {
-          // large blocks in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
-          let from: i64 = (p + 2097151) & -2097152;
-          let _: i64 = syscall(rt_nr(28, 233), from, ((p + size) - from) & -2097152, 14);
-        }
+        if (OS == 0) && (size >= 4194304) { rt_large(p, p + size); }
         poke(i64, p + 24, 1);
       }
     }
     poke(i64, p, c);
     poke(i64, p + 8, 1);
     return p + 64;
+  }
+}
+fn rt_extend(h: i64, n: i64) -> bool uses sys {
+  // makes the block with header h at least n bytes long without moving it, if it has the room or nothing follows it
+  raw {
+    let old: i64 = peek(i64, h);
+    if n <= (64 << old) { return true; }
+    if (64 << old) < 4194304 { return false; }           // better moved to where large pages begin
+    var c: i64 = old;
+    while (64 << c) < n { c = c + 1; }
+    let busy: bool = RT_JOB[0] != 0;
+    if busy { rt_lock(addr(RT_JOB) + 640); }
+    var start: i64 = addr(RT_HEAP); var room: i64 = HEAP_BYTES;
+    if (OS & 1) == 1 { start = RT_FROM; room = RT_ROOM; }
+    let top: i64 = start + RT_TOP;
+    let by: i64 = (64 << c) - (64 << old);
+    var ok: bool = (((h + 64) + (64 << old)) == top) && ((RT_TOP + by) <= room);
+    if ok && (OS == 3) { ok = win_grow(RT_TOP + by); }
+    if ok { RT_TOP = RT_TOP + by; poke(i64, h, c); }
+    if busy { rt_unlock(addr(RT_JOB) + 640); }
+    if ok && (OS == 0) { rt_large(top, top + by); }
+    return ok;
+  }
+}
+fn rt_large(from: i64, to: i64) uses sys {
+  // memory in pages of 2 MB: far fewer address lookups. Advice only; it may not be taken.
+  raw {
+    let a: i64 = max((addr(RT_HEAP) + 2097151) & -2097152, from & -2097152);
+    let _: i64 = syscall(rt_nr(28, 233), a, (to - a) & -2097152, 14);
   }
 }
 fn rt_zero(p: i64, n: i64) {
@@ -318,23 +337,47 @@ fn rt_zero(p: i64, n: i64) {
 }
 fn rt_equal(p: i64, n: i64, q: i64, m: i64) -> bool {
   if n != m { return false; }
-  var i: i64 = 0;
   raw {
-    while (i + 8) <= n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; }
-    while i < n { if peek(u8, p + i) != peek(u8, q + i) { return false; } i = i + 1; }
+    // the ends may be compared twice
+    if n >= 8 {
+      if n > 16 { if !rt_same(p, q, n - 8) { return false; } }
+      return ((peek(i64, p) ^ peek(i64, q)) | (peek(i64, (p + n) - 8) ^ peek(i64, (q + n) - 8))) == 0;
+    }
+    if n >= 4 { return ((peek(u32, p) ^ peek(u32, q)) | (peek(u32, (p + n) - 4) ^ peek(u32, (q + n) - 4))) == 0; }
+    return rt_short(p, n) == rt_short(q, n);
   }
+}
+fn rt_same(p: i64, q: i64, n: i64) -> bool {
+  // the same bytes from 8 to n?
+  var i: i64 = 8;
+  raw { while i < n { if peek(i64, p + i) != peek(i64, q + i) { return false; } i = i + 8; } }
   return true;
 }
+fn rt_short(p: i64, n: i64) -> i64 {
+  // the bytes of a text with less than 4 in one number, which differs for different texts of the same length
+  raw {
+    if n == 0 { return 0; }
+    return (peek(u8, p) | (peek(u8, p + (n >> 1)) << 8)) | (peek(u8, (p + n) - 1) << 16);
+  }
+}
+fn rt_mix(x: i64) -> i64 { return (x * 7046029254386353131) ^ mulhi(x, 7046029254386353131); }     // every bit changes all others
 fn rt_hash(h: i64, p: i64, n: i64) -> i64 {
   var x: i64 = h ^ (n * 7046029254386353131);
-  var i: i64 = 0;
   raw {
-    while (i + 8) <= n { x = (x ^ peek(i64, p + i)) * 7046029254386353131; x = x ^ lshr(x, 32); i = i + 8; }
-    var t: i64 = 0;
-    while i < n { t = (t << 8) | peek(u8, p + i); i = i + 1; }
-    x = (x ^ t) * 7046029254386353131;
+    if n >= 8 {
+      if n > 8 { x = rt_hash_more(x, p, n - 8); }
+      return rt_mix(x ^ peek(i64, (p + n) - 8));
+    }
+    if n >= 4 { return rt_mix(x ^ (peek(u32, p) | (peek(u32, (p + n) - 4) << 32))); }
+    return rt_mix(x ^ rt_short(p, n));
   }
-  return x ^ lshr(x, 29);
+}
+fn rt_hash_more(h: i64, p: i64, n: i64) -> i64 {
+  // the pieces of 8 bytes that begin before n
+  var x: i64 = h;
+  var i: i64 = 0;
+  raw { while i < n { x = rt_mix(x ^ peek(i64, p + i)); i = i + 8; } }
+  return x;
 }
 fn rt_copy(d: i64, s: i64, n: i64) {
   // like memmove
@@ -356,7 +399,7 @@ fn rt_copy(d: i64, s: i64, n: i64) {
 fn rt_alloc(n: i64) -> i64 uses sys {
   raw {
     let p: i64 = rt_take(n);
-    if (OS != 0) || (peek(i64, p - 40) == 0) { rt_zero(p, n); }          // Linux gives out zeroed memory
+    if (OS == 1) || (peek(i64, p - 40) == 0) { rt_zero(p, n); }          // others give out zeroed memory
     return p;
   }
 }
@@ -450,6 +493,8 @@ fn rt_room(l: i64, n: i64, by: i64) uses sys {
     let cap: i64 = peek(i64, l + 16);
     if n > cap {
       let more: i64 = max(n, max(cap * 2, (64 / by) + 1));
+      // a large list has a block to itself, which may be able to grow
+      if (cap * by) >= 65536 { if rt_extend(peek(i64, l) - 128, (more * by) + 64) { poke(i64, l + 16, more); return; } }
       let q: i64 = rt_region_alloc(peek(i64, l + 24), more * by);
       rt_copy(q, peek(i64, l), peek(i64, l + 8) * by);
       poke(i64, l, q);
@@ -473,7 +518,8 @@ fn rt_resize(l: i64, n: i64, by: i64) uses sys {
     rt_room(l, n, by);
     var p: i64 = peek(i64, l) + (len0 * by);
     let end: i64 = peek(i64, l) + (n * by);
-    while (p + 8) <= end { poke(i64, p, 0); p = p + 8; }
+    while ((p & 7) != 0) && (p < end) { poke(u8, p, 0); p = p + 1; }
+    if p < end { rt_zero(p, (end - p) & -8); p = p + ((end - p) & -8); }
     while p < end { poke(u8, p, 0); p = p + 1; }
     poke(i64, l + 8, n);
   }
@@ -519,7 +565,7 @@ global RT_ITEM: [i64: (RT_CORES * 8)];    // item each thread is working on, 64 
 const RT_OPEN: i64 = 4294967296;
 const RT_NONE: i64 = 9223372036854775807;
 const RT_SPINS: i64 = 400;      // about 20 to 50 microseconds before a thread goes to sleep
-const RT_STACK: i64 = 8388608 - (OS * 7340032);  // per helper; 1 MB on bare machines, with an unmapped area below larger than any stack frame
+const RT_STACK: i64 = 8388608 - (i64(OS == 1) * 7340032);  // per helper; 1 MB on bare machines, with an unmapped area below larger than any stack frame
 
 fn rt_me() -> i64 {
   // number of this thread, from the stack it runs on: 0 for the main thread
@@ -546,7 +592,7 @@ fn rt_lock(w: i64) uses sys {
     while atomic_swap(w, 1) != 0 {
       var k: i64 = 0;
       while (peek(i64, w) != 0) && (k < 200) { pause(); k = k + 1; }
-      if (k == 200) && (OS == 0) { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
+      if (k == 200) && (OS != 1) { let _: i64 = syscall(rt_nr(24, 124)); }          // sched_yield: the holder may need this core
     }
   }
 }
@@ -676,6 +722,7 @@ fn rt_helper() uses sys {
     }
   }
 }
+fn rt_thread(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 uses sys { raw { if OS == 3 { return win_threads(n, a, b, c); } return syscall(n, a, b, c, d, -1, 0); } }
 fn rt_helpers() -> i64 uses sys {
   raw {
     if RT_JOB[1] > 0 { return RT_JOB[1] - 1; }
@@ -683,27 +730,103 @@ fn rt_helpers() -> i64 uses sys {
     // cores this process may use
     region r {
       let set: [i64]@r = new(r, [i64], 128);
-      let got: i64 = syscall(rt_nr(204, 123), 0, 1024, addr(set));
+      let got: i64 = rt_thread(rt_nr(204, 123), 0, 1024, addr(set), 0);
       var cores: i64 = 0;
       if got > 0 { for i in 0..(min(got, 1024) / 8) { var b: i64 = set[i]; while b != 0 { b = b & (b - 1); cores = cores + 1; } } }
       RT_JOB[1] = 1;
       let all: i64 = RT_STACK * (min(cores, RT_CORES) - 1);
       if all <= 0 { return 0; }
-      var s: i64 = syscall(rt_nr(9, 222), 0, all, 3, 16418, -1, 0);        // mmap: private, no memory reserved
+      var s: i64 = rt_thread(rt_nr(9, 222), 0, all, 3, 16418);        // mmap: private, no memory reserved
       if (s < 0) && (s > -4096) { return 0; }
       RT_JOB[88] = s;
       RT_JOB[89] = s + all;
       while s < RT_JOB[89] {
-        if syscall(rt_nr(10, 226), s, 131072, 0) != 0 { break; }
+        if rt_thread(rt_nr(10, 226), s, 131072, 0, 0) != 0 { break; }
         // the new thread leaves the system-call stub into rt_helper: see 08_entry and 09_arm
         let top: i64 = (s + RT_STACK) - 4096;
         poke(i64, top + 48, entry(rt_helper));
         poke(i64, top + 56, entry(rt_helper));
-        if syscall(rt_nr(56, 220), 331520, top, 0, 0, 0) < 0 { break; }        // clone, sharing everything
+        if rt_thread(rt_nr(56, 220), 331520, top, 0, 0) < 0 { break; }        // clone, sharing everything
         RT_JOB[1] = RT_JOB[1] + 1;
         s = s + RT_STACK;
       }
     }
     return RT_JOB[1] - 1;
+  }
+}
+
+// ---- fma where the processor has no instruction for it ----
+fn rt_fma32(a: f32, b: f32, c: f32) -> f32 {
+  // The product is exact in 64 bits. The sum is rounded there and then again; that is only wrong if the first result
+  // lies in the middle between two f32 without being exact. Then its last bit is set to the side of the exact sum.
+  let p: f64 = f64(a) * f64(b);
+  let z: f64 = f64(c);
+  let s: f64 = p + z;
+  if (bits(s) & 268435455) != 0 { return f32(s); }
+  let t: f64 = s - p;
+  let e: f64 = (p - (s - t)) + (z - t);
+  if !((e < 0.0) || (e > 0.0)) { return f32(s); }
+  if (e > 0.0) == (s > 0.0) { return f32(from_bits64(bits(s) + 1)); }
+  return f32(from_bits64(bits(s) - 1));
+}
+fn rt_below(a: i64, b: i64) -> bool { return (a ^ (1 << 63)) < (b ^ (1 << 63)); }       // without signs
+fn rt_sticky(a: i64, n: i64) -> i64 { return lshr(a, n) | i64((a << (64 - n)) != 0); }     // 0 < n < 64; the last bit is 1 if any 1 was lost
+struct RtNum { m: i64, e: i64, sign: i64 }         // m * 2^e, m of 54 bits, the last one 0
+fn rt_num(x: f64) -> RtNum {
+  var b: i64 = bits(x);
+  var e: i64 = lshr(b, 52) & 2047;
+  if e == 0 {
+    b = bits(x * 9223372036854775808.0) & ((1 << 63) - 1);
+    e = lshr(b, 52) - 63;
+    if e == -63 { e = 2048; }
+  }
+  return RtNum(((b & 4503599627370495) | 4503599627370496) << 1, e - 1076, lshr(bits(x), 63));
+}
+fn rt_fma64(x: f64, y: f64, z: f64) -> f64 {
+  raw {
+    let a: RtNum = rt_num(x); let b: RtNum = rt_num(y); let c: RtNum = rt_num(z);
+    // zeros, infinities and what is not a number
+    if (a.e >= 971) || (b.e >= 971) { return (x * y) + z; }
+    if c.e >= 971 { if c.e > 971 { return x * y; } return z; }
+    // the product in 128 bits, and z moved to the same place
+    var lo: i64 = a.m * b.m; var hi: i64 = mulhi(a.m, b.m);
+    var e: i64 = a.e + b.e;
+    var zlo: i64 = 0; var zhi: i64 = 0;
+    var d: i64 = c.e - e;
+    if d >= 64 {
+      zhi = c.m; e = c.e - 64; d = d - 64;
+      if d >= 64 { lo = 1; hi = 0; }
+      else if d > 0 { lo = (hi << (64 - d)) | rt_sticky(lo, d); hi = lshr(hi, d); }
+    }
+    else if d > 0 { zlo = c.m << d; zhi = lshr(c.m, 64 - d); }
+    else if d == 0 { zlo = c.m; }
+    else if d > -64 { zlo = rt_sticky(c.m, 0 - d); }
+    else { zlo = 1; }
+    var sign: i64 = a.sign ^ b.sign;
+    if sign == c.sign { lo = lo + zlo; hi = (hi + zhi) + i64(rt_below(lo, zlo)); }
+    else {
+      let t: i64 = lo;
+      lo = lo - zlo; hi = (hi - zhi) - i64(rt_below(t, lo));
+      if hi < 0 { lo = 0 - lo; hi = (0 - hi) - i64(lo != 0); sign = 1 - sign; }
+    }
+    // the upper 63 bits of the result
+    if hi != 0 { e = e + 64; d = leading_zeros(hi) - 1; hi = (hi << d) | rt_sticky(lo, 64 - d); }
+    else if lo < 0 { d = -1; hi = lshr(lo, 1) | (lo & 1); }
+    else if lo != 0 { d = leading_zeros(lo) - 1; hi = lo << d; }
+    else { return (x * y) + z; }
+    e = e - d;
+    if e < -1084 {
+      // too small for 53 bits: rounded to a multiple of 2^-1074, whose number is also how it is written
+      let q: i64 = -1074 - e;
+      if q > 63 { return from_bits64(sign << 63); }
+      var n: i64 = hi >> q;
+      let rest: i64 = hi & ((1 << q) - 1); let half: i64 = 1 << (q - 1);
+      if (rest > half) || ((rest == half) && ((n & 1) == 1)) { n = n + 1; }
+      return from_bits64(n | (sign << 63));
+    }
+    var r: f64 = f64(hi);
+    if sign == 1 { r = 0.0 - r; }
+    if e < -1022 { r = r * from_bits64((1023 - 62) << 52); e = e + 62; }
+    return r * from_bits64((min(e, 1023) + 1023) << 52);
   }
 }

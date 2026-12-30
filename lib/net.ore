@@ -210,17 +210,20 @@ fn local_port[s](s: stream@s) -> i64 {
 
 // ---- names ----
 // The IPv4 address of a host name such as "example.com", or an error; -2 means it has none.
-// Asks the name servers in /etc/resolv.conf; /etc/hosts is not consulted.
+// Asks the name servers in /etc/resolv.conf, or on Windows those of its network settings; /etc/hosts is not consulted.
 fn resolve[n](name: [u8]@n) -> i64 uses file, net {
   let direct: i64 = parse_ip(name);
   if direct >= 0 { return direct; }
   if (len(name) == 9) && starts(name, "localhost") { return ip(127, 0, 0, 1); }
   region r {
     let conf: [u8]@r = new(r, [u8], 4096);
-    let f: own stream = open_read("/etc/resolv.conf");
     var got: i64 = 0;
-    borrow s: stream@b = f { got = recv_all(s, conf); }
-    drop(f);
+    if OS == 3 { raw { got = syscall(1000, addr(conf), len(conf)); } }
+    else {
+      let f: own stream = open_read("/etc/resolv.conf");
+      borrow s: stream@b = f { got = recv_all(s, conf); }
+      drop(f);
+    }
     if got < 0 { return got; }
     // every line "nameserver <address>"
     var e: i64 = -2;

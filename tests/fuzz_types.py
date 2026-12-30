@@ -12,20 +12,20 @@ def fmul(a, b):
     except OverflowError: return float("inf")
 def put(t, i, v): return t[:i] + (v,) + t[i + 1:]
 ENV = dict(w=w, dv=dv, rm=rm, shl=shl, shr=shr, fb=fb, nar=nar, fdiv=fdiv, fmul=fmul, put=put, pick=lambda c, a, b: a if c else b)
-SC = ["i64", "f64", "bool", "u8", "i8", "i32", "f32"]
+SC = ["i64", "f64", "bool", "u8", "i8", "i32", "u32", "f32"]
 class G:
     def __init__(s, seed):
         s.r = random.Random(seed); s.n = 0; s.st = {}; s.en = {}; r = s.r
-        for i in range(r.randint(2, 3)): s.st[f"S{i}"] = [r.choice(SC[:6] + list(s.st) * 2) for _ in range(r.randint(1, 4))]
-        for i in range(r.randint(1, 2)): s.en[f"E{i}"] = [[r.choice(SC[:6] + list(s.st)) for _ in range(r.choice([0, 1, 1, 2, 3]))] for _ in range(r.randint(2, 5))]
+        for i in range(r.randint(2, 3)): s.st[f"S{i}"] = [r.choice(SC[:7] + list(s.st) * 2) for _ in range(r.randint(1, 4))]
+        for i in range(r.randint(1, 2)): s.en[f"E{i}"] = [[r.choice(SC[:7] + list(s.st)) for _ in range(r.choice([0, 1, 1, 2, 3]))] for _ in range(r.randint(2, 5))]
         s.st["S9"] = [r.choice(list(s.en) + ["i64"]) for _ in range(3)]
         s.types = ["i64", "f64", "bool"] + list(s.st) + list(s.en); s.fns = []
-    def val(s, t): return "i64" if t in ("u8", "i8", "i32") else t
+    def val(s, t): return "i64" if t in ("u8", "i8", "i32", "u32") else t
     def zero(s, t):
         if t in s.st: return "(" + "".join(s.zero(x) + "," for x in s.st[t]) + ")"
         if t in s.en: return "(0," + "".join(s.zero(x) + "," for x in s.en[t][0]) + ")"
         return {"f64": "0.0", "bool": "False"}.get(t, "0")
-    def cut(s, t, p): return {"u8": f"({p} & 255)", "i8": f"nar(8, {p})", "i32": f"nar(32, {p})"}.get(t, p)
+    def cut(s, t, p): return {"u8": f"({p} & 255)", "i8": f"nar(8, {p})", "i32": f"nar(32, {p})", "u32": f"({p} & 4294967295)"}.get(t, p)
     def e(s, t, vs, d):
         r = s.r; own = [v for v in vs if v[1] == t]
         if own and r.random() < (.65 if d == 0 else .25): v = r.choice(own); return v[0], v[0]

@@ -1,0 +1,32 @@
+// An interpreter for a small made-up machine, running a program of 13 instructions with two loops. machine N
+use io, text;
+enum Op { Set(i64, i64), Add(i64, i64), Sub(i64, i64), Mul(i64, i64), And(i64, i64), Copy(i64, i64), JumpIf(i64, i64), Halt }
+fn run[c](code: [Op]@c, n: i64) -> i64 {
+  region r {
+    let reg: [i64]@r = new(r, [i64], 8); reg[0] = n; var at: i64 = 0;
+    while true {
+      let op: Op = code[at]; at = at + 1;
+      match op {
+        Set(a, v) { reg[a] = v; }
+        Add(a, b) { reg[a] = reg[a] + reg[b]; }
+        Sub(a, b) { reg[a] = reg[a] - reg[b]; }
+        Mul(a, b) { reg[a] = reg[a] * reg[b]; }
+        And(a, b) { reg[a] = reg[a] & reg[b]; }
+        Copy(a, b) { reg[a] = reg[b]; }
+        JumpIf(a, to) { if reg[a] != 0 { at = to; } }
+        Halt { return reg[1]; }
+      }
+    }
+  }
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let l: list [Op]@r = new(r, list [Op]);
+    push(l, Op.Set(1, 1)); push(l, Op.Set(2, 1)); push(l, Op.Set(5, 1103515245)); push(l, Op.Set(6, 0x7fffffff));
+    push(l, Op.Set(3, 10));
+    push(l, Op.Mul(1, 5)); push(l, Op.Add(1, 3)); push(l, Op.And(1, 6)); push(l, Op.Copy(4, 1)); push(l, Op.Sub(3, 2)); push(l, Op.JumpIf(3, 5));
+    push(l, Op.Sub(0, 2)); push(l, Op.JumpIf(0, 4)); push(l, Op.Halt);
+    print_int(run(sub(l, 0, len(l)), int_or(arg(r, 1), 1000))); print("\n");
+  }
+  return 0;
+}

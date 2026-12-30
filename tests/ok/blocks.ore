@@ -1,20 +1,21 @@
-//= 0
-// Large blocks that one core gave back can be used by the others: the first part leaves three free blocks of 64 MB
-// with the main thread, and there is no room for a fourth.
-fn fill[a](a: [i64]@a) -> i64 {
-  var bad: i64 = 0;
-  for i in 0..len(a) step 511 { if a[i] != 0 { bad = bad + 1; } a[i] = i; }
-  for i in 0..len(a) step 511 { if a[i] != i { bad = bad + 1; } }
-  return bad;
+// Matrix products large enough to be done in blocks: apart, onto itself, rows that overlap, an index that is wrong late
+//= 8637332695486395586 -5930136011716818087 2520591481547457175 449915996287161837 2344587639790327099
+fn product[r](c: [f32]@r, a: [f32]@r, b: [f32]@r, n: i64, row: i64) {
+  for i in 0..n { for k in 0..n { let x: f32 = a[(i * n) + k]; for j in 0..n { c[(i * row) + j] = c[(i * row) + j] + (x * b[(k * n) + j]); } } }
 }
+fn whole[r](c: [i64]@r, a: [i64]@r, b: [i64]@r, n: i64, m: i64, p: i64) {
+  for i in 0..n { let line: [i64]@r = sub(c, i * p, p); let y: i64 = c[i]; for k in 0..m { let x: i64 = a[(i * m) + k] + y; for j in 0..p { line[j] = line[j] + (x * b[(k * p) + j]); } } }
+}
+fn sum[r](x: [f32]@r) -> i64 { var s: i64 = 0; for i in 0..len(x) { s = (s * 31) + bits(x[i]); } return s; }
+fn sums[r](x: [i64]@r) -> i64 { var s: i64 = 0; for i in 0..len(x) { s = (s * 31) + x[i]; } return s; }
 fn main() -> i64 uses write {
   region r {
-    let bad: [i64]@r = new(r, [i64], 2);
-    region q { for i in 0..3 { bad[0] = bad[0] + fill(new(q, [i64], 6000000)); } }
-    parallel w in 0..2 split e: [i64]@p = bad step 1 {
-      for i in 0..8 { region q { e[0] = e[0] + fill(new(q, [i64], 6000000)); } }
-    }
-    print_int(bad[0] + bad[1]); print("\n");
+    let n: i64 = 190; let a: [f32]@r = new(r, [f32], n * n); let b: [f32]@r = new(r, [f32], n * n); let c: [f32]@r = new(r, [f32], n * n);
+    for i in 0..(n * n) { a[i] = f32((i * 37) % 101) / 700.0; b[i] = f32((i * 53) % 97) / 900.0; c[i] = 0.1; }
+    product(c, a, b, n, n); print_int(sum(c)); print(" "); product(c, a, b, n, 17); print_int(sum(c)); print(" "); product(b, a, b, n, n); print_int(sum(b)); print(" ");
+    let u: [i64]@r = new(r, [i64], 60 * 200); let v: [i64]@r = new(r, [i64], 60 * 90); let w: [i64]@r = new(r, [i64], 90 * 200);
+    for i in 0..len(v) { v[i] = (i * 7919) % 1009; } for i in 0..len(w) { w[i] = (i * 104729) % 997; }
+    whole(u, v, w, 60, 90, 200); print_int(sums(u)); print(" "); whole(sub(w, 0, 12000), v, w, 60, 90, 200); print_int(sums(w)); print("\n");
   }
   return 0;
 }

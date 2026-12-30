@@ -1,0 +1,13 @@
+// The Lorenz system for a million steps: a rounding that differs once changes all digits. Prints the bits.
+use io;
+fn main() -> i64 uses write {
+  var x: f64 = 1.0; var y: f64 = 1.0; var z: f64 = 1.0;
+  for i in 0..1000000 {
+    let dx: f64 = 10.0 * (y - x);
+    let dy: f64 = (x * (28.0 - z)) - y;
+    let dz: f64 = (x * y) - (2.6666666666666665 * z);
+    x = x + (dx * 0.001); y = y + (dy * 0.001); z = z + (dz * 0.001);
+  }
+  print_int(bits(x)); print("\n");
+  return 0;
+}

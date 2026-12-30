@@ -5,7 +5,7 @@ const Y_I64: i64 = 1;
 const Y_BOOL: i64 = 2;
 const Y_F32: i64 = 3;
 const Y_VF: i64 = 4;
-const Y_U8: i64 = 5;       // element types only: u8 i8 i32 widen to i64 when loaded
+const Y_U8: i64 = 5;       // element types only: u8 i8 i32 u32 widen to i64 when loaded
 const Y_I8: i64 = 6;
 const Y_I32: i64 = 7;
 const Y_REGION: i64 = 8;
@@ -23,6 +23,7 @@ const Y_LIST: i64 = 19;    // list [T]@r   address of a header: data, length, ro
 const Y_FNREF: i64 = 20;   // a function passed to a generic function, known at compile time
 const Y_PTR: i64 = 21;     // memory access only: the address in a slice or list
 const Y_VCV: i64 = 22;     // memory access only: VL i32 turned into f32
+const Y_U32: i64 = 23;     // like i32, but no sign
 const Y_FIXED: i64 = 24;   // ids below this stand for themselves
 global YK: [i64: 60000];    // kind
 global YE: [i64: 60000];    // element type, or struct index
@@ -37,9 +38,10 @@ global NREG: i64;          // region ids handed out so far
 global CN: [i64: 4];       // dimensions being parsed
 
 // target
-global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv
-global OSV: i64;           // 0 linux, 1 bare
+global ARCHV: i64;         // 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm
+global OSV: i64;           // 0 linux, 1 bare, 2 wasi, 3 windows
 global VLV: i64;           // f32 lanes in vf32
+fn sse() -> bool { return (ARCHV == 0) && (VLV == 4); }       // x86-64 with nothing but what all of them have
 global AMXV: i64;
 
 // global scope, indexed by name id
@@ -190,7 +192,7 @@ fn initty() {
 }
 fn esize(t: i64) -> i64 {
   if ((t == Y_U8) || (t == Y_I8)) || (t == Y_BOOL) { return 1; }
-  if ((t == Y_F32) || (t == Y_I32)) || (t == Y_SPL) { return 4; }
+  if ((t == Y_F32) || (t == Y_I32)) || ((t == Y_SPL) || (t == Y_U32)) { return 4; }
   if t == Y_VF { return VLV * 4; }
   if YK[t] == Y_STRUCT { return SSZ[YE[t]]; }
   if YK[t] == Y_SLICE { return 16; }
@@ -208,7 +210,7 @@ fn isown(t: i64) -> bool { return isblock(t) || (t == Y_HANDLE); }
 fn two(t: i64) -> bool { return (YK[t] == Y_SLICE) || isblock(t); }   // needs two registers
 fn slots(t: i64) -> i64 {
   // 8-byte argument slots taken by the first part of a value
-  if t == Y_VF { return VLV / 2; }
+  if t == Y_VF { return (VLV + 1) / 2; }
   return 1;
 }
 fn ismem(t: i64) -> bool { return (YK[t] == Y_SLICE) || (YK[t] == Y_TENSOR); }
@@ -399,6 +401,7 @@ fn memty() -> i64 {
   if v == K_U8 { return Y_U8; }
   if v == K_I8 { return Y_I8; }
   if v == K_I32 { return Y_I32; }
+  if v == K_U32 { return Y_U32; }
   if v == K_BOOL { return Y_BOOL; }
   let t: i64 = named(v);
   if t == 0 { P = P - 1; if v < K_TYPE { fail(4); } fail(2); }
@@ -707,7 +710,7 @@ fn ptype(mode: i64) -> i64 {
   let t: i64 = named(v);
   if t > 0 { return valty(t); }
   P = P - 1;
-  if ((v == K_U8) || (v == K_I8)) || (v == K_I32) { fail(37); }
+  if ((v == K_U8) || (v == K_I8)) || ((v == K_I32) || (v == K_U32)) { fail(37); }
   if v < K_TYPE { fail(1); }
   fail(2);
   return 0;

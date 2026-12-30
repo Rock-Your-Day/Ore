@@ -1,0 +1,17 @@
+// Ways to put N queens on a board, by recursion over bits. queens N
+use io, text;
+fn place(all: i64, columns: i64, left: i64, right: i64) -> i64 {
+  if columns == all { return 1; }
+  var free: i64 = all & (((columns | left) | right) ^ -1);
+  var ways: i64 = 0;
+  while free != 0 {
+    let q: i64 = free & (0 - free);
+    free = free ^ q;
+    ways = ways + place(all, columns | q, (left | q) << 1, (right | q) >> 1);
+  }
+  return ways;
+}
+fn main() -> i64 uses read, write {
+  region r { print_int(place((1 << int_or(arg(r, 1), 8)) - 1, 0, 0, 0)); print("\n"); }
+  return 0;
+}

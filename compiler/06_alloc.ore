@@ -19,7 +19,7 @@ global IDEAD: [i64: 60000];
 fn hasd(o: i64) -> bool {
   if o == O_NOP { return 1 == 0; }
   if o <= O_LASTPURE { return 1 == 1; }
-  if o == O_VDOT { return 1 == 1; }
+  if (o == O_VDOT) || ((o == O_WLD) || (o == O_VSEL)) { return 1 == 1; }
   if ((o == O_FADR) || (o == O_SP)) || ((o == O_XADD) || (o == O_XCHG)) { return 1 == 1; }
   return ((o == O_PARAM) || (o == O_GETR)) || ((o == O_SYS) || (o == O_INB));
 }
@@ -32,9 +32,17 @@ fn isreg(v: i64) -> bool {
 global MASKI: i64;
 global MASKF: i64;
 global MASKS: i64;
+global RSOME: i64;         // one more register, which some instructions overwrite; -1 if there is none
 global CNC: [i64: 60000];  // calls up to this instruction
-global VX: [i64: 40000];   // 1 = alive across a call
+global CNS: [i64: 60000];  // and instructions that overwrite RSOME
+global VX: [i64: 40000];   // 1 = alive across a call, 2 = where RSOME is overwritten
 
+fn takes(i: i64) -> bool {
+  // does instruction i overwrite RSOME (rdx)?
+  let o: i64 = IO[i];
+  if ((o == O_DIV) || (o == O_REM)) || (o == O_MULHI) { return VC[ID[i]] == 0; }
+  return ((o >= O_PARAM) && (o <= O_INB)) || (o == O_CALLI);
+}
 fn touch(v: i64, i: i64, w: i64) {
   if isreg(v) {
     if VS0[v] < 0 { VS0[v] = i; }
@@ -44,6 +52,7 @@ fn touch(v: i64, i: i64, w: i64) {
 }
 fn canhold(v: i64, r: i64) -> bool {
   if VC[v] == 0 {
+    if r == RSOME { return VX[v] == 0; }
     if VX[v] == 1 { return (r < 32) && (((MASKS >> r) & 1) == 1); }
     return (r < 32) && (((MASKI >> r) & 1) == 1);
   }
@@ -54,7 +63,8 @@ fn spill(v: i64) { VLOC[v] = 100; }          // gets its slot when all others ar
 fn slotfor(v: i64) {
   // the first slots that are free from the start to the end of v
   var n: i64 = 1;
-  if VC[v] == 2 { n = VLV / 2; }
+  if (VC[v] == 2) || (VC[v] == 4) { n = (VLV + 1) / 2; }
+  if VC[v] == 5 { n = 2; }
   var s: i64 = 0;
   var k: i64 = 0;
   while k < n {
@@ -66,6 +76,10 @@ fn slotfor(v: i64) {
   while k < n { SEND[s + k] = VE0[v]; k = k + 1; }
   VLOC[v] = 100 + s;
 }
+fn worth(v: i64) -> i64 {
+  // what keeping v in a register saves, for each instruction it stays there
+  return (VUSE[v] * 4096) / ((VE0[v] - VS0[v]) + 1);
+}
 fn place(v: i64, hint: i64) {
   // give v a register, or evict the cheapest interval
   if hint >= 0 {
@@ -74,17 +88,17 @@ fn place(v: i64, hint: i64) {
   var r: i64 = 0;
   // registers that need no saving first
   while r < 32 {
-    if (canhold(v, r) && (RFREE[r] < 0)) && (((MASKS >> r) & 1) == 0) { VLOC[v] = r; RFREE[r] = v; return; }
+    if ((canhold(v, r) && (RFREE[r] < 0)) && (((MASKS >> r) & 1) == 0)) && (r != RSOME) { VLOC[v] = r; RFREE[r] = v; return; }
     r = r + 1;
   }
   r = 0;
   var best: i64 = 0 - 1;
-  var cost: i64 = VUSE[v];
+  var cost: i64 = worth(v);
   while r < 64 {
     if canhold(v, r) {
       if RFREE[r] < 0 { VLOC[v] = r; RFREE[r] = v; return; }
       let q: i64 = RFREE[r];
-      if VUSE[q] < cost { cost = VUSE[q]; best = r; }
+      if worth(q) < cost { cost = worth(q); best = r; }
     }
     r = r + 1;
   }
@@ -101,11 +115,12 @@ fn allocate() {
   var i: i64 = NI - 1;
   while i >= 0 {
     let o: i64 = IO[i];
-    if ((o > 0) && (o <= O_LASTPURE)) && ((VUSE[ID[i]] == 0) && (VM[ID[i]] == 0)) { IO[i] = O_NOP; }
+    if (((o > 0) && (o <= O_LASTPURE)) || (o == O_WLD)) && ((VUSE[ID[i]] == 0) && (VM[ID[i]] == 0)) { IO[i] = O_NOP; }
     else {
       if IA[i] >= 0 { VUSE[IA[i]] = 1; }
       if IB[i] >= 0 { if o != O_LOOP { VUSE[IB[i]] = 1; } }
       if IC[i] >= 0 { VUSE[IC[i]] = 1; }
+      if IX[i] > (0 - 2) { VUSE[IX[i]] = 1; if IY[i] >= 0 { VUSE[IY[i]] = 1; } }
     }
     i = i - 1;
   }
@@ -117,6 +132,7 @@ fn allocate() {
   LPN = 0;
   NOUT = 0;
   var nc: i64 = 0;
+  var ns: i64 = 0;
   i = 0;
   while i < NI {
     let o: i64 = IO[i];
@@ -137,14 +153,16 @@ fn allocate() {
       touch(IA[i], i, w);
       touch(IB[i], i, w);
       touch(IC[i], i, w);
+      if IX[i] > (0 - 2) { touch(IX[i], i, w); touch(IY[i], i, w); }
       if hasd(o) { touch(ID[i], i, w); }
-      // the first two argument slots travel in registers
-      if (o == O_ARG) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
+      // the first parts of arguments and results travel in registers
+      if ((o == O_ARG) || (o == O_GETR)) && (IK[i] >= REGARGS) { NOUT = maxi(NOUT, IK[i] + slots(IT[i])); }
       if o == O_SARG { NOUT = maxi(NOUT, IK[i] + 1); }
-      if (o == O_GETR) && (IK[i] > 1) { NOUT = maxi(NOUT, IK[i] - 1); }
       if (o == O_CALL) || (o == O_CALLI) { nc = nc + 1; }
     }
     CNC[i] = nc;
+    if takes(i) { ns = ns + 1; }
+    CNS[i] = ns;
     i = i + 1;
   }
   // a value that enters a loop stays alive until the loop ends
@@ -162,7 +180,11 @@ fn allocate() {
   v = 0;
   while v < NVR {
     VX[v] = 0;
-    if VE0[v] > VS0[v] { if CNC[VE0[v] - 1] > CNC[VS0[v]] { VX[v] = 1; } }
+    if VE0[v] > VS0[v] {
+      if CNS[VE0[v]] > CNS[VS0[v]] { VX[v] = 2; }
+      if takes(VS0[v]) { VX[v] = 2; }
+      if CNC[VE0[v] - 1] > CNC[VS0[v]] { VX[v] = 1; }
+    }
     v = v + 1;
   }
   // linear scan
@@ -203,6 +225,12 @@ fn allocate() {
             let c: i64 = VLOC[IC[i]];
             if (c >= 0) && (c < 64) { if RFREE[c] < 0 { hint = c; } }
           }
+          if ((o == O_PARAM) || (o == O_GETR)) && (IK[i] < REGARGS) { hint = argreg(IK[i], VC[q]); }
+          else if hint < 0 {
+            // where it is wanted at the end
+            let u: i64 = VE0[q];
+            if ((IO[u] == O_ARG) || (IO[u] == O_RETV)) && (IK[u] < REGARGS) { if IA[u] == q { hint = argreg(IK[u], VC[q]); } }
+          }
           if VE0[q] > i { place(q, hint); if VLOC[q] < 32 { USED[VLOC[q]] = (MASKS >> VLOC[q]) & 1; } }
         }
       }
@@ -214,4 +242,129 @@ fn allocate() {
     if hasd(IO[i]) { if (VS0[ID[i]] == i) && (VLOC[ID[i]] >= 100) { slotfor(ID[i]); } }
     i = i + 1;
   }
+}
+// ---- values without a register in inner loops ----
+// A value that stays in memory because it lives long gets a copy in a register for the time of an inner loop that only
+// reads it, if that loop has registers to spare. Then registers are given out again.
+global RLV: [i64: 1024];   // the value, where its loop starts and ends, the copy
+global RLA: [i64: 1024];
+global RLZ: [i64: 1024];
+global RLC: [i64: 1024];
+global NRL: i64;
+global RSC: [i64: 40000];  // reads in the loop, or -1 = also set there
+fn readin(v: i64) { if v >= 0 { if VLOC[v] >= 100 { if RSC[v] >= 0 { RSC[v] = RSC[v] + 1; } } } }
+fn unread(v: i64) { if v >= 0 { RSC[v] = 0; } }
+fn free0(a: i64, z: i64, c: i64) -> i64 {
+  // registers of a kind that hold nothing from a to z
+  var r: i64 = 0;
+  while r < 64 { RFREE[r] = 0 - 1; r = r + 1; }
+  var v: i64 = 0;
+  while v < NVR {
+    if (VS0[v] >= 0) && ((VS0[v] <= z) && (VE0[v] >= a)) { if (VLOC[v] >= 0) && (VLOC[v] < 64) { RFREE[VLOC[v]] = v; } }
+    v = v + 1;
+  }
+  var n: i64 = 0;
+  r = 0;
+  while r < 32 {
+    if RFREE[r + (c * 32)] < 0 {
+      if c == 0 { if (((MASKI >> r) & 1) == 1) && (r != RSOME) { n = n + 1; } }
+      else if ((MASKF >> r) & 1) == 1 { n = n + 1; }
+    }
+    r = r + 1;
+  }
+  return n;
+}
+fn reload() -> bool {
+  NRL = 0;
+  var a: i64 = 0;
+  while (a < NI) && (NRL < 1000) {
+    if IO[a] == O_LOOP {
+      // an inner loop without calls?
+      var z: i64 = a + 1;
+      var ok: bool = 1 == 1;
+      while IO[z] != O_ENDL { if (IO[z] == O_LOOP) || (IO[z] >= O_PARAM) { if (IO[z] == O_LOOP) || (IO[z] < O_WLD) { ok = 1 == 0; } } z = z + 1; }
+      if ok {
+        var i: i64 = a;
+        while i < z { unread(IA[i]); unread(IC[i]); if IO[i] != O_LOOP { unread(IB[i]); } if IX[i] > (0 - 2) { unread(IX[i]); unread(IY[i]); } if hasd(IO[i]) { unread(ID[i]); } i = i + 1; }
+        i = a + 1;
+        while i < z {
+          if IO[i] != O_NOP {
+            readin(IA[i]); readin(IB[i]); readin(IC[i]);
+            if IX[i] > (0 - 2) { readin(IX[i]); readin(IY[i]); }
+          }
+          i = i + 1;
+        }
+        i = a + 1;
+        while i < z { if hasd(IO[i]) { RSC[ID[i]] = 0 - 1; } i = i + 1; }
+        var ri0: i64 = free0(a, z, 0);
+        var rf0: i64 = free0(a, z, 1);
+        i = a + 1;
+        while i < z {
+          var k: i64 = 0;
+          while (k < 5) && (IO[i] != O_NOP) {
+            var v: i64 = IA[i];
+            if k == 1 { v = IB[i]; }
+            if k == 2 { v = IC[i]; }
+            if k == 3 { v = IX[i]; if v < 0 { v = 0 - 1; } }
+            if k == 4 { v = 0 - 1; if IX[i] > (0 - 2) { v = IY[i]; } }
+            if v >= 0 {
+              if ((VLOC[v] >= 100) && (RSC[v] > 0)) && (VK[v] == 0) {
+                var room: bool = 1 == 0;
+                if VC[v] == 0 { if ri0 > 0 { ri0 = ri0 - 1; room = 1 == 1; } } else if rf0 > 0 { rf0 = rf0 - 1; room = 1 == 1; }
+                if (room && (NRL < 1000)) && (NVR < (MAXV - 100)) {
+                  let c: i64 = nv(VC[v]);
+                  VLO[c] = VLO[v]; VHI[c] = VHI[v]; VLOC[c] = 0 - 1; VS0[c] = 0 - 1;
+                  RLV[NRL] = v; RLA[NRL] = a; RLZ[NRL] = z; RLC[NRL] = c;
+                  NRL = NRL + 1;
+                }
+                RSC[v] = 0;
+              }
+            }
+            k = k + 1;
+          }
+          i = i + 1;
+        }
+        a = z;
+      }
+    }
+    a = a + 1;
+  }
+  if (NRL == 0) || ((NI + NRL) >= (MAXI - 10)) { return 1 == 0; }
+  var n: i64 = 0;
+  while n < NRL {
+    var i: i64 = RLA[n] + 1;
+    let v: i64 = RLV[n];
+    let c: i64 = RLC[n];
+    while i < RLZ[n] {
+      if IA[i] == v { IA[i] = c; }
+      if IB[i] == v { IB[i] = c; }
+      if IC[i] == v { IC[i] = c; }
+      if IX[i] > (0 - 2) { if IX[i] == v { IX[i] = c; } if IY[i] == v { IY[i] = c; } }
+      i = i + 1;
+    }
+    n = n + 1;
+  }
+  // from the end: make room for the copies
+  var i: i64 = NI - 1;
+  NI = NI + NRL;
+  n = NRL;
+  while n > 0 {
+    let j: i64 = i + n;
+    IO[j] = IO[i]; IT[j] = IT[i]; ID[j] = ID[i]; IA[j] = IA[i]; IB[j] = IB[i]; IC[j] = IC[i]; IK[j] = IK[i]; IL[j] = IL[i]; IF[j] = IF[i];
+    IX[j] = IX[i]; IY[j] = IY[i]; IZ[j] = IZ[i]; IW[j] = IW[i];
+    var more: bool = 1 == 1;
+    while more {
+      more = 1 == 0;
+      if n > 0 {
+        if RLA[n - 1] == i {
+          n = n - 1;
+          let q: i64 = i + n;
+          IO[q] = O_MOV; IT[q] = Y_I64; ID[q] = RLC[n]; IA[q] = RLV[n]; IB[q] = 0 - 1; IC[q] = 0 - 1; IK[q] = 0; IL[q] = IL[i]; IF[q] = IF[i]; IX[q] = 0 - 2;
+          more = 1 == 1;
+        }
+      }
+    }
+    i = i - 1;
+  }
+  return 1 == 1;
 }

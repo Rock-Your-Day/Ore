@@ -1,0 +1,48 @@
+// fma rounds once, on every processor, also on those that have no instruction for it: inputs chosen so that results
+// lie exactly or almost between two numbers, cancel, are too small or too large.
+//= -374092249611923055
+global RANGE: [i64: 6] = [2, 30, 60, 110, 520, 1022];
+global SEED: i64 = 88172645463325252;
+fn rnd() -> i64 { var x: i64 = SEED; x = x ^ (x << 13); x = x ^ lshr(x, 7); x = x ^ (x << 17); SEED = x; return x; }
+fn mix(h: i64, x: i64) -> i64 { let y: i64 = (h ^ x) * -7046029254386353131; return y ^ lshr(y, 29); }
+fn hard(n: i64) -> i64 {
+  // mantissas with few bits, or long rows of the same bit; exponents near each other or at the ends
+  let r: i64 = rnd();
+  var m: i64 = rnd();
+  let k: i64 = lshr(r, 8) & 63;
+  if (r & 7) == 0 { m = 0; } if (r & 7) == 1 { m = 1 << k; } if (r & 7) == 2 { m = (1 << k) - 1; } if (r & 7) == 3 { m = 0 - (1 << k); }
+  if (r & 7) == 4 { m = (1 << k) | (1 << (lshr(r, 16) & 63)); } if (r & 7) == 5 { m = (0 - (1 << k)) ^ 1; }
+  var e: i64 = (1023 - n) + (lshr(r, 24) % ((2 * n) + 1));
+  if (lshr(r, 40) & 15) == 0 { e = lshr(r, 44) & 2047; }
+  return ((m & 4503599627370495) | (e << 52)) | (r & (1 << 63));
+}
+fn say(x: f64) -> i64 { if x != x { return 1; } return bits(x); }
+fn main() -> i64 uses write {
+  var h: i64 = 0;
+  for i in 0..300000 {
+    let range: i64 = RANGE[i % 6];
+    let a: f64 = from_bits64(hard(range)); let b: f64 = from_bits64(hard(range));
+    var c: f64 = from_bits64(hard(range));
+    if (i & 3) == 1 { c = 0.0 - (a * b); }
+    if (i & 3) == 2 { c = (a * b) * from_bits64((1023 - (rnd() & 127)) << 52); }
+    if (i & 31) == 3 { c = from_bits64((rnd() & 4503599627370495) >> (rnd() & 31)); }
+    h = mix(h, say(fma(a, b, c)));
+    // the same with 32 bits, alone and in lanes
+    let x: f32 = f32(a); let y: f32 = f32(b); var z: f32 = f32(c);
+    if (i & 7) == 1 { z = 0.0 - (x * y); }
+    if (i & 7) == 5 { z = (x * y) * 0.000000059604645; }
+    let s: f32 = fma(x, y, z);
+    h = mix(h, say(f64(s)));
+  }
+  region r {
+    let p: [f32]@r = new(r, [f32], 4096); let q: [f32]@r = new(r, [f32], 4096); let t: [f32]@r = new(r, [f32], 4096); let o: [f32]@r = new(r, [f32], 4096);
+    for k in 0..40 {
+      for i in 0..4096 { p[i] = f32(from_bits64(hard(20))); q[i] = f32(from_bits64(hard(20))); t[i] = f32(from_bits64(hard(20))); if (i & 3) == 1 { t[i] = 0.0 - (p[i] * q[i]); } if (i & 3) == 2 { t[i] = (p[i] * q[i]) * 0.000000059604645; } }
+      var i: i64 = 0;
+      while i < 4096 { vstore(fma(vload(p, i), vload(q, i), vload(t, i)), o, i); i = i + VL; }
+      for j in 0..4096 { h = mix(h, say(f64(o[j]))); if say(f64(o[j])) != say(f64(fma(p[j], q[j], t[j]))) { print("lanes differ\n"); return 1; } }
+    }
+  }
+  print_int(h); print("\n");
+  return 0;
+}

@@ -18,6 +18,7 @@ fn bases() {
   if (ARCHV == 1) && (OSV == 1) { IBASE = 1075838976; }
   CBASE = IBASE + 4096;
   DBASE = IBASE + 16777216;
+  if ARCHV == 4 { CBASE = 0; DBASE = 65536; }
 }
 fn staticlen() -> i64 { return (PBASE + PAYN) - DBASE; }     // all static memory, from DBASE on
 fn layout() {
@@ -27,9 +28,16 @@ fn layout() {
   BEND = align(BBASE + BSSN, 4096) + STACK;
   if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
   PBASE = align(BEND, 4096);
+  if OSV == 3 { IDATA = PBASE; PBASE = IDATA + IDSIZE; }
+  // the large ones come last, so that most addresses fit into an instruction
   var i: i64 = 0;
+  var at: i64 = BBASE;
+  while i < NV { if (VS[i] == 0) && (VA[i] < 16777216) { let n: i64 = VA[i]; at = align(at, 64); VA[i] = at; VS[i] = 3; at = at + n; } i = i + 1; }
+  i = 0;
+  while i < NV { if VS[i] == 0 { let n: i64 = VA[i]; at = align(at, 64); VA[i] = at; VS[i] = 3; at = at + n; } i = i + 1; }
+  i = 0;
   while i < NV {
-    if VS[i] == 0 { VA[i] = VA[i] + BBASE; }
+    if VS[i] == 3 { VS[i] = 0; }
     else if VS[i] == 1 { VA[i] = VA[i] + DBASE; }
     else { VA[i] = VA[i] + PBASE; }
     i = i + 1;
@@ -54,11 +62,12 @@ fn header(clen: i64, dlen: i64) {
   HN = 0;
   h4(1179403647); h1(2); h1(1); h1(1); h1(0); h8(0);
   h1(2); h1(0);
-  if ARCHV == 0 { h1(62); } else { h1(183); }
+  if ARCHV == 0 { h1(62); } else if ARCHV == 3 { h1(243); } else { h1(183); }
   h1(0);
   h4(1);
   h8(CBASE + ENTRY);
-  h8(64); h8(0); h4(0);
+  h8(64); h8(0);
+  if ARCHV == 3 { h4(4); } else { h4(0); }          // floats travel in float registers
   h1(64); h1(0); h1(56); h1(0); h1(6); h1(0); h1(64); h1(0); h4(0);
   phdr(1, 5, 4096, CBASE, clen, clen, 4096);
   let ro: i64 = align(LITN, 4096);         // text literals cannot be written
@@ -75,13 +84,14 @@ fn header(clen: i64, dlen: i64) {
   }
 }
 fn put_all(a: i64, n: i64) uses write {
-  // a: 0 header, 1 code, 2 data
+  // a: 0 header, 1 code, 2 data, 3 sections
   var i: i64 = 0;
   while i < n {
     var w: i64 = 0;
     if a == 0 { w = write(1, sub(HDR, i, n - i)); }
     if a == 1 { w = write(1, sub(CODE, i, n - i)); }
     if a == 2 { w = write(1, sub(DATA, i, n - i)); }
+    if a == 3 { w = write(1, sub(SPH, i, n - i)); }
     if w <= 0 { exit(2); }
     i = i + w;
   }
@@ -99,8 +109,10 @@ fn effects() {
 }
 fn genfn(f: i64) {
   compilefn(f);
+  optimize();
   allocate();
-  if ARCHV == 0 { x_fn(f); } else { a_fn(f); }
+  if ARCHV < 4 { if reload() { allocate(); } }
+  if ARCHV == 0 { x_fn(f); } else if ARCHV == 3 { r_fn(f); } else if ARCHV == 4 { wa_fn(f); } else { a_fn(f); }
 }
 fn main() -> i64 uses read, write {
   // the keyword list is lexed first, so keyword k gets name id k
@@ -126,8 +138,8 @@ fn main() -> i64 uses read, write {
   DN = align(DN, 4096);
   tok(T_EOF, 0, n);
   packages(n);
-  i = 0;
-  while i < NT { if (TK[i] == T_NAME) && (TV[i] == K_PARALLEL) { HASPAR = 1; } i = i + 1; }
+  countnames();
+  if NCALL[K_PARALLEL] > 0 { HASPAR = 1; }
   initty();
   declarations();
   if ARCHV == 2 { effects(); s_module(); return 0; }
@@ -138,32 +150,37 @@ fn main() -> i64 uses read, write {
   root(K_MAIN);
   if FPN[GX[K_MAIN]] != 0 { P = FTK[GX[K_MAIN]]; fail(16); }
   if FRT[GX[K_MAIN]] != Y_I64 { P = FTK[GX[K_MAIN]]; fail(4); }
-  if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } x_entry(); }
-  else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; a_entry(); }
+  if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } if VLV == 4 { MASKF = 32760; } RSOME = 2; x_entry(); if VLV == 4 { x_soft(); } }
+  else if ARCHV == 4 { MASKI = 4294967295; MASKS = MASKI; MASKF = MASKI; RSOME = 0 - 1; }
+  else if ARCHV == 3 { MASKI = 1073741792; MASKS = 268174080; MASKF = 536870911; RSOME = 0 - 1; r_entry(); }
+  else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; RSOME = 0 - 1; a_entry(); }
   i = 0;
   while i < NW {
     let c0: i64 = NCX;
     genfn(WORK[i]);
     var j: i64 = c0;
-    while j < NCX { want(CXF[j]); j = j + 1; }
+    while j < NCX { if CXF[j] >= 0 { want(CXF[j]); } j = j + 1; }
     i = i + 1;
   }
   // functions nobody calls are still checked, but produce no code
   i = 0;
   while i < NF { if (WSEEN[i] == 0) && (FGC[i] == 0) { compilefn(i); } i = i + 1; }
+  if ARCHV == 4 { wa_module(); return 0; }
   i = 0;
   while i < NCX {
     let at: i64 = CXS[i];
-    let to: i64 = FAD[CXF[i]];
-    if ARCHV == 0 { patch4(at, to - (at + 4)); } else { a_patchcall(at, to); }
+    var to: i64 = SYSAD;
+    if CXF[i] >= 0 { to = FAD[CXF[i]]; } else if CXF[i] == (0 - 2) { to = SOFTF; } else if CXF[i] == (0 - 3) { to = SOFTC; }
+    if ARCHV == 0 { patch4(at, to - (at + 4)); } else if ARCHV == 3 { r_patch(at, to); } else { a_patchcall(at, to); }
     i = i + 1;
   }
   let clen: i64 = align(CN0, 4096);
   if OSV == 1 { finish_info(clen); }
   let dlen: i64 = align(DN, 4096);
-  header(clen, dlen);
+  if OSV == 3 { w_header(clen, dlen); } else { header(clen, dlen); }
   put_all(0, 4096);
   put_all(1, clen);
   put_all(2, dlen);
+  if OSV == 3 { put_all(3, IDSIZE); }
   return 0;
 }

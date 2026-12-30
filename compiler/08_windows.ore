@@ -1,0 +1,156 @@
+//@compiler/08_windows.ore
+// Windows on x86-64: programs for the console. The code is the same as on Linux; what differs is the file format and
+// how the system is called: by functions of its DLLs. lib/windows.ore calls function n with up to 10 arguments in
+// memory at p: rt_machine(n, p). Only the functions a program uses are in its import table.
+const WINN: i64 = 45;
+// the functions by number; the letter tells the DLL
+global WINF: [u8: 664] = "kExitProcess,kGetStdHandle,kReadFile,kWriteFile,kGetLastError,kVirtualAlloc,kGetCommandLineW,kMultiByteToWideChar,kWideCharToMultiByte,kGetConsoleOutputCP,kSetConsoleOutputCP,bBCryptGenRandom,kQueryPerformanceCounter,kQueryPerformanceFrequency,kGetProcessAffinityMask,kCreateThread,sWaitOnAddress,sWakeByAddressAll,kSwitchToThread,kCreateFileW,kCloseHandle,kSetFilePointerEx,kFlushFileBuffers,kGetFileInformationByHandle,kDeleteFileW,kRemoveDirectoryW,kCreateDirectoryW,kMoveFileExW,wWSAStartup,wWSAGetLastError,wsocket,wbind,wlisten,waccept,wconnect,wrecv,wsend,wsendto,wshutdown,wgetsockname,wsetsockopt,wWSAPoll,wclosesocket,iGetNetworkParams,kGetFullPathNameW,";
+global WIND: [u8: 86] = "kKERNEL32.dll,bbcrypt.dll,wWS2_32.dll,iIPHLPAPI.DLL,sapi-ms-win-core-synch-l1-2-0.dll,";
+global WUSE: [i64: 64];     // 1 = used
+
+fn w_uses(v: i64) {
+  if VK[v] == 0 { fail(22); }
+  WLAST = VLO[v];
+  if WLAST < WINN { WUSE[WLAST] = 1; }
+}
+fn w_reg(o: i64, r: i64, at: i64) {
+  // instruction o with register r and memory at rsp + at
+  MBR = 4; MXR = 0 - 1; MSC = 0; MDP = at;
+  opm(1, 0, o, r);
+}
+fn w_from(r: i64, b: i64, at: i64) { MBR = b; MXR = 0 - 1; MSC = 0; MDP = at; opm(1, 0, 139, r); }
+fn w_state(k: i64) {
+  // saves (k = 4) or restores (5) all vector registers and masks, as far as this processor has them, at rsp + 128
+  if VLV == 4 { e3(72, 15, 174); e1(100 + (k * 8)); e1(36); e4(128); return; }        // fxsave64, fxrstor64
+  e1(184); e4(231); e2(49, 210);        // mov eax, 231; xor edx, edx
+  e3(72, 15, 174); e1((132 + (k * 8))); e1(36); e4(128);
+}
+fn x_windows() {
+  // the start: rt_start(rsp)
+  ENTRY = CN0;
+  opr(1, 0, 139, 1, 4);                 // mov rcx, rsp
+  opr(1, 0, 131, 4, 4); e1(192);        // and rsp, -64
+  opr(1, 0, 131, 5, 4); e1(64);         // sub rsp, 64
+  callto(GX[K_RT_START]);
+  e2(15, 11);
+  // threads: rcx is the top of the stack prepared by rt_helpers. The system is told where this stack lies.
+  while (CN0 & 15) != 0 { e1(204); }
+  WTHR = CN0;
+  w_from(0, 1, 0);
+  e1(101); e1(72); e1(137); e1(4); e1(37); e4(16);      // mov gs:[16], rax: the lowest address
+  w_from(0, 1, 8);
+  e1(101); e1(72); e1(137); e1(4); e1(37); e4(8);       // mov gs:[8], rax: the end
+  MBR = 1; MXR = 0 - 1; MSC = 0; MDP = 48; opm(1, 0, 141, 4);    // lea rsp, [rcx + 48]
+  e1(195);
+  // The stub that calls function n. Ours may be called with values in all registers but rax, rcx and rdx; theirs keep
+  // fewer. The arguments go to rcx, rdx, r8, r9 and to the stack above 32 bytes that belong to the function.
+  while (CN0 & 15) != 0 { e1(204); }
+  SYSAD = CN0;
+  var r: i64 = 6;
+  while r < 12 { e1(64 + hi(r)); e1(80 + (r & 7)); r = r + 1; }
+  e2(83, 85);                           // push rbx, rbp
+  w_reg(139, 3, 72);                    // mov rbx, n
+  w_reg(139, 6, 80);                    // mov rsi, p
+  opr(1, 0, 139, 5, 4);                 // mov rbp, rsp
+  opr(1, 0, 129, 5, 4); e4(2944);       // sub rsp, 2944
+  opr(1, 0, 131, 4, 4); e1(192);        // and rsp, -64
+  e2(49, 192);                          // xor eax, eax
+  var k: i64 = 0;
+  while k < 8 { w_reg(137, 0, 640 + (k * 8)); k = k + 1; }
+  w_state(4);
+  w_from(1, 6, 0); w_from(2, 6, 8); w_from(8, 6, 16); w_from(9, 6, 24);
+  k = 4;
+  while k < 10 { w_from(0, 6, k * 8); w_reg(137, 0, k * 8); k = k + 1; }
+  if VLV > 4 { e3(197, 248, 119); }     // vzeroupper
+  opr(1, 0, 3, 3, 3);                   // add rbx, rbx: 16 bytes each
+  e3(255, 20, 221); e4(IDATA);          // call [rbx * 8 + IDATA]
+  opr(1, 0, 139, 6, 0);                 // mov rsi, rax
+  w_state(5);
+  opr(1, 0, 139, 0, 6);                 // mov rax, rsi
+  opr(1, 0, 139, 4, 5);                 // mov rsp, rbp
+  e2(93, 91);                           // pop rbp, rbx
+  r = 11;
+  while r > 5 { e1(64 + hi(r)); e1(88 + (r & 7)); r = r - 1; }
+  e1(195);
+}
+fn w_name(d: i64) {
+  // the name of a DLL
+  var i: i64 = 0;
+  while WIND[i] != d { while WIND[i] != ',' { i = i + 1; } i = i + 1; }
+  i = i + 1;
+  while WIND[i] != ',' { sb(WIND[i]); i = i + 1; }
+  sb(0);
+}
+fn put4(at: i64, v: i64) { SPH[at] = v & 255; SPH[at + 1] = (v >> 8) & 255; SPH[at + 2] = (v >> 16) & 255; SPH[at + 3] = (v >> 24) & 255; }
+fn w_imports() -> i64 {
+  // the import table in SPH: places of the functions, a second list of them, one entry for each, names. Gives the
+  // place of the entries
+  let base: i64 = IDATA - IBASE;
+  SBN = 0;
+  while SBN < IDSIZE { sb(0); }
+  let list: i64 = WINN * 16;
+  let entries: i64 = list * 2;
+  var used: i64 = 0;
+  var i: i64 = 0;
+  while i < WINN { used = used + WUSE[i]; i = i + 1; }
+  SBN = entries + ((used + 1) * 20);
+  var e: i64 = entries;
+  var at: i64 = 0;
+  i = 0;
+  while i < WINN {
+    if WUSE[i] == 1 {
+      put4(e, (base + list) + (i * 16));
+      put4(e + 12, base + SBN);
+      put4(e + 16, base + (i * 16));
+      w_name(WINF[at]);
+      if (SBN & 1) == 1 { sb(0); }
+      put4(i * 16, base + SBN);
+      put4(list + (i * 16), base + SBN);
+      sb(0); sb(0);
+      var k: i64 = at + 1;
+      while WINF[k] != ',' { sb(WINF[k]); k = k + 1; }
+      sb(0);
+      e = e + 20;
+    }
+    while WINF[at] != ',' { at = at + 1; }
+    at = at + 1;
+    i = i + 1;
+  }
+  if SBN > IDSIZE { fail(22); }
+  return entries;
+}
+fn w_section(a: i64, b: i64, va: i64, vsize: i64, at: i64, rsize: i64, flags: i64) {
+  // a and b: the name in two halves
+  h4(a); h4(b); h4(vsize); h4(va - IBASE); h4(rsize); h4(at); h8(0); h4(0); h4(flags);
+}
+fn w_header(clen: i64, dlen: i64) {
+  let entries: i64 = w_imports();
+  let ro: i64 = align(LITN, 4096);
+  let end: i64 = align(PBASE + PAYN, 4096);
+  if (end - IBASE) > 2130706432 { P = NT - 1; fail(22); }
+  HN = 0;
+  h4(23117);                            // "MZ"
+  while HN < 60 { h1(0); }
+  h4(216);
+  while HN < 208 { h1(0); }
+  h8(PAYN);                             // for tools/ore, which appends the payload
+  h4(17744);                            // "PE"
+  if PAYN > 0 { h4(34404 + (5 * 65536)); } else { h4(34404 + (4 * 65536)); }       // x86-64, number of sections
+  h8(0); h4(0); h4(240 + (35 * 65536)); // fixed address, executable, may use all addresses
+  h4(523 + (14 * 65536)); h4(clen); h4(dlen); h4(0); h4((CBASE - IBASE) + ENTRY); h4(CBASE - IBASE);
+  h8(IBASE); h4(4096); h4(512);
+  h4(6); h4(0); h4(6); h4(0);           // Windows 6.0 or later
+  h4(end - IBASE); h4(4096); h4(0);
+  h4(3 + (33024 * 65536));              // console; data is never executable
+  h8(8388608); h8(8388608);             // the whole stack at once: frames may be larger than its guard page
+  h8(65536); h8(4096);
+  h4(0); h4(16);
+  h8(0); h4((IDATA - IBASE) + entries); h4(IDSIZE - entries);
+  while HN < 480 { h1(0); }
+  let data: i64 = 4096 + clen;
+  w_section(2019914798, 116, CBASE, DBASE - CBASE, 4096, clen, 1610612768);                    // .text
+  if ro > 0 { w_section(1633972782, 24948, DBASE, ro, data, ro, 1073741888); }                  // .rdata
+  w_section(1952539694, 97, DBASE + ro, (IDATA - DBASE) - ro, data + ro, dlen - ro, 0 - 1073741760);        // .data
+  w_section(1633970478, 24948, IDATA, IDSIZE, data + dlen, IDSIZE, 0 - 1073741760);
+  if PAYN > 0 { w_section(2036428846, 1684107116, PBASE, PAYN, (data + dlen) + IDSIZE, align(PAYN, 512), 0 - 1073741760); }
+}

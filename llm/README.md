@@ -38,7 +38,7 @@ tools/ore build -t "x86_avx2 bare" -o serve.img $B     # or "arm64 bare"
 IMAGE=serve.img MEMORY=4096 python3 tests/bare/serve_vm.py MODEL.gguf 8080     # ARCH=arm for the other
 ```
 
-`serve_vm.py` starts QEMU with the model as a disk; its text shows the whole command line. The image is 385 KB. QEMU without
+`serve_vm.py` starts QEMU with the model as a disk; its text shows the whole command line. The image is 416 KB. QEMU without
 hardware support emulates every instruction, so use a small model there.
 
 ## Limits
@@ -50,15 +50,15 @@ hardware support emulates every instruction, so use a small model there.
 ## Speed
 
 Four cores of a shared Intel Xeon (2.1 GHz, AVX-512 and AMX), 8-bit weights, tokens per second. Ore and llama.cpp
-(version 756c589, its own benchmark, default options, four threads) ran in turn, twice; prompts have 512 tokens.
+(version 756c589, its own benchmark, default options, four threads) ran in turn, twice, on 2026-12-30; prompts have 512 tokens.
 
 | | reading: Ore | llama.cpp | writing: Ore | llama.cpp |
 |---|---:|---:|---:|---:|
-| Qwen3 1.7B | **330, 321** | 178, 231 | 18.8, 19.0 | **20.8, 23.2** |
-| SmolLM2 135M | 1946, 1831 | **2357, 1963** | 142, 143 | **366, 346** |
+| Qwen3 1.7B | **462, 471** | 290, 304 | 24.3, 24.6 | **29.5, 29.9** |
+| SmolLM2 135M | 2681, 2650 | **2842, 2767** | 235, 239 | **438, 430** |
 
-Loading Qwen3 1.7B takes 1.4 seconds. An earlier pair of runs on the same machine gave 278-318 against 196-199 for
-reading and 13.8-15.7 against 14.3-14.7 for writing: other tenants of the machine matter that much.
+Loading Qwen3 1.7B takes 1 second. Runs on the day before gave 321-330 against 178-231 for reading and 19 against
+21-23 for writing: other tenants of the machine matter that much, and Ore's compiler has improved since.
 
 ## Checks
 
@@ -68,5 +68,5 @@ reading and 13.8-15.7 against 14.3-14.7 for writing: other tenants of the machin
 | `check_logits.py PROGRAM MODEL` | the numbers for every next word against `reference.py`, a separate slow version in NumPy; PROGRAM is `logits_main.ore` |
 | `check_tokens.py PROGRAM OTHER MODEL` | the tokenizer against another one on 40,000 made-up texts; PROGRAM is `tokens_main.ore` |
 
-AVX-512, AVX2 and ARM64 give the same bits, and so does any way of cutting a prompt into pieces. Ore rounds
+AVX-512, AVX2, SSE2 and ARM64 give the same bits, and so does any way of cutting a prompt into pieces. Ore rounds
 what goes into each layer to 8 bits, as llama.cpp does; in `check_logits.py`, which compares with exact arithmetic, the best next word was the same in 98% of 88 places.

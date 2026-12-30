@@ -1,0 +1,151 @@
+// How arguments and results travel between functions, the same on all processors: parts 0 to 7 in registers,
+// the others in memory at the end of the caller's frame. The registers may hold other parts that are still to
+// be moved, so a whole group of O_ARG, O_PARAM, O_RETV or O_GETR is handled at its first instruction.
+const REGARGS: i64 = 8;
+global GEND: i64;          // the instruction after the group that was handled last
+global MVD: [i64: 256];    // moves to make at the same time: to, from (registers as in VLOC), class; to = -1: done
+global MVS: [i64: 256];
+global MVC: [i64: 256];
+global MVN: i64;
+
+fn argreg(k: i64, c: i64) -> i64 {
+  if ARCHV == 0 {
+    if c > 0 { return 33 + k; }
+    if k < 2 { return k + 1; }
+    return k + 4;            // rsi, rdi, r8 ... r11
+  }
+  if ARCHV == 3 { if c > 0 { return 42 + k; } return 10 + k; }
+  if c == 0 { return k; }
+  if k < 2 { return (32 + F1) + k; }
+  return 32 + k;
+}
+fn carry(d: i64, s: i64, c: i64) {
+  if ARCHV == 0 { if c == 0 { movr(d, s); } else { fmovr(d - 32, s - 32, c); } }
+  else if ARCHV == 3 { if c == 0 { r_mv(d, s); } else { r_fmov(d - 32, s - 32, c); } }
+  else { if c == 0 { a_mov(d, s); } else { a_fmov(d - 32, s - 32, c); } }
+}
+fn addmove(d: i64, s: i64, c: i64) { if d != s { MVD[MVN] = d; MVS[MVN] = s; MVC[MVN] = c; MVN = MVN + 1; } }
+fn needed(d: i64) -> bool {
+  var j: i64 = 0;
+  while j < MVN { if (MVD[j] >= 0) && (MVS[j] == d) { return 1 == 1; } j = j + 1; }
+  return 1 == 0;
+}
+fn moveall() {
+  var left: i64 = MVN;
+  while left > 0 {
+    var some: bool = 1 == 0;
+    var one: i64 = 0;
+    var i: i64 = 0;
+    while i < MVN {
+      if MVD[i] >= 0 {
+        if needed(MVD[i]) { one = i; }
+        else { carry(MVD[i], MVS[i], MVC[i]); MVD[i] = 0 - 1; left = left - 1; some = 1 == 1; }
+      }
+      i = i + 1;
+    }
+    if (left > 0) && no(some) {
+      // a ring: the scratch register takes the place of one of its members
+      let d: i64 = MVD[one];
+      var t: i64 = 0;
+      if ARCHV != 0 { t = S0; if ARCHV == 3 { t = R0; } }
+      if d >= 32 { t = 32; if ARCHV != 0 { t = 32 + F0; }      // f29 on RISC-V too
+        }
+      i = 0;
+      var c: i64 = 0;
+      while i < MVN { if (MVD[i] >= 0) && (MVS[i] == d) { MVS[i] = t; c = maxi(c, MVC[i]); } i = i + 1; }
+      if c == 3 { c = 2; }
+      carry(t, d, c);
+    }
+  }
+  MVN = 0;
+}
+fn frameslot(at: i64) { if ARCHV == 0 { MBR = 4; MXR = 0 - 1; MSC = 0; MDP = at; } else { AMR = SP; if ARCHV == 3 { AMR = RSP; } AMO = at; } }
+fn group(i0: i64) {
+  let o: i64 = IO[i0];
+  if i0 < GEND { return; }
+  var z: i64 = i0;
+  while (z < NI) && ((IO[z] == o) || (IO[z] == O_NOP)) { z = z + 1; }
+  GEND = z;
+  // where the parts in memory are: the caller's frame ends where the return address begins
+  var base: i64 = 0;
+  if (o == O_PARAM) || (o == O_RETV) { base = FRAME; if ARCHV == 0 { base = FRAME + 8; } }
+  MVN = 0;
+  var i: i64 = i0;
+  if (o == O_ARG) || (o == O_RETV) {
+    while i < z {
+      if IO[i] == o { if IK[i] >= REGARGS { keep_part(i, base); } else { if (VK[IA[i]] == 0) && (VLOC[IA[i]] < 100) { addmove(argreg(IK[i], VC[IA[i]]), VLOC[IA[i]], VC[IA[i]]); } } }
+      i = i + 1;
+    }
+    moveall();
+    i = i0;
+    while i < z {
+      if IO[i] == o {
+        let v: i64 = IA[i];
+        if (IK[i] < REGARGS) && ((VK[v] == 1) || (VLOC[v] >= 100)) {
+          let r: i64 = argreg(IK[i], VC[v]);
+          var q: i64 = r;
+          if ARCHV == 3 { r_into(v, r); }
+          else if ARCHV == 0 { if VC[v] == 0 { q = ri(v, r); } else { q = rf(v, r - 32); } }
+          else { if VC[v] == 0 { q = a_ri(v, r); } else { q = a_rf(v, r - 32); } }
+        }
+      }
+      i = i + 1;
+    }
+    return;
+  }
+  if o == O_PARAM { i = 0; while i < i0 { if IO[i] != O_NOP { fail(22); } i = i + 1; } }
+  else { i = i0 - 1; while IO[i] == O_NOP { i = i - 1; } if (IO[i] != O_CALL) && (IO[i] != O_CALLI) { fail(22); } }
+  i = i0;
+  while i < z {
+    if (IO[i] == o) && (IK[i] < REGARGS) {
+      let d: i64 = ID[i];
+      let r: i64 = argreg(IK[i], VC[d]);
+      if VLOC[d] >= 100 {
+        if ARCHV == 3 { if VC[d] == 0 { r_done(d, r); } else { r_fdone(d, r - 32); } }
+        else if ARCHV == 0 { if VC[d] == 0 { done(d, r); } else { fdone(d, r - 32); } }
+        else { if VC[d] == 0 { a_done(d, r); } else { a_fdone(d, r - 32); } }
+      }
+      else if VLOC[d] >= 0 { addmove(VLOC[d], r, VC[d]); }
+    }
+    i = i + 1;
+  }
+  moveall();
+  i = i0;
+  while i < z {
+    if ((IO[i] == o) && (IK[i] >= REGARGS)) && (VLOC[ID[i]] >= 0) { take_part(i, base); }
+    i = i + 1;
+  }
+}
+fn keep_part(i: i64, base: i64) {
+  // part K = a, in memory
+  let a: i64 = IA[i];
+  let at: i64 = base + (IK[i] * 8);
+  if ARCHV == 0 {
+    if VC[a] == 0 {
+      if (VK[a] == 1) && small(VLO[a]) { frameslot(at); opm(1, 0, 199, 0); e4(VLO[a]); }
+      else { let q: i64 = ri(a, 0); frameslot(at); opm(1, 0, 137, q); }
+    }
+    else { let q: i64 = rf(a, 0); let c: i64 = VC[a]; frameslot(at); vm(fps(c), vl(c), 17, q, 0, esize0(c)); }
+  }
+  else if ARCHV == 3 {
+    if VC[a] == 0 { let q: i64 = r_ri(a, R2); frameslot(at); r_sd(3, q); } else { let q: i64 = r_rf(a, G0); frameslot(at); r_fsd(VC[a], q); }
+  }
+  else if VC[a] == 0 { let q: i64 = a_ri(a, S2); frameslot(at); a_ls(4177526784, q, 8); }
+  else { let q: i64 = a_rf(a, F0); frameslot(at); a_fls(1, VC[a], q); }
+}
+fn take_part(i: i64, base: i64) {
+  // d = part K, from memory
+  let d: i64 = ID[i];
+  let at: i64 = base + (IK[i] * 8);
+  let c: i64 = VC[d];
+  if ARCHV == 0 {
+    if c == 0 { let q: i64 = rd(d, 0); frameslot(at); opm(1, 0, 139, q); done(d, q); }
+    else { let q: i64 = rfd(d, 0); frameslot(at); vm(fps(c), vl(c), 16, q, 0, esize0(c)); fdone(d, q); }
+  }
+  else if ARCHV == 3 {
+    if c == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = R2; } frameslot(at); r_ld(3, q); r_done(d, q); }
+    else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = G0; } frameslot(at); r_fld(c, q); r_fdone(d, q); }
+  }
+  else if c == 0 { var q: i64 = VLOC[d]; if q >= 100 { q = S2; } frameslot(at); a_ls(4181721088, q, 8); a_done(d, q); }
+  else { var q: i64 = VLOC[d] - 32; if VLOC[d] >= 100 { q = F0; } frameslot(at); a_fls(0, c, q); a_fdone(d, q); }
+}

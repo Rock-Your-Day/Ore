@@ -37,12 +37,12 @@ def table(p):
         "close": (3, 57, lambda a: bool(st)), "futex": (202, 98, every), "yield": (24, 124, every), "affinity": (204, 123, every), "exit": (60, 93, every), "exit_group": (231, 94, every),
         "madvise": (28, 233, lambda a: a[2] == 14), "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
         "mmap": (9, 222, lambda a: a[2] == 3 and a[3] == 0x4022), "clock": (228, 113, lambda a: bool(p & C)),
-        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat", 264, 38)]},
+        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat2", 316, 276)]},
         **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("ppoll", 271, 73), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
         "socket": (41, 198, lambda a: bool(p & N) and a[0] == 2 and a[1] & ~0x80000 in (1, 2)), "setsockopt": (54, 208, lambda a: bool(p & N) and a[1] in (1, 6))}
 SPECIAL = {"clone": [(0x50f00, 0), (0x11, 0), (0x50f01, 0), (0, 0)], "mprotect": [(0, 0, k) for k in range(8)], "mmap": [(0, 0, a, b) for a in range(8) for b in (0x4022, 0x22, 2, 0x4032, 1)],
            "socket": [(d, t | c) for d in (0, 1, 2, 10, 16, 17) for t in range(1, 7) for c in (0, 0x80000, 0x800)], "setsockopt": [(3, l) for l in (0, 1, 2, 6, 17, 41, 255)]}
-for t, ai, arch, emu in [(native, 0, 0xC000003E, []), ("arm64 linux", 1, 0xC00000B7, ["qemu-aarch64", "-cpu", "max"])]:
+for t, ai, arch, emu in [(native, 0, 0xC000003E, []), ("arm64 linux", 1, 0xC00000B7, ["qemu-aarch64", "-cpu", "max"]), ("riscv64 linux", 1, 0xC00000F3, ["qemu-riscv64"])]:
     lists = [[int(x) for x in l.split()] for l in subprocess.run(emu + [build(DUMP, "dump", t)], capture_output=True, text=True).stdout.splitlines()]; n = 0; wrong = []
     for p in range(64):
         tab = table(p); known = {v[ai]: (k, v[2]) for k, v in tab.items()}
@@ -51,7 +51,7 @@ for t, ai, arch, emu in [(native, 0, 0xC000003E, []), ("arm64 linux", 1, 0xC0000
             for a in SPECIAL.get(name, [(fd,) for fd in (0, 1, 2, 3, 1000)] if name in ("read", "write") else [(0,)]):
                 a = tuple(a) + (0,) * (6 - len(a)); n += 1
                 if run_bpf(lists[p], arch, nr, a) != f(a): wrong.append((p, nr, name, a))
-        if any(run_bpf(lists[p], x, nr, (2,) * 6) for x in (0x40000003, 0xC00000B7 ^ 0xC000003E ^ arch, 0) for nr in range(600)): wrong.append((p, "other processor"))
+        if any(run_bpf(lists[p], x, nr, (2,) * 6) for x in {0x40000003, 0xC00000B7, 0xC000003E, 0xC00000F3, 0} - {arch} for nr in range(600)): wrong.append((p, "other processor"))
     ok(len(lists) == 64 and not wrong, f"{t}: list for the kernel, 64 sets of permissions, {n} calls, up to {max(map(len, lists))} instructions", wrong[:5])
 # ---- live, on this machine ----
 def attempt(perms, call, name):

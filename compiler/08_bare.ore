@@ -52,7 +52,7 @@ fn x_bare() {
   e3(102, 142, 192);                           // mov es, ax
   e3(102, 142, 208);                           // mov ss, ax
   e3(15, 32, 224);                             // mov rax, cr4
-  e4(67502093); e1(0);                         // or eax, 0x40600 # SSE, its exceptions, XSAVE
+  if VLV == 4 { e4(393229); } else { e4(67502093); } e1(0);                     // or eax, 0x40600 # SSE, its exceptions, XSAVE
   e3(15, 34, 224);                             // mov cr4, rax
   e3(15, 32, 192);                             // mov rax, cr0
   e3(131, 224, 243);                           // and eax, 0xFFFFFFF3 # no emulation
@@ -61,7 +61,7 @@ fn x_bare() {
   e2(49, 201);                                 // xor ecx, ecx
   e2(49, 210);                                 // xor edx, edx
   e4(34014603); e2(0, 0);                      // mov eax, [rip + info + 88] # vector registers to switch on
-  e3(15, 1, 209);                              // xsetbv
+  if VLV == 4 { e3(15, 31, 0); } else { e3(15, 1, 209); }                       // nop, xsetbv
   e2(133, 237);                                // test ebp, ebp
   e2(117, 18);                                 // jnz 1f
   e4(153455432); e3(2, 0, 0);                  // mov rsp, [rip + info + 104]
