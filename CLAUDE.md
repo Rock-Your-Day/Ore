@@ -105,5 +105,6 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 1. Byte loops that branch on lane values, as in `bench/unseen/life`, do not use the new 16-bit path yet. The path covers branchless `u8`/`i8` arithmetic on x86-64 and ARM64; `i8` stores and values outside signed 16 bits stay on the old path.
 2. A dense `match` is a tree of comparisons, not a jump table; SPIR-V still uses the linear form. `bench/unseen/machine` guided the tree work, so it is no longer an unseen program.
-3. No target for macOS, iOS, Android or BSD. ARM, RISC-V and Windows have only run in QEMU and Wine, never on real machines.
+3. No target for macOS, iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
+   (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.
