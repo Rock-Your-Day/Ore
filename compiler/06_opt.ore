@@ -665,18 +665,17 @@ fn labels() {
     i = i + 1;
   }
 }
-global LSEEN: [i64: 60000];  // 1 = a way from the first instruction leads here
+global LSEEN: [i64: 60000];  // 1 = a way leads here
 global LGO: [i64: 60000];    // targets of jumps still to be followed
 global LOPEN: [i64: 1024];   // the loops around the instruction at hand
 global LANY: [i64: 1024];    // 1 = something in that loop is reached
-fn follow() {
-  var i: i64 = 0;
-  while i < NI { LSEEN[i] = 0; i = i + 1; }
-  LGO[0] = 0;
+fn follow(from: i64) {
+  // marks everything that the way from instruction 'from' leads to
+  LGO[0] = from;
   var n: i64 = 1;
   while n > 0 {
     n = n - 1;
-    i = LGO[n];
+    var i: i64 = LGO[n];
     while (i < NI) && (LSEEN[i] == 0) {
       LSEEN[i] = 1;
       let o: i64 = IO[i];
@@ -688,26 +687,36 @@ fn follow() {
     }
   }
 }
-fn unreachable() {
-  // Drops what no way from the start leads to, and labels without jumps. All of it has to go: dead code reads values
-  // that only other dead code sets, and anything left of it would use registers that were never given out. So a jump
-  // counts only if it is reached itself.
-  labels();
-  follow();
-  // a loop keeps both its marks if anything in it is reached
+fn loopends() -> bool {
+  // A loop with something reached keeps both its marks, and what stands after it stays as well: rotate() later makes
+  // a loop run on past its end. True if that reached more.
   var d: i64 = 0;
   var i: i64 = 0;
+  var more: bool = 1 == 0;
   while i < NI {
     if IO[i] == O_LOOP { if d >= 1024 { fail(22); } LOPEN[d] = i; LANY[d] = 0; d = d + 1; }
     if d > 0 { if LSEEN[i] == 1 { LANY[d - 1] = 1; } }
     if IO[i] == O_ENDL {
       d = d - 1;
-      LSEEN[LOPEN[d]] = LANY[d];
-      LSEEN[i] = LANY[d];
-      if (d > 0) && (LANY[d] == 1) { LANY[d - 1] = 1; }
+      if LANY[d] == 1 {
+        LSEEN[LOPEN[d]] = 1;
+        if LSEEN[i] == 0 { follow(i); more = 1 == 1; }
+        if d > 0 { LANY[d - 1] = 1; }
+      }
     }
     i = i + 1;
   }
+  return more;
+}
+fn unreachable() {
+  // Drops what no way from the start leads to, and labels without jumps. All of it has to go: dead code reads values
+  // that only other dead code sets, and anything left of it in a loop could be moved out of it and run. So a jump
+  // counts only if it is reached itself.
+  labels();
+  var i: i64 = 0;
+  while i < NI { LSEEN[i] = 0; i = i + 1; }
+  follow(0);
+  while loopends() { }
   i = 0;
   while i < NLAB { LRF[i] = 0; i = i + 1; }
   i = 0;
