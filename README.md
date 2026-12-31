@@ -298,8 +298,8 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.
 - **The encryption has had no outside review.** The tests above are ours. Keep a proven server in front of
-  anything that matters until specialists have looked at it. It has no certificate authorities: a program that calls a
-  server has to know its key, so it cannot talk to arbitrary web sites.
+  anything that matters until specialists have looked at it. A program can call ordinary
+  web sites (`use webtls`), but revocation is not checked, only ChaCha20-Poly1305 is offered, and the certificate checks are new.
 - **RISC-V and bootable images were only run in QEMU.** Every pull request runs 179 test programs on a real ARM and a real Windows machine;
   files, network and speed on ARM and Windows were only tested in QEMU and Wine. The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was

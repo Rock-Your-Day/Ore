@@ -1,0 +1,25 @@
+//@tests/tls/web.ore
+// Test driver for tests/tls/web.py and hostile.py: web ADDRESS PORT NAME ROOTS.pem
+// Connects to the address, demands certificates for NAME that lead to ROOTS, asks for "/" and writes the reply.
+use io, net, text, webtls;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 5 { log("usage: web ADDRESS PORT NAME ROOTS.pem\n"); return 2; }
+    let trust: Trust@r = trust_file(r, arg(r, 4));
+    let c: own stream = connect(parse_ip(arg(r, 1)), int_or(arg(r, 2), 0), 10000);
+    var e: i64 = 0;
+    borrow s: stream@b = c {
+      e = secure_web(s, arg(r, 3), trust, 10000);
+      if e == 0 { e = send_all(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); }
+      let buf: [u8]@r = new(r, [u8], 65536);
+      while e == 0 {
+        let n: i64 = recv(s, buf);
+        if n == 0 { break; }
+        if n < 0 { e = n; } else { print(sub(buf, 0, n)); }
+      }
+    }
+    drop(c);
+    if e < 0 { log("error "); log_int(e); log("\n"); return 1; }
+  }
+  return 0;
+}

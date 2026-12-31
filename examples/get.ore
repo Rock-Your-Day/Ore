@@ -1,0 +1,17 @@
+//@examples/get.ore
+// Fetches a page from any web server over HTTPS and writes it to standard output:
+//   tools/ore build -o get examples/get.ore && ./get example.com /
+use io, net, text, http, http_client, webtls;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if (arg_count() < 3) || (arg_count() > 4) { log("usage: get HOST PATH [CERTIFICATES.pem]\n"); return 2; }
+    var trust: Trust@r = Trust("", 0);
+    if arg_count() == 4 { trust = trust_file(r, arg(r, 3)); } else { trust = trust_system(r); }
+    if trust.count == 0 { log("no trusted certificates found\n"); return 1; }
+    let a: HttpResponse@r = https_get(r, arg(r, 1), 443, arg(r, 2), trust, 15000, 33554432);
+    if a.error < 0 { log("error "); log_int(a.error); log("\n"); return 1; }
+    log("status "); log_int(a.status); log("\n");
+    print(a.body);
+  }
+  return 0;
+}

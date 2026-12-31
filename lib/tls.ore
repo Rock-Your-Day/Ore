@@ -458,14 +458,15 @@ fn tls_step[s, m](secret: [u8]@s, more: [u8]@m) {
 fn tls_finished[s, t, o](traffic: [u8]@s, t: Sha@t, out: [u8]@o) {
   region r { let k: [u8]@r = new(r, [u8], 32); let h: [u8]@r = new(r, [u8], 32); tls_label(traffic, "finished", "", k); sha_sum(t, h); hmac(k, h, out); wipe(k); }
 }
+// What the owner of the certificate signs: 64 spaces, a fixed text, and the hash of what was said so far.
+fn tls_context[t, o](t: Sha@t, out: [u8]@o) requires (len(out) == 130) {
+  for i in 0..64 { out[i] = 32; }
+  copy(sub(out, 64, 34), "TLS 1.3, server CertificateVerify\0");
+  region r { let h: [u8]@r = new(r, [u8], 32); sha_sum(t, h); copy(sub(out, 98, 32), h); }
+}
 fn tls_signed[t, o](t: Sha@t, out: [u8]@o) {
   // the hash that the owner of the certificate signs
-  region r {
-    let s: Sha@r = sha_new(r); let h: [u8]@r = new(r, [u8], 32);
-    for i in 0..4 { sha_add(s, "                "); }
-    sha_add(s, "TLS 1.3, server CertificateVerify\0");
-    sha_sum(t, h); sha_add(s, h); sha_sum(s, out);
-  }
+  region r { let c: [u8]@r = new(r, [u8], 130); tls_context(t, c); sha256(c, out); }
 }
 fn add16[l](l: list [u8]@l, v: i64) { push(l, v >> 8); push(l, v); }
 struct Hello { bad: i64, share: i64, session: i64 }          // where the X25519 key is (-1: not sent yet), where the session number is
@@ -651,7 +652,13 @@ fn der_number[d, o](d: [u8]@d, at: i64, out: [u8]@o) -> i64 {
   copy(sub(out, 32 - (s.to - from), s.to - from), sub(d, from, s.to - from));
   return s.to;
 }
-fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, clock {
+// What the other side showed: its public key, or why it is not trusted (a TLS alert as above).
+struct Peer@r { error: i64, kind: i64, key: [u8]@r, e: i64 }
+// The signature schemes a client offers, as the extensions of the first message.
+global TLS_OFFER_PIN: [u8: 8] = [0, 13, 0, 4, 0, 2, 4, 3];                // ECDSA with P-256 only
+// 'judge' looks at the message with the certificates and gives the key to expect; 'proves' checks the signature
+// (scheme, what was signed, signature) with that key.
+fn tls_client[n, p, o](l: Link@static, name: [u8]@n, data: [u8]@p, offer: [u8]@o, judge: fn(region, [u8]@n, [u8]@n, [u8]@p) -> Peer@n, proves: fn(Peer@n, i64, [u8]@n, [u8]@n) -> bool) -> i64 uses net, clock {
   region q {
     let t: Talk@q = Talk(sha_new(q), new(q, list [u8]), l);
     let o: list [u8]@q = new(q, list [u8]);
@@ -665,10 +672,10 @@ fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, 
     add16(o, 2); add16(o, 0x1303); push(o, 1); push(o, 0);
     let at: i64 = len(o);
     add16(o, 0);
-    if len(name) > 0 { add16(o, 0); add16(o, len(name) + 5); add16(o, len(name) + 3); push(o, 0); add16(o, len(name)); append(o, name); }
+    if (len(name) > 0) && (parse_ip(name) < 0) { add16(o, 0); add16(o, len(name) + 5); add16(o, len(name) + 3); push(o, 0); add16(o, len(name)); append(o, name); }
     add16(o, 43); add16(o, 3); push(o, 2); add16(o, 0x304);
     add16(o, 10); add16(o, 4); add16(o, 2); add16(o, 29);
-    add16(o, 13); add16(o, 4); add16(o, 2); add16(o, 0x403);
+    append(o, offer);
     add16(o, 51); add16(o, 38); add16(o, 36); add16(o, 29); add16(o, 32); append(o, public);
     put_be(flat(o), at, (len(o) - at) - 2, 2); put_be(flat(o), 1, len(o) - 4, 3);
     var e: i64 = tls_say(t, o);
@@ -710,31 +717,23 @@ fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, 
     if e < 0 { return e; }
     if e == 13 { return TLS_NONE; }                          // it wants a certificate from us
     if e != 11 { return TLS_UNEXPECTED; }
-    let public_key: [u8]@q = new(q, [u8], 65);
-    let c: [u8]@q = flat(t.m);
+    // the message is read over by the next one, so the judge gets a copy, and so does what it says
+    let c: [u8]@q = new(q, [u8], len(t.m));
+    copy(c, flat(t.m));
     if ((len(c) < 11) || (c[4] != 0)) || (part_end(c, 5, 3) != len(c)) { return TLS_DECODE; }
-    let first: i64 = part_end(c, 8, 3);
-    if (first < 0) || (part_end(c, first, 2) < 0) { return TLS_DECODE; }
-    let s: [u8]@q = spki_of(sub(c, 11, first - 11));
-    if len(s) == 0 { return -1043; }
-    sha256(s, hash);
-    let text: list [u8]@q = new(q, list [u8]);
-    add_base64(text, hash);
-    if !equal(text, pin) { return -1042; }                   // not the server that was meant
-    copy(public_key, sub(s, 26, 65));
+    let peer: Peer@q = judge(q, c, name, data);
+    if peer.error < 0 { return peer.error; }
     sha_add(t.t, c);
-    tls_signed(t.t, hash);
+    let content: [u8]@q = new(q, [u8], 130);
+    tls_context(t.t, content);
     e = tls_message(t, 16384);
     if e < 0 { return e; }
     if e != 15 { return TLS_UNEXPECTED; }
-    let v: [u8]@q = flat(t.m); let sign: [u8]@q = new(q, [u8], 64);
+    let v: [u8]@q = flat(t.m);
     if (len(v) < 8) || (part_end(v, 6, 2) != len(v)) { return TLS_DECODE; }
-    if ((v[4] << 8) | v[5]) != 0x403 { return TLS_ILLEGAL; }
-    let both: Span = der(v, 8, len(v), 48);
-    if (both.from < 0) || (both.to != len(v)) { return -1051; }
-    let middle: i64 = der_number(v, both.from, sub(sign, 0, 32));
-    if (middle < 0) || (der_number(v, middle, sub(sign, 32, 32)) != len(v)) { return -1051; }
-    if !p256_verify(public_key, hash, sign) { return -1051; }
+    let sign: [u8]@q = new(q, [u8], len(v) - 8);
+    copy(sign, sub(v, 8, len(v) - 8));
+    if !proves(peer, (v[4] << 8) | v[5], content, sign) { return -1051; }
     sha_add(t.t, v);
     tls_finished(hear, t.t, hash);
     e = tls_message(t, 32);
@@ -758,6 +757,35 @@ fn tls_client[n, p](l: Link@static, name: [u8]@n, pin: [u8]@p) -> i64 uses net, 
     tls_turn(l, true, hear); tls_turn(l, false, speak);
     wipe(mine); wipe(shared); wipe(secret); wipe(hear); wipe(speak);
     return 0;
+  }
+}
+
+// ---- a server known by its key ----
+fn tls_pin_judge[c, n, p](r: region, c: [u8]@c, name: [u8]@n, pin: [u8]@p) -> Peer@r {
+  let first: i64 = part_end(c, 8, 3);
+  if (first < 0) || (part_end(c, first, 2) < 0) { return Peer(TLS_DECODE, 0, "", 0); }
+  let s: [u8]@c = spki_of(sub(c, 11, first - 11));
+  if len(s) == 0 { return Peer(-1043, 0, "", 0); }
+  region q {
+    let hash: [u8]@q = new(q, [u8], 32); let text: list [u8]@q = new(q, list [u8]);
+    sha256(s, hash);
+    add_base64(text, hash);
+    if !equal(text, pin) { return Peer(-1042, 0, "", 0); }              // not the server that was meant
+  }
+  let key: [u8]@r = new(r, [u8], 65);
+  copy(key, sub(s, 26, 65));
+  return Peer(0, 0, key, 0);
+}
+fn tls_pin_proves[k, c, s](peer: Peer@k, scheme: i64, content: [u8]@c, sign: [u8]@s) -> bool {
+  if scheme != 0x403 { return false; }
+  let both: Span = der(sign, 0, len(sign), 48);
+  if (both.from < 0) || (both.to != len(sign)) { return false; }
+  region r {
+    let rs: [u8]@r = new(r, [u8], 64); let hash: [u8]@r = new(r, [u8], 32);
+    let middle: i64 = der_number(sign, both.from, sub(rs, 0, 32));
+    if (middle < 0) || (der_number(sign, middle, sub(rs, 32, 32)) != len(sign)) { return false; }
+    sha256(content, hash);
+    return p256_verify(peer.key, hash, rs);
   }
 }
 
@@ -809,7 +837,7 @@ fn tls_start(c: i64, step: i64) uses sys, net, clock {
     let a: [u8]@static = forge([u8]@static, w[2], w[3]); let b: [u8]@static = forge([u8]@static, w[4], w[5]);
     var e: i64 = -11;
     if step == 0 { e = tls_server(tls_link(w[6]), a, b); }
-    if step == 1 { e = tls_client(tls_link(w[6]), a, b); }
+    if step == 1 { e = tls_client(tls_link(w[6]), a, b, flat(TLS_OFFER_PIN), tls_pin_judge, tls_pin_proves); }
     w[6] = tls_ready(w[6], e);
   }
 }

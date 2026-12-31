@@ -1,10 +1,11 @@
 //@lib/http_client.ore
-use io, net, text, http, tls;
-// A caller for one HTTP request. https_get_pinned accepts only the server whose public key has the
-// given SHA-256 pin (base64, as for curl --pinnedpubkey). It does not yet check a certificate
-// authority, host name or dates, so it is for a server you know, not for arbitrary web sites.
+use io, net, text, http, tls, webtls;
+// A caller for one HTTP request. https_get reaches any web server and checks its certificates against
+// the authorities given; https_get_pinned accepts only the server whose public key has the given
+// SHA-256 pin (base64, as for curl --pinnedpubkey), for a server you know.
 //
-//   let a: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/api", pin, 10000, 1048576);
+//   let trust: Trust@r = trust_system(r);
+//   let a: HttpResponse@r = https_get(r, "example.org", 443, "/api", trust, 10000, 1048576);
 //   if a.error < 0 { ... } else { ... a.status, a.head, a.body ... }
 //
 // The limit is the largest body after chunk decoding. A request uses DNS, one TCP connection and
@@ -28,9 +29,9 @@ fn http_client_request[l, h, p](out: list [u8]@l, host: [u8]@h, port: i64, path:
   if (secure && (port != 443)) || (!secure && (port != 80)) { push(out, ':'); add_int(out, port); }
   append(out, "\r\nUser-Agent: ore\r\nAccept: */*\r\nConnection: close\r\n\r\n");
 }
-fn http_client_get[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pin: [u8]@k, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+// 'open' makes the connection encrypted, or not; 'with' is what it needs for that.
+fn http_client_get[C: type, h, p](r: region, host: [u8]@h, port: i64, path: [u8]@p, with: C, open: fn(stream@h, [u8]@h, C, i64) -> i64, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
   if !http_client_valid(host, port, path, limit) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
-  if secure && (len(pin) == 0) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
   if ms < 0 { return HttpResponse(HTTP_INVALID, 0, "", ""); }
   let addr4: i64 = resolve(host);
   if addr4 < 0 { return HttpResponse(addr4, 0, "", ""); }
@@ -39,9 +40,7 @@ fn http_client_get[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pi
   let c: own stream = connect(addr4, port, ms);
   borrow s: stream@b = c {
     e = stream_error(s);
-    if e == 0 {
-      if secure { e = secure_to(s, host, pin, ms); }
-    }
+    if e == 0 { e = open(s, host, with, ms); }
     region q {
       let out: list [u8]@q = new(q, list [u8]);
       if e == 0 {
@@ -77,12 +76,20 @@ fn http_client_get[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pi
   if e != 0 { return HttpResponse(e, 0, "", ""); }
   return answer;
 }
+fn http_open_plain[s, h](s: stream@s, host: [u8]@h, with: i64, ms: i64) -> i64 { return 0; }
+fn http_open_pinned[s, h, k](s: stream@s, host: [u8]@h, pin: [u8]@k, ms: i64) -> i64 uses net, clock { return secure_to(s, host, pin, ms); }
+fn http_open_web[s, h, t](s: stream@s, host: [u8]@h, trust: Trust@t, ms: i64) -> i64 uses net, clock { return secure_web(s, host, trust, ms); }
 // Plain HTTP, for a server on a network you trust. It is named separately so that no caller can
 // mistake it for an encrypted request.
 fn http_get[h, p](r: region, host: [u8]@h, port: i64, path: [u8]@p, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
-  return http_client_get(r, host, port, path, "", false, ms, limit);
+  return http_client_get(r, host, port, path, 0, http_open_plain, false, ms, limit);
 }
 // HTTPS with a required SPKI SHA-256 pin, base64 text without "sha256//".
 fn https_get_pinned[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pin: [u8]@k, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
-  return http_client_get(r, host, port, path, pin, true, ms, limit);
+  if len(pin) == 0 { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+  return http_client_get(r, host, port, path, pin, http_open_pinned, true, ms, limit);
+}
+// HTTPS to any server whose certificates lead to one of the authorities in 'trust' (see lib/webtls.ore).
+fn https_get[h, p, t](r: region, host: [u8]@h, port: i64, path: [u8]@p, trust: Trust@t, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  return http_client_get(r, host, port, path, trust, http_open_web, true, ms, limit);
 }
