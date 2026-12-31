@@ -456,7 +456,7 @@ fn mac_source() -> i64 uses read {
     while (n < 64) && (more == 1) {
       let g: i64 = read(0, sub(MAC_HEADER, n, 1));
       if g <= 0 { more = 0; }
-      else if MAC_HEADER[n] == '\n' { more = 0; }
+      else if MAC_HEADER[n] == 10 { more = 0; }
       else { n = n + 1; }
     }
     if n >= 64 { failat(22, 0, 0, 1); }
