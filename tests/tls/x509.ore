@@ -1,0 +1,31 @@
+//@tests/tls/x509.ore
+// Test driver for tests/tls/x509.py. Each line: HOST NOW CHAIN ROOTS, the lists as base64 certificates separated
+// by commas ("-": none). Prints the result of x509_check for each.
+use io, text, crypto, x509;
+fn certs[w](r: region, word: [u8]@w) -> [u8]@r {
+  let out: list [u8]@r = new(r, list [u8]);
+  if !equal(word, "-") {
+    let parts: list [[u8]@w]@r = split(r, word, ',');
+    for i in 0..len(parts) {
+      let der: list [u8]@r = new(r, list [u8]);
+      if from_base64(der, parts[i]) { x509_add(out, flat(der)); }
+    }
+  }
+  return flat(out);
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let in_: Reader@r = input(r);
+    while true {
+      let host: [u8]@r = word_or(in_, "");
+      if len(host) == 0 { break; }
+      region q {
+        let now: i64 = int_or(word_or(in_, "0"), 0);
+        let chain: [u8]@q = certs(q, word_or(in_, "-"));
+        let roots: [u8]@q = certs(q, word_or(in_, "-"));
+        print_int(x509_check(chain, roots, host, now)); print("\n");
+      }
+    }
+  }
+  return 0;
+}
