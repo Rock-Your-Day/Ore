@@ -1,0 +1,22 @@
+//@tests/tls/rsa_verify.ore
+// Test driver for tests/tls/rsa.py. stdin: mode, 2-byte modulus length, 4-byte exponent,
+// modulus, signature, then a SHA-256 hash (P) or a message (S).
+use io, text, rsa;
+fn main() -> i64 uses read, write {
+  region r {
+    let data: [u8]@r = read_all(r);
+    if len(data) < 7 { print("bad\n"); return 0; }
+    let nl: i64 = (data[1] << 8) | data[2];
+    if len(data) < (7 + (nl * 2)) { print("bad\n"); return 0; }
+    let e: i64 = ((data[3] << 24) | (data[4] << 16)) | ((data[5] << 8) | data[6]);
+    let n: [u8]@r = part(data, 7, 7 + nl);
+    let sig: [u8]@r = part(data, 7 + nl, 7 + (nl * 2));
+    let msg: [u8]@r = part(data, 7 + (nl * 2), len(data));
+    var ok: bool = false;
+    if data[0] == 'P' { ok = rsa_pkcs1_sha256(n, e, sig, msg); }
+    else if data[0] == 'S' { ok = rsa_pss_sha256(n, e, sig, msg, 32); }
+    else { print("bad\n"); return 0; }
+    if ok { print("ok\n"); } else { print("no\n"); }
+  }
+  return 0;
+}

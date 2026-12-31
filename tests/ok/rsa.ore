@@ -1,0 +1,10 @@
+//@tests/ok/rsa.ore
+// Bad arguments are refused before any arithmetic.
+use rsa;
+fn main() -> i64 uses write {
+  let n: [u8]@static = "short";
+  print_bool(rsa_pkcs1_sha256(n, 65537, "", "")); print(" ");
+  print_bool(rsa_pss_sha256(n, 65537, "", "", 32)); print("\n");
+  return 0;
+}
+//= false false
