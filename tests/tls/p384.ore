@@ -1,0 +1,35 @@
+//@tests/tls/p384.ore
+// Test driver for tests/tls/p384.py. Lines: "h DATA" prints SHA-384 of the data; "v PUBLIC HASH SIGNATURE" prints
+// ok or no. Everything is in base64, "-" is empty.
+use io, text, crypto, sha384, p384;
+fn bytes_of[w](r: region, word: [u8]@w) -> [u8]@r {
+  let out: list [u8]@r = new(r, list [u8]);
+  if !equal(word, "-") { let _: bool = from_base64(out, word); }
+  return flat(out);
+}
+fn main() -> i64 uses read, write {
+  region r {
+    let in_: Reader@r = input(r);
+    let out: list [u8]@r = new(r, list [u8]);
+    while true {
+      let kind: [u8]@r = word_or(in_, "");
+      if len(kind) == 0 { break; }
+      region q {
+        if equal(kind, "h") {
+          let data: [u8]@q = bytes_of(q, word_or(in_, "-"));
+          let h: [u8]@q = new(q, [u8], 48);
+          sha384(data, h);
+          add_base64(out, h); push(out, '\n');
+        }
+        else {
+          let public: [u8]@q = bytes_of(q, word_or(in_, "-"));
+          let hash: [u8]@q = bytes_of(q, word_or(in_, "-"));
+          let sign: [u8]@q = bytes_of(q, word_or(in_, "-"));
+          if p384_verify(public, hash, sign) { append(out, "ok\n"); } else { append(out, "no\n"); }
+        }
+      }
+    }
+    print(out);
+  }
+  return 0;
+}

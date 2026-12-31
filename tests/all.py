@@ -7,7 +7,7 @@ here = os.path.dirname(os.path.abspath(__file__)); args = sys.argv[1:]; seed = i
 if "--seed" in args: i = args.index("--seed"); seed = int(args[i + 1]); del args[i:i + 2]
 COUNT = {"fuzz": 300, "fuzz_types": 150, "fuzz_loops": 150, "fuzz_rounds": 80, "fuzz_nests": 40, "fuzz_pairs": 80, "fuzz_parallel": 100, "fuzz_match": 800}      # how many programs; 60 for a new one
 NEEDS = {"tls/constant": ["valgrind"], "wasm": ["node"], "run": ["qemu-aarch64", "qemu-riscv64", "qemu-x86_64", "qemu-system-x86_64", "qemu-system-aarch64", "node"]}
-GROUPS = {"programs": [[n] for n in ("run", "bytes", "hosts", "io", "lock", "wasm", "math64", "floats", "tls/constant", "tls/rsa")],
+GROUPS = {"programs": [[n] for n in ("run", "bytes", "hosts", "io", "lock", "wasm", "math64", "floats", "tls/constant", "tls/rsa", "tls/p384")],
           "messages": [[n] for n in ("errors", "docs", "literals", "packages")],
           "random": [[n, str(COUNT.get(n, 60)), str(seed)] for n in sorted(os.path.basename(f)[:-3] for f in glob.glob(here + "/fuzz*.py"))]}
 if set(args) - set(GROUPS): sys.exit(__doc__)

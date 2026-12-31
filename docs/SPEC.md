@@ -483,10 +483,14 @@ fn start(r: region) -> bool uses file {
 cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `random_bytes(out)` `same_secret(a, b)` `wipe(a)`
 `add_base64 from_base64`.
 
-`use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
-verify RSA signatures with big-endian modulus and signature, an odd exponent from 3 to 2^31-1, and SHA-256. The caller
+`use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)`, `rsa_pkcs1_sha384` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
+verify RSA signatures with big-endian modulus and signature and an odd exponent from 3 to 2^31-1. The caller
 chooses the accepted modulus sizes; use at least 2048 bits for new systems. This is a verification primitive, not yet a
 way to make `tls` trust a certificate or an arbitrary web site.
+
+`use sha384`: `sha384(data, out)`, 48 bytes. `use p384`: `p384_verify(public, hash, signature)` checks an ECDSA signature
+on the curve P-384 (key of 97 bytes, hash of 32 or 48, signature r and s of 48 each). It only verifies: its time depends
+on the numbers, which are public in a verification.
 
 **This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
 the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
