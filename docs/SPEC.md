@@ -566,7 +566,7 @@ code is checked but not emitted.
   signs it deterministically, and imports only the libSystem functions it uses. There is no kernel permission sandbox, so
   `locked()` is false. This first target runs computation, standard input and output, the clock and random numbers;
   `parallel` runs its items one after another. Files, network, threads, `limit_files` and `limit_ports` are not implemented yet
-  and answer with an error. A payload is part of the signed file. Local checks used macOS 27; CI also runs on macOS 15.
+  and answer with an error. A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
 - `limit_files` and `limit_ports` answer with an error on Windows and macOS.
 
 **Vectors.** Plain loops over arrays of numbers become vector instructions by themselves where the result stays exactly the same. A sum of

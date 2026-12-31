@@ -12,7 +12,7 @@ def compile(run, text): return subprocess.run(run, input=text.encode(), capture_
 if sys.platform == "darwin" and os.uname().machine == "arm64": RUN["arm64 macos"] = []
 skip = [x.strip() for x in os.environ.get("ORE_HOSTS_SKIP", "").split(",") if x.strip()]   # targets this machine cannot run
 base = os.environ.get("OREC") or (root + "/build/orec-macos" if sys.platform == "darwin" else root + "/build/orec")
-kinds = list(RUN) + ["x86_sse2 bare", "arm64 bare"]
+kinds = [t for t in RUN if t != "arm64 macos"] + ["x86_sse2 bare", "arm64 bare", "arm64 macos"]
 want = [compile([base], self("x86_sse2 linux"))]
 def one(t):
     exe = f"{tmp}/{t.replace(' ', '-')}" + (".exe" if "windows" in t else ".wasm" if "wasm" in t else "")

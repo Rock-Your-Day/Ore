@@ -6,9 +6,9 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from targets import RUN, build
 X86BARE = "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -m 256 -smp 4 -nodefaults -no-user-config -display none -serial stdio -no-reboot -device isa-debug-exit,iobase=0x501,iosize=1 -kernel".split()
 ARMBARE = "qemu-system-aarch64 -M virt -cpu max -m 256 -smp 4 -nodefaults -display none -serial stdio -no-reboot -kernel".split()
-T = dict(RUN)
-if shutil.which("qemu-system-x86_64"): T["x86_avx2 bare"] = X86BARE
-if shutil.which("qemu-system-aarch64"): T["arm64 bare"] = ARMBARE
+T = {**RUN, "x86_avx2 bare": X86BARE, "arm64 bare": ARMBARE}
+if sys.platform == "darwin":      # a Mac has these only if QEMU was installed
+    T = {t: how for t, how in T.items() if "bare" not in t or shutil.which(how[0])}
 want = sys.argv[1:] or list(T)
 if "arm64 macos" in want:
     if sys.platform != "darwin" or os.uname().machine != "arm64": sys.exit("arm64 macos programs need an Apple Silicon Mac")

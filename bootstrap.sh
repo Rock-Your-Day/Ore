@@ -6,7 +6,7 @@
 #   ./bootstrap.sh --cross  also rebuild it through an unrelated route (Python + C compiler)
 #                           and require the same bytes; a tampered toolchain on either side shows up
 #   ./bootstrap.sh --hosts  also build the compiler for other machines: build/orec-arm64, build/orec-riscv64,
-#                           build/orec.exe and, for any system with Node or a WASI runtime, build/orec.wasm
+#                           build/orec.exe, build/orec-macos (Apple Silicon) and, for any system with Node or a WASI runtime, build/orec.wasm
 set -e
 cd "$(dirname "$0")"; b=build; mkdir -p $b
 same() { cmp "$1" "$2" || { echo "bootstrap: $3" >&2; exit 1; }; echo "ok  $4"; }

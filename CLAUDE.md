@@ -27,7 +27,7 @@ This applies to code, tests, benchmarks, documentation, and Kiro configuration. 
 ```
 ./bootstrap.sh                          # build build/orec from the seed, about a second. After every change in compiler/
 ./bootstrap.sh --cross                  # also along a second route through Python and C; the bytes must match
-./bootstrap.sh --hosts                  # the compiler for ARM64, RISC-V, Windows and WebAssembly as well
+./bootstrap.sh --hosts                  # the compiler for ARM64, RISC-V, Windows, macOS and WebAssembly as well
 tools/ore run FILE.ore                  # compile and run here
 tools/ore build -t "arm64 linux" -o OUT FILE.ore      # targets: head of tools/ore, or docs/SPEC.md
 OREC=/path/to/other/orec tools/ore build ...          # with another compiler, to compare
