@@ -1,0 +1,42 @@
+//@tests/ok/http_response.ore
+// Parsing HTTP answers: framing, chunk extensions and trailers, limits and refusals.
+use http;
+fn show[a, b](r: region, name: [u8]@a, t: [u8]@b, limit: i64) uses write {
+  let x: HttpResponse@r = http_response(r, t, limit);
+  print(name); print(": "); print_int(x.error); print(" "); print_int(x.status); print(" [");
+  print(header(x.head, "content-type")); print("] ["); print(x.body); print("]");
+  print(" size "); print_int(http_response_size(t, limit)); print("\n");
+}
+fn main() -> i64 uses write {
+  region r {
+    show(r, "length", "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello", 10);
+    show(r, "chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5;name=value\r\npedia\r\n0\r\nX-Trailer: yes\r\n\r\n", 20);
+    show(r, "empty", "HTTP/1.1 204 No Content\r\nContent-Length: 99\r\n\r\n", 1);
+    show(r, "not-found", "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n", 1);
+    show(r, "short", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", 10);
+    show(r, "twice", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello", 10);
+    show(r, "both", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 10);
+    show(r, "encoding", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n", 10);
+    show(r, "bad-chunk", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcX\r\n0\r\n\r\n", 10);
+    show(r, "big", "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world", 10);
+    show(r, "folded", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n bad\r\n\r\nhello", 10);
+    show(r, "unframed", "HTTP/1.1 200 OK\r\n\r\nhello", 10);
+    show(r, "bare", "HTTP/1.1 204 No Content\r\n\r\n", 1);
+    show(r, "huge-chunk", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n", 10);
+  }
+  return 0;
+}
+//= length: 0 200 [text/plain] [hello] size 69
+//= chunked: 0 200 [] [Wikipedia] size 98
+//= empty: 0 204 [] [] size 47
+//= not-found: 0 404 [] [] size 45
+//= short: -10004 0 [] [] size 0
+//= twice: -10001 0 [] [] size -10001
+//= both: -10001 0 [] [] size -10001
+//= encoding: -10003 0 [] [] size -10003
+//= bad-chunk: -10001 0 [] [] size -10001
+//= big: -10002 0 [] [] size -10002
+//= folded: -10001 0 [] [] size -10001
+//= unframed: -10003 0 [] [] size -10003
+//= bare: 0 204 [] [] size 27
+//= huge-chunk: -10002 0 [] [] size -10002
