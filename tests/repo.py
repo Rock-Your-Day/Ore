@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Whether documentation, tests and hooks still match the repository. Needs only Python and git: no compiler, any
+system. tests/all.py runs it, and so does the Kiro hook .kiro/hooks/repo-check.json at the end of a turn."""
+import glob, json, os, re, subprocess, sys, tempfile
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); bad = []
+def read(path): return open(os.path.join(root, path), encoding="utf-8", errors="replace").read()
+def files(pattern): return sorted(os.path.relpath(p, root) for p in glob.glob(os.path.join(root, pattern)))
+def name(path): return os.path.splitext(os.path.basename(path))[0]
+
+# every example: says what it does, is listed, and some test builds it
+listing = read("examples/README.md")
+tests = "".join(read(p) for p in files("tests/*.py") + files("tests/*/*.py") if p != "tests/repo.py") + read("bootstrap.sh")
+for p in files("examples/*.ore"):
+    n = name(p)
+    if f"({n}.ore)" not in listing: bad.append(f"{p} is not listed in examples/README.md")
+    if not re.search(r"^// \S", "\n".join(read(p).split("\n")[:4]), re.M): bad.append(f"{p} does not start with a comment that says what it does")
+    if not re.search(rf'examples/{n}\.ore|build\(t, "{n}", "examples"\)|build\("{n}"', tests): bad.append(f"no test builds {p}: add tests/apps/{n}.py")
+
+# relative links and named test files exist
+for doc in ["README.md", "CLAUDE.md", "docs/SPEC.md", "examples/README.md", "bench/README.md", "llm/README.md"]:
+    text = read(doc)
+    prose = re.sub(r"```.*?```|`[^`\n]*`", "", text, flags=re.S)          # "new_map[i64, f64](r)" in code is not a link
+    for link in re.findall(r"\]\(([^)#:\s]+)(?:#[^)]*)?\)", prose):
+        if not os.path.exists(os.path.join(root, os.path.dirname(doc), link)): bad.append(f"{doc}: link to {link}, which does not exist")
+    for path in re.findall(r"`((?:tests|tools|examples)/[\w/]+\.(?:py|ore|mjs))\b", text):
+        if not os.path.exists(os.path.join(root, path)): bad.append(f"{doc}: names {path}, which does not exist")
+
+# every library that programs can use is in the specification, and every call of the HTTP client
+spec = read("docs/SPEC.md")
+INTERNAL = {"rt", "bare", "wasi", "windows", "darwin", "fmt"}           # parts of the runtime, never named by 'use'
+for p in files("lib/*.ore"):
+    n = name(p)
+    if n not in INTERNAL and not re.search(rf"(`|^)use [\w, ]*\b{n}\b|lib/{n}\.ore", spec, re.M): bad.append(f"{p} is not mentioned in docs/SPEC.md")
+for call in re.findall(r"^fn (https?_\w+)", read("lib/http_client.ore"), re.M):
+    if not call.startswith(("http_client_", "http_open_")) and not re.search(rf"\b{call}\(", spec): bad.append(f"{call} of lib/http_client.ore is not described in docs/SPEC.md")
+
+# every test is run by tests/all.py, used by one that is, or named where people look
+runner = read("tests/all.py"); named = "".join(read(p) for p in ["README.md", "CLAUDE.md", "docs/SPEC.md", "bench/README.md", ".github/workflows/checks.yml"])
+for p in files("tests/*.py") + files("tests/*/*.py"):
+    n = name(p)
+    if n.startswith("_") or n in ("all", "targets"): continue
+    run = p.startswith("tests/apps/") or (p.count("/") == 1 and n.startswith("fuzz")) or f'"{p[6:-3]}"' in runner
+    used = re.search(rf"^\s*(from|import) [\w, ]*\b{n}\b", tests, re.M)
+    if not run and not used and os.path.basename(p) not in named: bad.append(f"{p} is not run by tests/all.py, used by a test or named in the documentation")
+
+# the hooks are well formed and point at files that are there
+TRIGGERS = {"PreToolUse", "PermissionRequest", "PostToolUse", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit", "PreTaskExec", "PostTaskExec", "PreCompact", "PostCompact", "PostFileCreate", "PostFileSave", "PostFileDelete"}
+for p in files(".kiro/hooks/*.json"):
+    try:
+        d = json.loads(read(p)); assert d["version"] == "v1"
+        for h in d["hooks"]:
+            assert h["name"] and h["trigger"] in TRIGGERS; re.compile(h.get("matcher", "")); a = h["action"]
+            assert a["type"] in ("command", "agent") and a["command" if a["type"] == "command" else "prompt"]
+            for s in re.findall(r"[\w./]+\.py", a.get("command", "")):
+                if not os.path.exists(os.path.join(root, s)): bad.append(f"{p}: runs {s}, which does not exist")
+    except (AssertionError, KeyError, ValueError, TypeError, re.error) as e: bad.append(f"{p}: not a well formed hook ({e!r})")
+
+# the guard of main stops what it should and nothing else
+with tempfile.TemporaryDirectory() as t:
+    def git(*a): subprocess.run(["git", "-C", t, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+    git("init", "-q", "-b", "main"); git("commit", "-q", "--allow-empty", "-m", "start")
+    def guard(command):
+        event = json.dumps({"tool_input": {"command": command, "cwd": t}})
+        return subprocess.run([sys.executable, os.path.join(root, ".kiro/scripts/guard_main.py")], input=event, capture_output=True, text=True).returncode
+    stopped = ["git commit -m x", "git add -A && git commit -q -F - <<'EOF'\nmessage\nEOF", "git push", "git push origin main", "git push -q -u origin HEAD:main",
+               "git push origin +fix/x:refs/heads/main", "git push --all", "git merge feature/x", "cd . && git -C . commit -m x", "git checkout -q main; git commit -m x"]
+    passed = ["git status", "git push origin fix/x", "git push -q -u origin feature/hooks 2>&1 | grep -v remote", "git merge -q --ff-only origin/main", "git checkout -b fix/x && git commit -m x",
+              "git switch -c fix/y; git commit -m y; git push origin fix/y", "echo 'git push origin main'", "cat > notes.md <<'EOF'\ngit push origin main\nEOF", "git log main..fix/x", "gh pr merge 5 --merge"]
+    for c in stopped:
+        if guard(c) != 2: bad.append(f"guard_main.py lets through: {c!r}")
+    for c in passed:
+        if guard(c) != 0: bad.append(f"guard_main.py stops: {c!r}")
+
+for b in bad: print(b, file=sys.stderr)
+print(f"documentation, tests and hooks: {len(bad)} problems", file=sys.stderr if bad else sys.stdout)
+sys.exit(1 if bad else 0)

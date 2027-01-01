@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Documentation matches the repository",
+      "description": "When a turn ends: every example listed and tested, every library in the specification, no dead links.",
+      "trigger": "Stop",
+      "action": { "type": "command", "command": "python3 tests/repo.py" },
+      "timeout": 60
+    }
+  ]
+}
