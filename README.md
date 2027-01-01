@@ -86,7 +86,10 @@ ore run "$HOME/.ore/examples/hello.ore"
 
 The last command prints `hello from ore`. Add the `export` line to your shell profile to use `ore` in new terminals.
 The installer selects the package for your machine, checks its SHA-256 and runs the hello example before
-installing into `~/.ore`. Run the first line again to update.
+installing into `~/.ore`.
+To update, run `ore update`. It says whether there is a newer release and asks before it installs it, with the same checks.
+`ore update v2027.01.31` installs the release you name, newer or older, and `-y` answers the question for scripts. A copy
+built from source has no updates. Releases up to `v2027.01.01` do not have this command: run the first line again instead.
 
 [Releases](https://github.com/Rock-Your-Day/Ore/releases) use date tags. To install a specific version, replace
 `| sh` with `| ORE_VERSION=v2027.01.01 sh`, using the tag you want.

@@ -8,7 +8,7 @@ behind it for a pre-release; or dev."""
 import datetime, gzip, hashlib, io, os, re, sys, tarfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOSTS = {"linux-x86_64": "orec", "linux-arm64": "orec-arm64", "macos-arm64": "orec-macos"}       # as tools/ore looks for them
-SHARED = ["tools/ore", "tools/wasm.mjs", "lib", "examples", "docs/SPEC.md", "README.md", "LICENSE", "NOTICE"]
+SHARED = ["tools/ore", "tools/wasm.mjs", "install.sh", "lib", "examples", "docs/SPEC.md", "README.md", "LICENSE", "NOTICE"]      # install.sh: ore update
 def is_version(v):
     m = re.fullmatch(r"v(\d{4})\.(\d\d)\.(\d\d)(\.[1-9]\d*)?(-[0-9A-Za-z.]+)?", v, re.ASCII)
     if not m: return v == "dev"

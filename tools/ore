@@ -7,6 +7,9 @@
 #   tools/ore add NAME DIRECTORY       approve the package in DIRECTORY: writes its hash and the
 #                                      permissions it asks for to ore.lock in this directory
 #   tools/ore version                  the release this is, or "built from source"
+#   tools/ore update [-y] [VERSION]    installs the newest release, or the one named, such as v2027.01.31, with the
+#                                      install.sh of this one. Asks before it updates or goes back; -y does not ask.
+#                                      A copy built from source has no updates. ORE_RELEASES: where the releases are.
 #
 # A line 'use NAME;' in a source file adds lib/NAME.ore, or the package NAME from the ore.lock next to
 # the first FILE. A package whose files changed since it was added is refused.
@@ -23,6 +26,69 @@ hash() { (cd "$1" && for f in *.ore; do printf '%s ' "$f"; sum256 < "$f"; done) 
 [ $# -gt 0 ] || { sed -n '2,/^set -e/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cmd=$1; shift; tmp=
 if [ "$cmd" = version ]; then cat "$root/VERSION" 2>/dev/null || echo "built from source"; exit 0; fi
+is_version() {
+  case $1 in *[!0-9A-Za-z.-]*) return 1;; esac
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[1-9][0-9]*)?(-[0-9A-Za-z.]+)?$'
+}
+older() {
+  # whether release $1 came before release $2: the day, then the number of that day, then a pre-release before the release
+  awk -v a="$1" -v b="$2" '
+    function key(v,   p, whole) { whole = (sub(/-.*/, "", v) ? 0 : 1); split(substr(v, 2), p, "."); return sprintf("%04d%02d%02d%06d%d", p[1], p[2], p[3], p[4], whole) }
+    BEGIN { exit !(key(a) < key(b)) }'
+}
+newest() {
+  # the address that $releases/latest leads to; it ends in /tag/VERSION
+  if command -v curl > /dev/null 2>&1; then curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "$releases/latest"
+  else wget -S --spider -T 30 "$releases/latest" 2>&1 | sed -n 's/^ *Location: *\([^ ]*\).*/\1/p' | grep /tag/ | head -n 1; fi     # also BusyBox wget
+}
+there() {
+  if command -v curl > /dev/null 2>&1; then curl -fsSL --max-time 30 -o /dev/null "$1"
+  else wget -q -T 30 -O /dev/null "$1"; fi
+}
+if [ "$cmd" = update ]; then
+  yes=; to=; question=
+  for a in "$@"; do
+    case $a in
+      -y) yes=1;;
+      -*) die "update takes -y and a version such as v2027.01.31";;
+      *) [ -z "$to" ] || die "update takes one version"; to=$a;;
+    esac
+  done
+  [ -f "$root/VERSION" ] || { echo "No updates: this copy of Ore was compiled from source."; exit 0; }
+  have=$(cat "$root/VERSION")
+  releases=${ORE_RELEASES:-https://github.com/Rock-Your-Day/Ore/releases}
+  command -v curl > /dev/null 2>&1 || command -v wget > /dev/null 2>&1 || die "curl or wget is needed"
+  if [ -n "$to" ]; then
+    case $to in [0-9]*) to=v$to;; esac
+    is_version "$to" || die "$to is not a version such as v2027.01.31"
+    [ "$to" != "$have" ] || { echo "You are running $have already."; exit 0; }
+    there "$releases/download/$to/SHA256SUMS" 2> /dev/null || die "there is no release $to, or it cannot be reached; see $releases"
+    if [ "$have" != dev ] && older "$to" "$have"; then
+      echo "$to is older than $have, which you are running. An older release may have no 'ore update':"
+      echo "to come back from one, run the install command again."
+      question="Go back? [y/N] "; again="ore update -y $to"
+    fi
+  else
+    [ "$have" != dev ] || { echo "This is a development build, so no release is newer or older. To install one: ore update VERSION"; exit 0; }
+    at=$(newest) || at=
+    case $at in */tag/*) to=${at##*/tag/};; *) to=;; esac
+    is_version "$to" || die "cannot find out the newest release at $releases"
+    [ "$to" != "$have" ] || { echo "You are running the latest version, $have."; exit 0; }
+    if older "$to" "$have"; then echo "You are running $have, which is newer than the latest release, $to."; exit 0; fi
+    echo "You are running $have. $to is available."
+    question="Update? [y/N] "; again="ore update -y"
+  fi
+  # install.sh replaces only what it installed, which it marked
+  [ -f "$root/.ore-installed" ] && [ -f "$root/install.sh" ] || die "this copy was unpacked by hand, so it is not updated in place. To install $to in ~/.ore:
+  curl -fsSL https://raw.githubusercontent.com/Rock-Your-Day/Ore/main/install.sh | ORE_VERSION=$to sh"
+  if [ -n "$question" ] && [ -z "$yes" ]; then
+    [ -t 0 ] || { echo "Nothing was changed. To do it without being asked: $again"; exit 0; }
+    printf '%s' "$question"
+    read -r answer || answer=
+    case $answer in y|Y|yes|Yes|YES) ;; *) echo "Nothing was changed."; exit 0;; esac
+  fi
+  exec env ORE_HOME="$root" ORE_VERSION="$to" ORE_RELEASE_URL="$releases/download/$to" sh "$root/install.sh"
+fi
 
 if [ "$cmd" = add ]; then
   name=$1; dir=$2
