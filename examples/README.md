@@ -7,7 +7,7 @@ Each file is one whole program. The first lines of each say how to call it.
 | [hello.ore](hello.ore) | prints one line | CI builds and runs the compiler on it (`bootstrap.sh`) |
 | [http.ore](http.ore) | a web server for the files of one directory, on every core; HTTPS with a PEM file | `tests/io.py`, `tests/tls/interop.py` |
 | [fetch.ore](fetch.ore) | fetches a page and prints the reply; HTTPS only from a server whose key you know | `tests/io.py`, `tests/tls/hostile.py` |
-| [get.ore](get.ore) | fetches a page from any web server over HTTPS | by hand; the library calls it makes are tested by `tests/tls/web.py` |
+| [get.ore](get.ore) | fetches a page from any web server over HTTPS | `tests/apps/get.py` (bad input); the HTTPS itself by `tests/tls/web.py` |
 | [sites.ore](sites.ore) | checks a list of web sites and says what is wrong with those that fail | `tests/apps/sites.py` |
 | [notes.ore](notes.ore) | a small web API that keeps notes in a file, behind a token | `tests/apps/notes.py` |
 

@@ -69,6 +69,13 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 - **Encryption takes the same steps for every secret** (`tests/tls/constant.py`), also after optimizer changes.
 - Error messages say what to write instead.
 
+## Checks that run by themselves
+
+`tests/repo.py` (Python only, any system, part of `tests/all.py`) fails when an example is not listed or not built by a test, a
+library or HTTP client call is missing from `docs/SPEC.md`, a documented file does not exist, a test is reachable by nobody, or a
+hook is malformed. In Kiro, `.kiro/hooks/` runs it at the end of a turn, reminds about documentation when a library or example
+is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`).
+
 ## Which tests for which change
 
 | Changed | Run |

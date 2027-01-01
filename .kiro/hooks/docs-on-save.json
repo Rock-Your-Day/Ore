@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Update documentation and tests with the code",
+      "description": "After a library or example changes.",
+      "trigger": "PostFileSave",
+      "matcher": "(^|/)(lib|examples)/[^/]+\\.ore$",
+      "action": {
+        "type": "agent",
+        "prompt": "A library or example changed. Before you finish: if what a program or user can see changed, update docs/SPEC.md (libraries) or examples/README.md (examples) and the comment at the head of the file; add or extend a test in tests/ that fails without the change. Then run python3 tests/repo.py. If nothing needed updating, say why in one sentence."
+      }
+    }
+  ]
+}

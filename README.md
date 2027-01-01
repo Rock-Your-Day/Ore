@@ -274,6 +274,7 @@ Language model, 1.8 million parameters:
 | `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `tests/docs.py` | compiles every example in the specification |
+| `tests/repo.py` | documentation, tests and Kiro hooks still match the repository |
 | `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
 

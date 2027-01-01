@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Keep commits and pushes off main",
+      "description": "Stops git commit or merge on main and pushes to main before they run.",
+      "trigger": "PreToolUse",
+      "matcher": "shell",
+      "action": { "type": "command", "command": "python3 .kiro/scripts/guard_main.py" },
+      "timeout": 10
+    }
+  ]
+}
