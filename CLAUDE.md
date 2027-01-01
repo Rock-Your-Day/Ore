@@ -100,7 +100,7 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 | byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |
 | `match` | `tests/fuzz_match.py 2000 SEED` |
 | types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
-| files, network, runtime | `tests/io.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
+| files, network, runtime | `tests/io.py`, `tests/deadlines.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
 | encryption | `tests/tls/*.py`; `tests/nightly.py crypto tls` fetches the collections and runs them |
 | models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |
 | `boot/` or `bootstrap.sh` | `tests/tamper.py` |

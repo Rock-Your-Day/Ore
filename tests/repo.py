@@ -55,6 +55,10 @@ for p in sorted(lists["Every night"]):
     if not nightly(p): bad.append(f"README.md: says that {p} runs every night, but tests/nightly.py does not run it")
 for p in sorted(lists["By hand"]):
     if pull(p) or nightly(p): bad.append(f"README.md: says that {p} runs by hand, but it runs by itself")
+for p in files("tests/*.py") + files("tests/*/*.py"):
+    n = name(p)
+    if n.startswith("_") or n in ("all", "targets", "nightly") or p.startswith("tests/apps/"): continue
+    if (pull(p) or nightly(p)) and not any(p in l for l in lists.values()): bad.append(f"README.md: {p} runs by itself, but is in none of the lists of tests")
 for g in re.findall(r"group: (\w+), name", read(".github/workflows/nightly.yml")) + re.findall(r'"(\w+)"', night.split("GROUPS = [")[1].split("]")[0]):
     if not (f"def {g}()" in night and f"group: {g}," in read(".github/workflows/nightly.yml")): bad.append(f"tests/nightly.py and nightly.yml do not have the same groups: {g}")
 

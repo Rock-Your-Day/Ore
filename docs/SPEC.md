@@ -438,10 +438,11 @@ fn server() uses net, clock {
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
 | `wait_data(s, grace, ms)` | bool: something to receive, or the end, has arrived. Waits `ms` at most, and only `grace` ms while other connections wait for a free core |
 | `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
-| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the limit is for each `recv` and `send`; the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_deadline(s, at)` | call it before every `recv` and `send`: together they end when `clock()` reaches `at` (then -11), however slowly the other side sends or reads; also inside an encrypted record |
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
-`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; after 20 ms it ends one that is busy if others wait; `Request` has `method path query head body keep`;
+`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; a request must arrive within `seconds`, also if it comes one byte at a time; after 20 ms it ends a connection that is busy if others wait; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
 `use http_client` has the other direction, one request per call:
@@ -462,8 +463,9 @@ fn calls(r: region) uses file, net, clock {
 | `https_get(r, host, port, path, trust, ms, limit)` | `GET` of the same |
 | `https_get_pinned(r, host, port, path, pin, ms, limit)` | `GET` from the one server whose public key has this SHA-256 pin, base64 as for `curl --pinnedpubkey sha256//PIN` |
 | `http_request(r, method, host, port, path, headers, body, ms, limit)` `http_get(r, host, port, path, ms, limit)` | plain HTTP, for a network you trust |
-- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits each
-  step, `limit` the body of the answer after chunk decoding.
+- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits
+  the whole request, from looking up the name to the last byte of the answer, however slow the other side is: then `error`
+  is -11. 0 means no limit. `limit` is for the body of the answer after chunk decoding.
 - `headers` is `""` or lines `Name: value`, each ended by `\r\n`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
   `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own. Header values
   made from outside text are safe to pass: a line that could start another line is refused.

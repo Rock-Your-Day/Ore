@@ -539,7 +539,7 @@ fn rt_secure(s: i64) -> i64 {
   }
 }
 fn rt_secure_do(k: i64, c: i64, p: i64, n: i64) -> i64 {
-  // 0 recv, 1 send, 2 finish, 3 close, 4 how much is there already
+  // 0 recv, 1 send, 2 finish, 3 close, 4 how much is there already, 5 when it must be over
   region r {
     let w: [i64]@r = new(r, [i64], 4);
     w[0] = c; w[1] = p; w[2] = n;

@@ -380,6 +380,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | `tests/lock.py`, `tests/packages.py` | what a program gave up stays closed, checked call by call; changed or greedy packages are refused |
 | `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |
 | `tests/io.py` | files, connections, name lookup and the web server against Python on the other end, including forged and broken replies, slow clients, clients that never pause and attempts to leave the directory |
+| `tests/deadlines.py` | time limits: a web request ends in time however slowly the server answers or reads, and a web server lets go of callers who send a byte at a time, also within an encrypted record |
 | `tests/tls/hostile.py` | broken, forged and rude handshakes and records |
 | `tests/tls/rsa.py`, `tests/tls/p384.py`, `tests/tls/x509.py` | signatures and certificates against OpenSSL |
 | `tests/apps/*.py` | the programs in [examples/](examples/README.md), each against servers and clients written in Python |
@@ -398,7 +399,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | `tests/tls/vectors.py`, and `tests/tls/rsa.py`, `tests/tls/p384.py` again | the cryptography against OpenSSL and the attack collection of Project Wycheproof |
 | `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
 | `tests/tls/tlsfuzzer.py` | broken and rude handshakes of the tlsfuzzer project |
-| `llm/check_logits.py`, `llm/check_serve.py` | numbers and web API of the model server, also as a bootable image, see [llm/README.md](llm/README.md) |
+| `llm/check_logits.py`, `llm/check_serve.py` | numbers and web API of the model server, also as a bootable image (started by `tests/bare/serve_vm.py`), see [llm/README.md](llm/README.md) |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
 | `tests/windows.py` | command lines, names, devices and imports of Windows programs, in Wine |
