@@ -85,7 +85,7 @@ fn parse_request[r](t: [u8]@r) -> Request@r {
 }
 fn status_text(code: i64) -> [u8]@static {
   match code {
-    200 { return "200 OK"; } 204 { return "204 No Content"; } 400 { return "400 Bad Request"; } 401 { return "401 Unauthorized"; }
+    200 { return "200 OK"; } 201 { return "201 Created"; } 204 { return "204 No Content"; } 400 { return "400 Bad Request"; } 401 { return "401 Unauthorized"; }
     403 { return "403 Forbidden"; } 404 { return "404 Not Found"; } 405 { return "405 Method Not Allowed"; }
     413 { return "413 Content Too Large"; } 414 { return "414 URI Too Long"; } 429 { return "429 Too Many Requests"; }
     431 { return "431 Request Header Fields Too Large"; }
