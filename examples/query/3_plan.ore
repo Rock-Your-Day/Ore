@@ -1,0 +1,235 @@
+// query, part 3: what the names in a query mean, and whether its types fit. Everything that can be wrong is found here,
+// before the first row is looked at.
+
+// whether a node or one below it is an aggregate
+fn aggregates[p](p: Parser@p, i: i64) -> bool {
+  if i < 0 { return false; }
+  let n: Node@p = p.nodes[i];
+  if is_leaf(n.op) { return false; }
+  if is_aggregate(n.op) || (aggregates(p, n.a) || aggregates(p, n.b)) { return true; }
+  if has_list(n.op) { for k in 0..len(n.more) { if aggregates(p, n.more[k]) { return true; } } }
+  return false;
+}
+// the tables that an expression needs, a bit for each
+fn tables_of[p](p: Parser@p, i: i64) -> i64 {
+  if i < 0 { return 0; }
+  let n: Node@p = p.nodes[i];
+  if n.op == Op.Column { return 1 << n.a; }
+  if is_leaf(n.op) { return 0; }
+  var all: i64 = tables_of(p, n.a) | tables_of(p, n.b);
+  if has_list(n.op) { for k in 0..len(n.more) { all = all | tables_of(p, n.more[k]); } }
+  return all;
+}
+fn wrong[p, a, b](p: Parser@p, what: [u8]@a, name: [u8]@b, more: [u8]@static) {
+  if len(p.bad) == 0 { say(p, what); say(p, name); say(p, more); }
+}
+
+// Which column a name means. Small and capital letters are the same.
+fn find_column[p](p: Parser@p, tables: [Table@p]@p, i: i64) {
+  let n: Node@p = p.nodes[i];
+  var found: i64 = 0; var known: bool = len(n.of) == 0;
+  for t in 0..len(tables) {
+    if (len(n.of) > 0) && !same_name(n.of, tables[t].name) { continue; }
+    known = true;
+    for c in 0..len(tables[t].columns) {
+      if same_name(tables[t].columns[c], n.name) { found = found + 1; p.nodes[i].a = t; p.nodes[i].v = c; p.nodes[i].type = tables[t].types[c]; p.nodes[i].op = Op.Column; }
+    }
+  }
+  if found == 1 { return; }
+  if len(p.bad) > 0 { return; }
+  if !known { wrong(p, "no table is called ", n.of, ""); return; }
+  if found > 1 { wrong(p, "more than one column is called ", n.name, ": write TABLE.COLUMN, and give the columns of a file different names"); return; }
+  wrong(p, "there is no column ", n.name, "; there are");
+  for t in 0..len(tables) { for c in 0..len(tables[t].columns) { push(p.bad, ' '); if len(tables) > 1 { say(p, tables[t].name); push(p.bad, '.'); } say(p, tables[t].columns[c]); } }
+}
+// Node i as a value of this type: whole numbers become real ones, NULL any type. What does not fit is an error.
+fn as_type[p](p: Parser@p, i: i64, type: i64) -> i64 {
+  let has: i64 = p.nodes[i].type;
+  if has == type { return i; }
+  if has == NOTHING {
+    let c: bool = p.nodes[i].op == Op.Column;             // without any value, but still of its table: JOIN needs to know
+    if c { push(p.nodes, p.nodes[i]); } else { let _: i64 = node(p, Op.Null, -1, -1); }
+    let n: i64 = len(p.nodes) - 1;
+    if c && (type == REAL) { p.nodes[n].type = INT; return as_type(p, n, REAL); }
+    p.nodes[n].type = type;
+    return n;
+  }
+  if (has == INT) && (type == REAL) { let n: i64 = node(p, Op.ToReal, i, -1); p.nodes[n].type = REAL; return n; }
+  if len(p.bad) == 0 {
+    if (type == INT) && (has != REAL) { say(p, type_name(REAL)); } else { say(p, type_name(type)); }
+    say(p, " is needed, but "); say_node(p, i); say(p, " is "); say(p, type_name(has));
+  }
+  return i;
+}
+fn say_node[p](p: Parser@p, i: i64) {
+  let n: Node@p = p.nodes[i];
+  if (n.op == Op.Column) || (n.op == Op.Name) { say(p, n.name); } else if (n.op == Op.Value) && (n.type == INT) { add_int(p.bad, n.v); } else { say(p, "the value"); }
+}
+fn common(a: i64, b: i64) -> i64 {
+  if a == NOTHING { return b; }
+  if ((a == INT) && (b == REAL)) || ((a == REAL) && (b == INT)) { return REAL; }
+  return a;
+}
+fn number_type(type: i64) -> i64 { if (type == REAL) || (type == NOTHING) { return type; } return INT; }        // a text then is an error that names it
+
+// Gives a node and all below it their types. Nodes that already have one can be visited again.
+fn settle[p](p: Parser@p, tables: [Table@p]@p, i: i64) -> i64 {
+  if i < 0 { return NOTHING; }
+  var n: Node@p = p.nodes[i];
+  match n.op {
+    Name { find_column(p, tables, i); return p.nodes[i].type; }
+    Star { wrong(p, "* stands alone in a list after SELECT, or in count(*)", "", ""); }
+    CountAll { n.type = INT; }
+    else { if !is_leaf(n.op) { n = settle_below(p, tables, n); } }
+  }
+  p.nodes[i] = n;
+  return n.type;
+}
+fn settle_below[p](p: Parser@p, tables: [Table@p]@p, was: Node@p) -> Node@p {
+  var n: Node@p = was;
+  let a: i64 = settle(p, tables, n.a);
+  let b: i64 = settle(p, tables, n.b);
+  if has_list(n.op) { for k in 0..len(n.more) { let _: i64 = settle(p, tables, n.more[k]); } }
+  if is_arithmetic(n.op) {
+    n.type = common(number_type(a), number_type(b));
+    if (n.op == Op.Rest) && (n.type == REAL) { n.type = INT; }
+    n.a = as_type(p, n.a, n.type); n.b = as_type(p, n.b, n.type);
+    return n;
+  }
+  if is_comparison(n.op) {
+    let t: i64 = common(a, b);
+    n.a = as_type(p, n.a, t); n.b = as_type(p, n.b, t);
+    n.type = TRUTH;
+    return n;
+  }
+  match n.op {
+    And { n.a = as_type(p, n.a, TRUTH); n.b = as_type(p, n.b, TRUTH); n.type = TRUTH; }
+    Or { n.a = as_type(p, n.a, TRUTH); n.b = as_type(p, n.b, TRUTH); n.type = TRUTH; }
+    Not { n.a = as_type(p, n.a, TRUTH); n.type = TRUTH; }
+    IsNull { n.type = TRUTH; }
+    Like { n.a = as_type(p, n.a, TEXT); n.b = as_type(p, n.b, TEXT); n.type = TRUTH; }
+    Negative { n.type = number_type(a); n.a = as_type(p, n.a, n.type); }
+    Abs { n.type = number_type(a); n.a = as_type(p, n.a, n.type); }
+    Sum { n.type = number_type(a); n.a = as_type(p, n.a, n.type); }
+    Average { n.a = as_type(p, n.a, REAL); n.type = REAL; }
+    Count { n.type = INT; }
+    Smallest { n.type = a; }
+    Largest { n.type = a; }
+    Length { n.a = as_type(p, n.a, TEXT); n.type = INT; }
+    Round {
+      n.a = as_type(p, n.a, REAL); n.type = REAL;
+      if len(n.more) == 2 { n.b = as_type(p, n.more[1], INT); }
+    }
+    Part { n.a = as_type(p, n.a, TEXT); n.more[1] = as_type(p, n.more[1], INT); n.more[2] = as_type(p, n.more[2], INT); n.type = TEXT; }
+    In {
+      var t: i64 = a;
+      for k in 0..len(n.more) { t = common(t, p.nodes[n.more[k]].type); }
+      n.a = as_type(p, n.a, t);
+      for k in 0..len(n.more) { n.more[k] = as_type(p, n.more[k], t); }
+      n.type = TRUTH;
+    }
+    Case {
+      // conditions and values take turns; the last is the value after ELSE
+      let last: i64 = len(n.more) - 1;
+      var t: i64 = p.nodes[n.more[last]].type;
+      for k in 0..last { if (k & 1) == 1 { t = common(t, p.nodes[n.more[k]].type); } }
+      for k in 0..last { if (k & 1) == 1 { n.more[k] = as_type(p, n.more[k], t); } else { n.more[k] = as_type(p, n.more[k], TRUTH); } }
+      n.more[last] = as_type(p, n.more[last], t);
+      n.type = t;
+    }
+    First {
+      var t: i64 = NOTHING;
+      for k in 0..len(n.more) { t = common(t, p.nodes[n.more[k]].type); }
+      for k in 0..len(n.more) { n.more[k] = as_type(p, n.more[k], t); }
+      n.a = n.more[0]; n.type = t;
+    }
+    else { }
+  }
+  return n;
+}
+
+fn same_tree[p](p: Parser@p, i: i64, j: i64) -> bool {
+  if i == j { return true; }
+  if (i < 0) || (j < 0) { return false; }
+  let x: Node@p = p.nodes[i]; let y: Node@p = p.nodes[j];
+  if ((x.op != y.op) || (x.type != y.type)) || ((x.v != y.v) && (x.type != TEXT)) { return false; }
+  if x.op == Op.Value { return (x.v == y.v) || ((x.type == TEXT) && equal(text_at(p.own, x.v), text_at(p.own, y.v))); }
+  if is_leaf(x.op) { return (x.a == y.a) && (x.v == y.v); }
+  if !(same_tree(p, x.a, y.a) && same_tree(p, x.b, y.b)) { return false; }
+  if has_list(x.op) {
+    if len(x.more) != len(y.more) { return false; }
+    for k in 0..len(x.more) { if !same_tree(p, x.more[k], y.more[k]) { return false; } }
+  }
+  return true;
+}
+// After grouping a row is a group: what it was grouped by, then its aggregates. This makes an expression over such rows
+// from one over the rows before, and collects the aggregates that it needs.
+fn over_groups(r: region, p: Parser@r, keys: [i64]@r, sums: list [i64]@r, i: i64) -> i64 {
+  if i < 0 { return i; }
+  let n: Node@r = p.nodes[i];
+  for k in 0..len(keys) { if same_tree(p, keys[k], i) { return group_value(p, k, n.type); } }
+  if is_aggregate(n.op) {
+    if aggregates(p, n.a) { wrong(p, "an aggregate inside another aggregate has no meaning", "", ""); }
+    for k in 0..len(sums) { if same_tree(p, sums[k], i) { return group_value(p, len(keys) + k, n.type); } }
+    push(sums, i);
+    return group_value(p, (len(keys) + len(sums)) - 1, n.type);
+  }
+  if n.op == Op.Column { wrong(p, "column ", n.name, " must be in GROUP BY or inside count, sum, avg, min or max"); return i; }
+  if is_leaf(n.op) { return i; }
+  let c: i64 = node(p, n.op, over_groups(r, p, keys, sums, n.a), over_groups(r, p, keys, sums, n.b));
+  p.nodes[c].type = n.type; p.nodes[c].v = n.v; p.nodes[c].name = n.name;
+  if has_list(n.op) {
+    let more: [i64]@r = new(r, [i64], len(n.more));
+    for k in 0..len(more) { more[k] = over_groups(r, p, keys, sums, n.more[k]); }
+    p.nodes[c].more = more;
+  }
+  return c;
+}
+fn group_value[p](p: Parser@p, k: i64, type: i64) -> i64 { let n: i64 = node(p, Op.Key, -1, -1); p.nodes[n].v = k; p.nodes[n].type = type; return n; }
+
+// the parts of a condition that must all be true
+fn conditions[p, l](p: Parser@p, i: i64, to: list [i64]@l) {
+  if i < 0 { return; }
+  let n: Node@p = p.nodes[i];
+  if n.op == Op.And { conditions(p, n.a, to); conditions(p, n.b, to); } else { push(to, i); }
+}
+// In GROUP BY and ORDER BY a number is a column of the result, and so is a name that AS gave.
+fn output_of[p](p: Parser@p, q: Query@p, tables: [Table@p]@p, i: i64) -> i64 {
+  let n: Node@p = p.nodes[i];
+  if (n.op == Op.Value) && (n.type == INT) {
+    if (n.v >= 1) && (n.v <= len(q.out)) { return q.out[n.v - 1]; }
+    wrong(p, "a number in GROUP BY or ORDER BY must be that of a column of the result", "", "");
+  }
+  if (n.op == Op.Name) && (len(n.of) == 0) {
+    for t in 0..len(tables) { for c in 0..len(tables[t].columns) { if same_name(tables[t].columns[c], n.name) { return i; } } }
+    for k in 0..len(q.names) { if same_name(q.names[k], n.name) { return q.out[k]; } }
+  }
+  return i;
+}
+// Replaces * by the columns of all tables and settles every expression of the query.
+fn plan(r: region, p: Parser@r, q0: Query@r, tables: [Table@r]@r) -> Query@r {
+  var q: Query@r = q0;
+  let out: list [i64]@r = new(r, list [i64]); let names: list [[u8]@r]@r = new(r, list [[u8]@r]);
+  for i in 0..len(q0.out) {
+    if p.nodes[q0.out[i]].op != Op.Star { push(out, q0.out[i]); push(names, q0.names[i]); continue; }
+    for t in 0..len(tables) { for c in 0..len(tables[t].columns) {
+      let n: i64 = node(p, Op.Column, t, -1);
+      p.nodes[n].v = c; p.nodes[n].type = tables[t].types[c]; p.nodes[n].name = tables[t].columns[c];
+      push(out, n); push(names, tables[t].columns[c]);
+    } }
+  }
+  q.out = out; q.names = names;
+  for i in 0..len(q.group) { q.group[i] = output_of(p, q, tables, q.group[i]); }
+  for i in 0..len(q.order) { q.order[i] = output_of(p, q, tables, q.order[i]); }
+  for i in 0..len(q.joins) { let _: i64 = settle(p, tables, q.joins[i]); q.joins[i] = as_type(p, q.joins[i], TRUTH); }
+  for i in 0..len(q.out) { let _: i64 = settle(p, tables, q.out[i]); }
+  for i in 0..len(q.group) { let _: i64 = settle(p, tables, q.group[i]); }
+  for i in 0..len(q.order) { let _: i64 = settle(p, tables, q.order[i]); }
+  if q.where >= 0 { let _: i64 = settle(p, tables, q.where); q.where = as_type(p, q.where, TRUTH); }
+  if q.having >= 0 { let _: i64 = settle(p, tables, q.having); q.having = as_type(p, q.having, TRUTH); }
+  var early: bool = aggregates(p, q.where);
+  for i in 0..len(q.group) { early = early || aggregates(p, q.group[i]); }
+  for i in 0..len(q.joins) { early = early || aggregates(p, q.joins[i]); }
+  if early { wrong(p, "count, sum, avg, min and max cannot be in WHERE, ON or GROUP BY: put the condition after HAVING", "", ""); }
+  return q;
+}

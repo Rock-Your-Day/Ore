@@ -1,0 +1,158 @@
+// agent, part 3: an assistant that answers from your files, with any model server.
+//   tools/ore build -H 1000000000 -o agent examples/agent/*.ore
+//   ./agent http://127.0.0.1:8080 "What does the contract say about notice?" contract.txt notes.md
+//   ./agent -w reports http://127.0.0.1:8080 "Write a summary of each file" *.txt        new files only, only in reports/
+//   ./agent -k key -m MODEL https://api.example.com "..." FILE...                        another server, with its key and model
+//   ./agent http://127.0.0.1:8080 - FILE...                                              a conversation: one question per line
+// The answer goes to standard output, the steps on the way to the other one. Exit status: 0 answered, 1 no answer, 2 wrong use.
+use lock;
+const STEPS: i64 = 20;                   // most answers of the model for one question
+const TALK_LIMIT: i64 = 4194304;
+const FILE_LIMIT: i64 = 16777216;
+
+// A file as text, or "error N" in 'bad'. Bytes that are not UTF-8 become question marks.
+fn load(r: region, name: [u8]@r, bad: list [u8]@r) -> [u8]@r uses file {
+  let f: own stream = open_read(name);
+  var text: [u8]@r = "";
+  var e: i64 = 0;
+  borrow s: stream@b = f {
+    e = stream_error(s);
+    if e == 0 { e = file_size(s); }
+    if e > FILE_LIMIT { e = -27; }
+    if e > 0 { text = new(r, [u8], e); e = recv_all(s, text); text = part(text, 0, max(e, 0)); }
+  }
+  drop(f);
+  if e < 0 { append(bad, "error "); add_int(bad, e); return ""; }
+  var i: i64 = 0;
+  while i < len(text) { if char_at(text, i) < 0 { text[i] = '?'; i = i + 1; } else { i = i + char_size(text, i); } }
+  return text;
+}
+// For a terminal: nothing that could move the cursor or change its colours.
+fn add_plain[l, t](o: list [u8]@l, t: [u8]@t) { for i in 0..len(t) { if ((t[i] >= 32) && (t[i] != 127)) || ((t[i] == '\n') || (t[i] == '\t')) { push(o, t[i]); } } }
+fn say[t](r: region, before: [u8]@static, t: [u8]@t, most: i64) uses write {
+  let o: list [u8]@r = new(r, list [u8]);
+  append(o, before); add_cut(o, t, most);
+  for i in 0..len(o) { if (o[i] == '\n') || (o[i] == '\t') { o[i] = ' '; } }
+  let l: list [u8]@r = new(r, list [u8]);
+  add_plain(l, flat(o)); push(l, '\n');
+  log(l);
+}
+
+// One question and all steps to its answer. False if there is none.
+fn answer_one[a, q](s: Server@a, t: Tools@a, talk: list [u8]@a, answer: list [u8]@a, question: [u8]@q) -> bool uses write, file, net, clock {
+  add_line(talk, "user", question);
+  for step in 0..STEPS {
+    if !ask(s, flat(talk), answer) { return false; }
+    region r {
+      let end: [i64]@r = new(r, [i64], 1);
+      let said: [u8]@r = copied(r, flat(answer));
+      let result: list [u8]@r = new(r, list [u8]);
+      match call_in(r, said, end) {
+        Some(call) {
+          say(r, "> ", sub(said, find_byte(said, '{', 0), end[0] - find_byte(said, '{', 0)), 200);
+          add_line(talk, "assistant", part(said, 0, end[0]));
+          append(result, "RESULT\n");
+          use_tool(r, t, call, result);
+          say(r, "  ", part(flat(result), 7, len(result)), 100);
+        }
+        None {
+          // plain text is the answer, unless it was meant as a call, or the model has not looked at anything yet: small
+          // ones like to make up what the files say. Such an answer goes back once.
+          add_line(talk, "assistant", said);
+          if find(said, "\"tool\"", 0) >= 0 {
+            say(r, "> not a call: ", said, 100);
+            append(result, "RESULT\nerror: this was not one complete JSON object such as {\"tool\": \"find\", \"text\": \"WORDS\"}");
+          } else if (len(t.docs) > 0) && (find(flat(talk), "\"RESULT\\n", 0) < 0) {
+            say(r, "> answered without a look at the files: ", said, 100);
+            append(result, "RESULT\nYou have not looked at the files. Use a tool first. Only if the request has nothing to do with them, repeat your answer.");
+          } else { return true; }
+        }
+      }
+      if step == (STEPS - 2) { append(result, "\n\nThis was the last tool. Reply now with the answer as plain text."); }
+      add_line(talk, "user", flat(result));
+      if len(talk) > TALK_LIMIT { resize(answer, 0); append(answer, "the conversation got too long"); return false; }
+    }
+  }
+  resize(answer, 0);
+  append(answer, "no answer after "); add_int(answer, STEPS); append(answer, " steps");
+  return false;
+}
+fn show[a](answer: list [u8]@a, good: bool) uses write {
+  region r {
+    let o: list [u8]@r = new(r, list [u8]);
+    if !good { append(o, "agent: "); }
+    add_plain(o, flat(answer)); push(o, '\n');
+    if good { print(o); } else { log(o); }
+  }
+}
+// The next line of standard input, as soon as it is there. False at the end.
+fn next_question[l](line: list [u8]@l) -> bool uses read {
+  region r {
+    let b: [u8]@r = new(r, [u8], 1);
+    resize(line, 0);
+    while read(0, b) == 1 { if b[0] == '\n' { return true; } if len(line) < 65536 { push(line, b[0]); } }
+    return len(line) > 0;
+  }
+}
+fn wrong[w](what: [u8]@w) -> i64 {
+  log("agent: "); log(what); log("\nusage: agent [-w FOLDER] [-k KEY_FILE] [-m MODEL] http://HOST:PORT QUESTION FILE...\n       agent ... http://HOST:PORT - FILE...    a question per line of standard input\n");
+  return 2;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    var folder: [u8]@r = ""; var key: [u8]@r = ""; var model: [u8]@r = "";
+    let bad: list [u8]@r = new(r, list [u8]);
+    var i: i64 = 1;
+    while ((i + 1) < arg_count()) && (starts(arg(r, i), "-") && (len(arg(r, i)) == 2)) {
+      let v: [u8]@r = arg(r, i + 1);
+      match arg(r, i)[1] {
+        'w' { folder = v; } 'm' { model = v; }
+        'k' { key = trim(load(r, v, bad)); if len(key) == 0 { return wrong("the key cannot be read"); } }
+        else { return wrong("unknown option"); }
+      }
+      i = i + 2;
+    }
+    if (i + 2) > arg_count() { return wrong("a server and a question are needed"); }
+    let docs: list [Doc@r]@r = new(r, list [Doc@r]);
+    for k in i + 2..arg_count() {
+      let name: [u8]@r = arg(r, k);
+      push(docs, Doc(name, load(r, name, bad), false));
+      if len(bad) > 0 { let o: list [u8]@r = new(r, list [u8]); append(o, name); append(o, ": "); append(o, bad); return wrong(flat(o)); }
+      if len(docs) > FILES_LIMIT { return wrong("at most 100 files"); }
+    }
+    var trust: Trust@r = Trust("", 0);
+    if starts(arg(r, i), "https://") { trust = trust_system(r); }
+    match server_at(r, arg(r, i), model, key, trust) {
+      None { return wrong("the server must be http://HOST:PORT or https://HOST"); }
+      Some(server) {
+        if (len(key) > 0) && (!server.secure && !on_this_machine(server.host)) { return wrong("a key goes only to https:// or to this machine: others could read it on the way"); }
+        // From here on, whatever the model says: one port to connect to, no file to open except in the folder, and the list
+        // of name servers if the server has a name.
+        var readable: [u8]@static = "/etc/resolv.conf";
+        if resolve_here(server.host) >= 0 { readable = ""; }
+        let port: list [u8]@r = new(r, list [u8]); add_int(port, server.port);
+        let e: i64 = limit_files(readable, folder);
+        if e == -2 { return wrong("there is no such folder"); }
+        if (e != 0) || (limit_ports("", flat(port)) != 0) { log("note: this system cannot limit the program to the folder and the server\n"); }
+        let tools: Tools@r = Tools(docs, folder, new(r, list [u8]));
+        let talk: list [u8]@r = new(r, list [u8]); let answer: list [u8]@r = new(r, list [u8]);
+        let manual: list [u8]@r = new(r, list [u8]);
+        add_manual(manual, tools);
+        add_line(talk, "system", flat(manual));
+        if !equal(arg(r, i + 1), "-") {
+          let good: bool = answer_one(server, tools, talk, answer, arg(r, i + 1));
+          show(answer, good);
+          return i64(!good);
+        }
+        let line: list [u8]@r = new(r, list [u8]);
+        while next_question(line) {
+          if len(trim(flat(line))) == 0 { continue; }
+          let good: bool = answer_one(server, tools, talk, answer, trim(flat(line)));
+          show(answer, good);
+          if !good { return 1; }
+        }
+        return 0;
+      }
+    }
+  }
+}

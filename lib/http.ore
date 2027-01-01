@@ -83,20 +83,59 @@ fn parse_request[r](t: [u8]@r) -> Request@r {
   if q < 0 { q = len(full); }
   return Request(part(l, 0, a), part(full, 0, q), part(full, q + 1, len(full)), head, part(t, e + 4, len(t)), keep);
 }
+// A percent-encoded piece of a path as it was before: "a%20b" -> "a b". None if it is not well formed.
+fn url_decoded[t](r: region, t: [u8]@t) -> Option[[u8]@r]@r { return url_bytes(r, t, false); }
+// The value of 'name' in a query such as "q=two+words&page=2"; "" if it is not there, None if it is not well formed.
+fn query_value[q, n](r: region, query: [u8]@q, name: [u8]@n) -> Option[[u8]@r]@r {
+  var at: i64 = 0;
+  while at < len(query) {
+    var e: i64 = find_byte(query, '&', at);
+    if e < 0 { e = len(query); }
+    let pair: [u8]@q = part(query, at, e);
+    if (starts(pair, name) && (len(pair) > len(name))) && (pair[len(name)] == '=') { return url_bytes(r, part(pair, len(name) + 1, len(pair)), true); }
+    at = e + 1;
+  }
+  return Option.Some("");
+}
+fn url_bytes[t](r: region, t: [u8]@t, plus: bool) -> Option[[u8]@r]@r {
+  let o: list [u8]@r = new(r, list [u8]);
+  var i: i64 = 0;
+  while i < len(t) {
+    if t[i] != '%' { if plus && (t[i] == '+') { push(o, ' '); } else { push(o, t[i]); } i = i + 1; continue; }
+    if (i + 2) >= len(t) { return Option.None; }
+    let a: i64 = url_digit(t[i + 1]); let b: i64 = url_digit(t[i + 2]);
+    if (a < 0) || (b < 0) { return Option.None; }
+    push(o, (a * 16) + b);
+    i = i + 3;
+  }
+  return Option.Some(flat(o));
+}
+fn url_digit(c: i64) -> i64 {
+  if (c >= '0') && (c <= '9') { return c - '0'; }
+  let l: i64 = c | 32;
+  if (l >= 'a') && (l <= 'f') { return l - 87; }
+  return -1;
+}
 fn status_text(code: i64) -> [u8]@static {
   match code {
-    200 { return "200 OK"; } 201 { return "201 Created"; } 204 { return "204 No Content"; } 400 { return "400 Bad Request"; } 401 { return "401 Unauthorized"; }
+    200 { return "200 OK"; } 201 { return "201 Created"; } 202 { return "202 Accepted"; } 204 { return "204 No Content"; }
+    301 { return "301 Moved Permanently"; } 302 { return "302 Found"; } 303 { return "303 See Other"; } 304 { return "304 Not Modified"; }
+    307 { return "307 Temporary Redirect"; } 308 { return "308 Permanent Redirect"; }
+    400 { return "400 Bad Request"; } 401 { return "401 Unauthorized"; }
     403 { return "403 Forbidden"; } 404 { return "404 Not Found"; } 405 { return "405 Method Not Allowed"; }
+    409 { return "409 Conflict"; } 412 { return "412 Precondition Failed"; } 415 { return "415 Unsupported Media Type"; } 422 { return "422 Unprocessable Content"; }
     413 { return "413 Content Too Large"; } 414 { return "414 URI Too Long"; } 429 { return "429 Too Many Requests"; }
     431 { return "431 Request Header Fields Too Large"; }
-    500 { return "500 Internal Server Error"; } 501 { return "501 Not Implemented"; } 503 { return "503 Service Unavailable"; }
+    500 { return "500 Internal Server Error"; } 501 { return "501 Not Implemented"; }
+    502 { return "502 Bad Gateway"; } 503 { return "503 Service Unavailable"; } 504 { return "504 Gateway Timeout"; }
     else { return "500 Internal Server Error"; }
   }
 }
-// The first lines of an answer. size -1: its length is not known yet, so it follows in chunks.
+// The first lines of an answer. A status that has no name above is sent as its number alone. size -1: its length is not known yet, so it follows in chunks.
 fn add_head[l, t](out: list [u8]@l, status: i64, kind: [u8]@t, size: i64, keep: bool) {
   append(out, "HTTP/1.1 ");
-  append(out, status_text(status));
+  let line: [u8]@static = status_text(status);
+  if ((status >= 200) && (status <= 599)) && (int_or(part(line, 0, 3), 0) != status) { add_int(out, status); push(out, ' '); } else { append(out, line); }
   append(out, "\r\nContent-Type: ");
   append(out, kind);
   if size >= 0 { append(out, "\r\nContent-Length: "); add_int(out, size); } else { append(out, "\r\nTransfer-Encoding: chunked"); }

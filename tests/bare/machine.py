@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Programs on machines without an operating system: faults, sizes of machines, clock, disks, calls to
 other machines, idle time, encryption. Usage: machine.py [x86|old|arm ...]"""
-import concurrent.futures as cf, ctypes, os, random, re, socket, ssl, subprocess, sys, tempfile, threading, time
+import concurrent.futures as cf, ctypes, os, random, re, select, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp()
 Q = {"x86": "qemu-system-x86_64 -M microvm,isa-serial=on,acpi=off -cpu max -nodefaults -no-user-config -device isa-debug-exit,iobase=0x501,iosize=1",
      "arm": "qemu-system-aarch64 -M virt -cpu max -nodefaults"}
@@ -54,6 +54,29 @@ def idle(a, more=""):
         print(f"{a} {more}: an idle server with 4 cores uses {u:.1%} of one core"); check(f"{a} idle", u < 0.25, u)
         t0 = time.time(); c = socket.create_connection(("127.0.0.1", p), 5); c.sendall(b"GET / HTTP/1.1\r\n\r\n"); d = c.recv(999); check(f"{a} wakes up", b"hello" in d and time.time() - t0 < 0.5, (d, time.time() - t0))
     finally: v.kill(); v.wait()
+def paused(a, n):
+    # paused again and again while it starts, as on a busy host: its clock must still go as fast as ours
+    r = random.Random(n); v = subprocess.Popen((Q[a] + END + f" -m 64 -smp 1 -kernel {t}/faults-{a}").split() + ["-append", "-- 10"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL); at = []
+    try:
+        end = time.time() + .25
+        while time.time() < end: v.send_signal(signal.SIGSTOP); time.sleep(r.uniform(.005, .03)); v.send_signal(signal.SIGCONT); time.sleep(r.uniform(.0005, .004))
+        for l in v.stdout:
+            if l.strip() == b"tick": at.append(time.time())
+        check(f"{a} clock after pauses", len(at) == 2 and .24 < at[1] - at[0] < .36, [round(x - at[0], 3) for x in at])
+    finally: v.kill(); v.wait()
+def exchange(c, text):
+    # sends and reads in turn: two threads on one TLS connection, one for each, damage the memory of Python now and then
+    c.setblocking(False); d = b""; end = time.time() + 20
+    while time.time() < end:
+        if not c.pending(): select.select([c], [c] if text else [], [], 1)
+        try:
+            if text: text = text[c.send(text[:65536]):]
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError): pass
+        try:
+            b = c.recv(1 << 20); d += b
+            if not b: break
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError): pass
+    return d
 def secret(a, chance=True):
     # encryption, with the key on a disk; without a generator of random numbers it must refuse, not guess
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); q = Q[a] if chance else Q[a].replace("-cpu max", "-cpu max,-rdrand,-rdseed" if a == "x86" else "-cpu cortex-a57")
@@ -63,9 +86,8 @@ def secret(a, chance=True):
         v.stdout.readline(); raw = socket.create_connection(("127.0.0.1", p), 20)
         try:
             with x.wrap_socket(raw, server_hostname="localhost") as c:
-                threading.Thread(target=lambda: c.sendall(b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)).start(); d = b""
-                while b := c.recv(1 << 20): d += b
-            check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), len(d))
+                t0 = time.time(); d = exchange(c, b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)
+            check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), f"{len(d)} bytes, then the end after {time.time() - t0:.2f} s")
         except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError) and v.poll() is None, repr(e))
     finally: v.kill(); v.wait()
 subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "30", "-keyout", t + "/key", "-out", t + "/crt"], check=True, capture_output=True)
@@ -75,6 +97,8 @@ with cf.ThreadPoolExecutor(4) as ex:
     list(ex.map(lambda x: build(*x), [(a, n) for a in which for n in ("faults", "disk", "call", "web", "echo")]))
     jobs = [f for a in which for f in [lambda a=a, k=k: fault(a, k) for k in FAULT] + [lambda a=a, m=m: size(a, m) for m in ("-m 32 -smp 1", "-m 3000 -smp 32") + (("-m 256 -smp 12 -M gic-version=3",) if a == "arm" else ())] + [lambda a=a: disk(a), lambda a=a: call(a)]]
     for j in [ex.submit(f) for f in jobs]: j.result()
+if "x86" in which:
+    with cf.ThreadPoolExecutor(3) as ex: list(ex.map(lambda n: paused("x86", n), range(24)))
 for a in which: a == "old" or secret(a); secret(a, False); idle(a)          # the old one has no generator
 if "arm" in which: idle("arm", "-M gic-version=3")
 print(f"{checks} checks, {bad} failures"); sys.exit(bad > 0)

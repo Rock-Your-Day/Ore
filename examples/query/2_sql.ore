@@ -1,0 +1,322 @@
+// query, part 2: from the text of a query to a tree of nodes.
+
+// The order matters to is_leaf, is_arithmetic, is_comparison and is_aggregate.
+enum Op { Null, Value, Name, Star, Column, Key, Negative, Not, Add, Subtract, Multiply, Divide, Rest, Equal, Unequal, Less, LessEqual,
+  And, Or, IsNull, Like, ToReal, Abs, Length, In, Case, Round, Part, First, CountAll, Count, Sum, Average, Smallest, Largest }
+fn between(op: Op, first: Op, last: Op) -> bool { return (i64(op) >= i64(first)) && (i64(op) <= i64(last)); }
+fn is_leaf(op: Op) -> bool { return between(op, Op.Null, Op.Key); }
+fn is_arithmetic(op: Op) -> bool { return between(op, Op.Add, Op.Rest); }
+fn is_comparison(op: Op) -> bool { return between(op, Op.Equal, Op.LessEqual); }
+fn has_list(op: Op) -> bool { return between(op, Op.In, Op.First); }
+fn is_aggregate(op: Op) -> bool { return between(op, Op.CountAll, Op.Largest); }
+// Children are numbers of other nodes: a and b (-1 for none) and, for lists, more. v is a constant or a column's number;
+// a column has the number of its table in a.
+struct Node@r { op: Op, type: i64, a: i64, b: i64, v: i64, more: [i64]@r, name: [u8]@r, of: [u8]@r }
+struct Token@r { kind: i64, text: [u8]@r, start: i64, end: i64 }
+const WORD: i64 = 1; const NAME: i64 = 2; const STRING: i64 = 3; const WHOLE: i64 = 4; const POINT: i64 = 5; const SIGN_: i64 = 6; const END: i64 = 7;
+// After the first mistake 'bad' has its message and every token is the end: what still runs then finds nothing more to do.
+struct Parser@r { sql: [u8]@r, own: [u8]@r, tokens: list [Token@r]@r, at: [i64]@r, nodes: list [Node@r]@r, bad: list [u8]@r }
+struct Query@r { distinct: bool, out: list [i64]@r, names: list [[u8]@r]@r, files: list [[u8]@r]@r, aliases: list [[u8]@r]@r, joins: list [i64]@r,
+  where: i64, group: list [i64]@r, having: i64, order: list [i64]@r, down: list [bool]@r, limit: i64, offset: i64 }
+
+fn same_name[a, b](x: [u8]@a, y: [u8]@b) -> bool {
+  if len(x) != len(y) { return false; }
+  for i in 0..len(x) { if lower(x[i]) != lower(y[i]) { return false; } }
+  return true;
+}
+fn say[p, t](p: Parser@p, text: [u8]@t) { append(p.bad, text); }
+fn fail[p, t](p: Parser@p, what: [u8]@t) {
+  if len(p.bad) == 0 {
+    say(p, what);
+    let t: Token@p = p.tokens[p.at[0]];
+    if t.kind == END { say(p, ", at the end of the query"); } else { say(p, ", at '"); say(p, t.text); say(p, "'"); }
+  }
+  p.at[0] = len(p.tokens) - 1;
+}
+
+// The tokens of a query. Texts are also written to 'own', where doubled quotes become single ones: the
+// copy starts the pool, so that a text in the query is a place in the pool like a text from a file.
+fn tokens_of(r: region, sql: [u8]@r, own: [u8]@r) -> Parser@r {
+  let p: Parser@r = Parser(sql, own, new(r, list [Token@r]), new(r, [i64], 1), new(r, list [Node@r]), new(r, list [u8]));
+  var i: i64 = 0;
+  while i < len(sql) {
+    let c: i64 = sql[i]; let from: i64 = i;
+    if is_space(c) { i = i + 1; continue; }
+    var kind: i64 = SIGN_; var text: [u8]@r = "";
+    if (is_letter(c) || (c == '_')) || (c > 127) {
+      while (i < len(sql)) && ((is_letter(sql[i]) || is_digit(sql[i])) || ((sql[i] == '_') || (sql[i] > 127))) { i = i + 1; }
+      kind = WORD; text = part(sql, from, i);
+    } else if is_digit(c) || ((c == '.') && (((i + 1) < len(sql)) && is_digit(sql[i + 1]))) {
+      while (i < len(sql)) && (is_digit(sql[i]) || (sql[i] == '.')) { i = i + 1; }
+      if ((i + 1) < len(sql)) && (((sql[i] | 32) == 'e') && (is_digit(sql[i + 1]) || ((sql[i + 1] == '-') || (sql[i + 1] == '+')))) {
+        i = i + 2;
+        while (i < len(sql)) && is_digit(sql[i]) { i = i + 1; }
+      }
+      text = part(sql, from, i);
+      kind = POINT; if (find_byte(text, '.', 0) < 0) && ((find_byte(text, 'e', 0) < 0) && (find_byte(text, 'E', 0) < 0)) { kind = WHOLE; }
+    } else if (c == '\'') || (c == '"') {
+      var n: i64 = from + 1; var open: bool = true;
+      i = i + 1;
+      while open && (i < len(sql)) {
+        if sql[i] == c { if ((i + 1) < len(sql)) && (sql[i + 1] == c) { i = i + 1; } else { open = false; i = i + 1; break; } }
+        own[n] = sql[i]; n = n + 1; i = i + 1;
+      }
+      text = part(own, from + 1, n);
+      kind = STRING; if c == '"' { kind = NAME; }
+      if open { say(p, "a quote in the query is not closed: "); say(p, part(sql, from, from + 30)); i = len(sql); }
+    } else {
+      i = i + 1;
+      if i < len(sql) { let d: i64 = sql[i]; if ((c == '<') && ((d == '=') || (d == '>'))) || (((c == '>') || (c == '!')) && (d == '=')) { i = i + 1; } }
+      text = part(sql, from, i);
+      if find("<= <> >= != ( ) , . + - * / % = < > ;", text, 0) < 0 { if len(p.bad) == 0 { say(p, "this character has no meaning in a query: "); say(p, text); } }
+    }
+    push(p.tokens, Token(kind, text, from, i));
+  }
+  if len(p.tokens) > 0 { let t: Token@r = p.tokens[len(p.tokens) - 1]; if (t.kind == SIGN_) && equal(t.text, ";") { let _: Token@r = pop(p.tokens); } }
+  push(p.tokens, Token(END, "", len(sql), len(sql)));
+  if len(p.bad) > 0 { p.at[0] = len(p.tokens) - 1; }
+  return p;
+}
+fn token[p](p: Parser@p) -> Token@p { return p.tokens[p.at[0]]; }
+fn step_on[p](p: Parser@p) { p.at[0] = min(p.at[0] + 1, len(p.tokens) - 1); }
+fn next_is[p, w](p: Parser@p, word: [u8]@w) -> bool {
+  let t: Token@p = token(p);
+  return ((t.kind == WORD) || (t.kind == SIGN_)) && same_name(t.text, word);
+}
+fn take[p, w](p: Parser@p, word: [u8]@w) -> bool { if next_is(p, word) { step_on(p); return true; } return false; }
+fn need[p, w](p: Parser@p, word: [u8]@w) {
+  if take(p, word) { return; }
+  region r { let l: list [u8]@r = new(r, list [u8]); append(l, word); append(l, " is missing"); fail(p, flat(l)); }
+}
+fn node[p](p: Parser@p, op: Op, a: i64, b: i64) -> i64 {
+  push(p.nodes, Node(op, NOTHING, a, b, 0, sub(p.at, 0, 0), "", ""));
+  return len(p.nodes) - 1;
+}
+fn constant[p](p: Parser@p, type: i64, v: i64) -> i64 {
+  let n: i64 = node(p, Op.Value, -1, -1);
+  p.nodes[n].type = type; p.nodes[n].v = v;
+  return n;
+}
+fn with_list[p](p: Parser@p, op: Op, a: i64, more: [i64]@p) -> i64 {
+  let n: i64 = node(p, op, a, -1);
+  p.nodes[n].more = more;
+  return n;
+}
+
+// Words that end an expression or a list; a name that is one of them is written in double quotes.
+fn is_reserved[w](word: [u8]@w) -> bool {
+  region r {
+    let l: list [[u8]@static]@r = words(r, "select distinct from join inner on where group by having order limit offset as and or not in like between is null case when then else end asc desc true false");
+    for i in 0..len(l) { if same_name(l[i], word) { return true; } }
+  }
+  return false;
+}
+
+// ---- expressions, from what binds least to what binds most ----
+fn any_of(r: region, p: Parser@r, depth: i64) -> i64 {
+  if depth > 100 { fail(p, "the query has too many parentheses"); return node(p, Op.Null, -1, -1); }
+  var a: i64 = all_of(r, p, depth);
+  while take(p, "or") { a = node(p, Op.Or, a, all_of(r, p, depth)); }
+  return a;
+}
+fn all_of(r: region, p: Parser@r, depth: i64) -> i64 {
+  var a: i64 = denied(r, p, depth);
+  while take(p, "and") { a = node(p, Op.And, a, denied(r, p, depth)); }
+  return a;
+}
+fn denied(r: region, p: Parser@r, depth: i64) -> i64 {
+  var odd: bool = false;
+  while take(p, "not") { odd = !odd; }
+  let a: i64 = comparison(r, p, depth);
+  if odd { return node(p, Op.Not, a, -1); }
+  return a;
+}
+fn comparison(r: region, p: Parser@r, depth: i64) -> i64 {
+  var a: i64 = sum_of(r, p, depth);
+  while true {
+    if take(p, "=") { a = node(p, Op.Equal, a, sum_of(r, p, depth)); }
+    else if take(p, "<>") || take(p, "!=") { a = node(p, Op.Unequal, a, sum_of(r, p, depth)); }
+    else if take(p, "<=") { a = node(p, Op.LessEqual, a, sum_of(r, p, depth)); }
+    else if take(p, "<") { a = node(p, Op.Less, a, sum_of(r, p, depth)); }
+    else if take(p, ">=") { a = node(p, Op.LessEqual, sum_of(r, p, depth), a); }
+    else if take(p, ">") { a = node(p, Op.Less, sum_of(r, p, depth), a); }
+    else if take(p, "is") {
+      let other: bool = take(p, "not");
+      need(p, "null");
+      a = node(p, Op.IsNull, a, -1);
+      if other { a = node(p, Op.Not, a, -1); }
+    } else {
+      let other: bool = take(p, "not");
+      if take(p, "like") { a = node(p, Op.Like, a, sum_of(r, p, depth)); }
+      else if take(p, "between") {
+        let low: i64 = sum_of(r, p, depth);
+        need(p, "and");
+        a = node(p, Op.And, node(p, Op.LessEqual, low, a), node(p, Op.LessEqual, a, sum_of(r, p, depth)));
+      } else if take(p, "in") {
+        need(p, "(");
+        a = with_list(p, Op.In, a, listed(r, p, depth));
+      } else { if other { fail(p, "after NOT comes LIKE, BETWEEN or IN"); } return a; }
+      if other { a = node(p, Op.Not, a, -1); }
+    }
+  }
+}
+// expressions with commas between them, and the parenthesis that ends them
+fn listed(r: region, p: Parser@r, depth: i64) -> [i64]@r {
+  let l: list [i64]@r = new(r, list [i64]);
+  push(l, any_of(r, p, depth + 1));
+  while take(p, ",") { push(l, any_of(r, p, depth + 1)); }
+  need(p, ")");
+  return flat(l);
+}
+fn sum_of(r: region, p: Parser@r, depth: i64) -> i64 {
+  var a: i64 = product_of(r, p, depth);
+  while true {
+    if take(p, "+") { a = node(p, Op.Add, a, product_of(r, p, depth)); }
+    else if take(p, "-") { a = node(p, Op.Subtract, a, product_of(r, p, depth)); }
+    else { return a; }
+  }
+}
+fn product_of(r: region, p: Parser@r, depth: i64) -> i64 {
+  var a: i64 = signed(r, p, depth);
+  while true {
+    if take(p, "*") { a = node(p, Op.Multiply, a, signed(r, p, depth)); }
+    else if take(p, "/") { a = node(p, Op.Divide, a, signed(r, p, depth)); }
+    else if take(p, "%") { a = node(p, Op.Rest, a, signed(r, p, depth)); }
+    else { return a; }
+  }
+}
+fn signed(r: region, p: Parser@r, depth: i64) -> i64 {
+  var odd: bool = false;
+  while next_is(p, "-") || next_is(p, "+") { if next_is(p, "-") { odd = !odd; } step_on(p); }
+  let a: i64 = simple(r, p, depth);
+  if odd { return node(p, Op.Negative, a, -1); }
+  return a;
+}
+fn simple(r: region, p: Parser@r, depth: i64) -> i64 {
+  let t: Token@r = token(p);
+  match t.kind {
+    WHOLE {
+      step_on(p);
+      match to_int(t.text) { Some(v) { return constant(p, INT, v); } None { fail(p, "a number is too large"); return node(p, Op.Null, -1, -1); } }
+    }
+    POINT {
+      step_on(p);
+      match to_f64(t.text) { Some(v) { return constant(p, REAL, bits(v)); } None { fail(p, "a number cannot be read"); return node(p, Op.Null, -1, -1); } }
+    }
+    STRING { step_on(p); return constant(p, TEXT, text_ref(t.start + 1, len(t.text), false)); }
+    WORD, NAME { }
+    else {
+      if take(p, "(") { let a: i64 = any_of(r, p, depth + 1); need(p, ")"); return a; }
+      fail(p, "a value or a column is missing");
+      return node(p, Op.Null, -1, -1);
+    }
+  }
+  if take(p, "null") { return node(p, Op.Null, -1, -1); }
+  if take(p, "true") { return constant(p, TRUTH, 1); }
+  if take(p, "false") { return constant(p, TRUTH, 0); }
+  if take(p, "case") {
+    let l: list [i64]@r = new(r, list [i64]);
+    if !next_is(p, "when") { fail(p, "CASE is written CASE WHEN condition THEN value ... ELSE value END"); }
+    while take(p, "when") { push(l, any_of(r, p, depth + 1)); need(p, "then"); push(l, any_of(r, p, depth + 1)); }
+    if take(p, "else") { push(l, any_of(r, p, depth + 1)); } else { push(l, node(p, Op.Null, -1, -1)); }
+    need(p, "end");
+    return with_list(p, Op.Case, -1, flat(l));
+  }
+  if (t.kind == WORD) && is_reserved(t.text) { fail(p, "a value or a column is missing"); return node(p, Op.Null, -1, -1); }
+  step_on(p);
+  if (t.kind == WORD) && take(p, "(") { return call_of(r, p, t.text, depth); }
+  let n: i64 = node(p, Op.Name, -1, -1);
+  p.nodes[n].name = t.text;
+  if take(p, ".") {
+    let c: Token@r = token(p);
+    if (c.kind != WORD) && (c.kind != NAME) { fail(p, "the name of a column is missing"); return n; }
+    step_on(p);
+    p.nodes[n].of = t.text; p.nodes[n].name = c.text;
+  }
+  return n;
+}
+fn call_of(r: region, p: Parser@r, name: [u8]@r, depth: i64) -> i64 {
+  if same_name(name, "count") && take(p, "*") { need(p, ")"); return node(p, Op.CountAll, -1, -1); }
+  if next_is(p, "distinct") { fail(p, "DISTINCT inside a function is not supported; group twice instead"); return node(p, Op.Null, -1, -1); }
+  let more: [i64]@r = listed(r, p, depth);
+  var op: Op = Op.Null; var least: i64 = 1; var most: i64 = 1;
+  if same_name(name, "count") { op = Op.Count; } else if same_name(name, "sum") { op = Op.Sum; }
+  else if same_name(name, "avg") { op = Op.Average; } else if same_name(name, "min") { op = Op.Smallest; }
+  else if same_name(name, "max") { op = Op.Largest; } else if same_name(name, "abs") { op = Op.Abs; }
+  else if same_name(name, "length") { op = Op.Length; } else if same_name(name, "round") { op = Op.Round; most = 2; }
+  else if same_name(name, "substr") { op = Op.Part; least = 3; most = 3; }
+  else if same_name(name, "coalesce") { op = Op.First; least = 2; most = 1000; }
+  else if len(p.bad) == 0 { say(p, "there is no function "); say(p, name); say(p, "; there are count sum avg min max abs round length substr coalesce"); p.at[0] = len(p.tokens) - 1; }
+  if (op != Op.Null) && ((len(more) < least) || (len(more) > most)) { if len(p.bad) == 0 { say(p, name); say(p, " has the wrong number of arguments"); p.at[0] = len(p.tokens) - 1; } }
+  return with_list(p, op, more[0], more);
+}
+
+// ---- SELECT ----
+fn whole_number[p](p: Parser@p) -> i64 {
+  let t: Token@p = token(p);
+  if t.kind != WHOLE { fail(p, "a whole number is missing"); return 0; }
+  step_on(p);
+  return int_or(t.text, 0);
+}
+fn a_file(r: region, p: Parser@r, q: Query@r) {
+  let t: Token@r = token(p);
+  if t.kind != STRING { fail(p, "the name of a file in single quotes is missing, such as FROM 'sales.csv'"); return; }
+  step_on(p);
+  push(q.files, t.text);
+  // without AS the table has the name of the file: 'data/sales.csv' is sales
+  var from: i64 = 0; var to: i64 = len(t.text);
+  for i in 0..len(t.text) { if (t.text[i] == '/') || (t.text[i] == '\\') { from = i + 1; to = len(t.text); } else if t.text[i] == '.' { to = i; } }
+  var name: [u8]@r = part(t.text, from, to);
+  let named: bool = take(p, "as");
+  let a: Token@r = token(p);
+  if (a.kind == NAME) || ((a.kind == WORD) && !is_reserved(a.text)) { name = a.text; step_on(p); } else if named { fail(p, "a name is missing after AS"); }
+  for i in 0..len(q.aliases) { if same_name(q.aliases[i], name) { fail(p, "two tables have the same name: give one another with AS"); } }
+  push(q.aliases, name);
+}
+fn parse_query(r: region, p: Parser@r) -> Query@r {
+  var q: Query@r = Query(false, new(r, list [i64]), new(r, list [[u8]@r]), new(r, list [[u8]@r]), new(r, list [[u8]@r]), new(r, list [i64]),
+    -1, new(r, list [i64]), -1, new(r, list [i64]), new(r, list [bool]), -1, 0);
+  need(p, "select");
+  q.distinct = take(p, "distinct");
+  while true {
+    let from: i64 = token(p).start;
+    if take(p, "*") { push(q.out, node(p, Op.Star, -1, -1)); push(q.names, "*"); }
+    else {
+      let e: i64 = any_of(r, p, 0);
+      push(q.out, e);
+      var name: [u8]@r = trim(part(p.sql, from, p.tokens[max(p.at[0] - 1, 0)].end));
+      if p.nodes[e].op == Op.Name { name = p.nodes[e].name; }
+      if take(p, "as") {
+        let t: Token@r = token(p);
+        if (t.kind == WORD) || (t.kind == NAME) { name = t.text; step_on(p); } else { fail(p, "a name is missing after AS"); }
+      }
+      push(q.names, name);
+    }
+    if !take(p, ",") { break; }
+  }
+  need(p, "from");
+  a_file(r, p, q);
+  while next_is(p, "join") || next_is(p, "inner") {
+    let _: bool = take(p, "inner");
+    need(p, "join");
+    a_file(r, p, q);
+    need(p, "on");
+    push(q.joins, any_of(r, p, 0));
+  }
+  if take(p, "where") { q.where = any_of(r, p, 0); }
+  if take(p, "group") { need(p, "by"); push(q.group, any_of(r, p, 0)); while take(p, ",") { push(q.group, any_of(r, p, 0)); } }
+  if take(p, "having") { q.having = any_of(r, p, 0); }
+  if take(p, "order") {
+    need(p, "by");
+    while true {
+      push(q.order, any_of(r, p, 0));
+      let down: bool = take(p, "desc");
+      if !down { let _: bool = take(p, "asc"); }
+      push(q.down, down);
+      if !take(p, ",") { break; }
+    }
+  }
+  if take(p, "limit") { q.limit = whole_number(p); if take(p, "offset") { q.offset = whole_number(p); } }
+  if token(p).kind != END { fail(p, "the query should end here"); }
+  return q;
+}

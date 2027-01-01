@@ -18,6 +18,7 @@ fn main() -> i64 uses read, write, clock, sys {
     if k == 7 { let a2: [i64]@r = new(r, [i64], 8); parallel i in 0..8 split q2: [i64]@p = a2 step 1 { q2[0] = deep(100000000 + i); } }
     if k == 8 { let a: [i64]@r = new(r, [i64], 8); parallel i in 0..8 split q: [i64]@p = a step 1 { raw { if i == 5 { poke(i64, 0, 1); } } } }
     if k == 9 { let t: i64 = clock(); while (clock() - t) < 1500000000 { } print_int((clock() - t) / 1000000); print(" ms\n"); }
+    if k == 10 { let t: i64 = clock(); for i in 1..3 { while (clock() - t) < (i * 300000000) { } print("tick\n"); } }
     print("end\n");
   }
   return 0;

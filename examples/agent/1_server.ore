@@ -1,0 +1,65 @@
+// agent, part 1: the model. Any server with the web API "chat completions" will do: llm/ in this repository, or another.
+use text, json, net, http, http_client, webtls, tls;
+const ANSWER_LIMIT: i64 = 1048576;
+const ANSWER_MS: i64 = 600000;           // a big model on a small machine can take minutes
+
+struct Server@r { secure: bool, host: [u8]@r, port: i64, path: [u8]@r, model: [u8]@r, key: [u8]@r, trust: Trust@r }
+
+// http://HOST:PORT/PATH or https://...; without a path it is /v1/chat/completions. None if it is neither.
+fn server_at(r: region, url: [u8]@r, model: [u8]@r, key: [u8]@r, trust: Trust@r) -> Option[Server@r]@r {
+  let secure: bool = starts(url, "https://");
+  if !secure && !starts(url, "http://") { return Option.None; }
+  let rest: [u8]@r = part(url, 7 + i64(secure), len(url));
+  var slash: i64 = find_byte(rest, '/', 0);
+  if slash < 0 { slash = len(rest); }
+  var host: [u8]@r = part(rest, 0, slash); var path: [u8]@r = part(rest, slash, len(rest));
+  if len(path) < 2 { path = "/v1/chat/completions"; }
+  var port: i64 = 80;
+  if secure { port = 443; }
+  let colon: i64 = find_byte(host, ':', 0);
+  if colon >= 0 { port = int_or(part(host, colon + 1, len(host)), -1); host = part(host, 0, colon); }
+  if (len(host) == 0) || ((port < 1) || (port > 65535)) { return Option.None; }
+  return Option.Some(Server(secure, host, port, path, model, key, trust));
+}
+fn on_this_machine[h](host: [u8]@h) -> bool { return resolve_here(host) == ip(127, 0, 0, 1); }
+// One more line of the conversation, as JSON.
+fn add_line[l, t](talk: list [u8]@l, role: [u8]@static, t: [u8]@t) {
+  if len(talk) > 0 { push(talk, ','); }
+  append(talk, "{\"role\":"); add_quoted(talk, role); append(talk, ",\"content\":"); add_quoted(talk, t); push(talk, '}');
+}
+// Sends the conversation. True: 'answer' is what the model says; false: why there is no answer.
+fn ask[s, t](s: Server@s, talk: [u8]@t, answer: list [u8]@s) -> bool uses file, net, clock {
+  resize(answer, 0);
+  region r {
+    let body: list [u8]@r = new(r, list [u8]);
+    push(body, '{');
+    if len(s.model) > 0 { append(body, "\"model\":"); add_quoted(body, s.model); push(body, ','); }
+    // a little chance and a limit: a small model that always takes the likeliest word can repeat itself without end
+    append(body, "\"temperature\":0.2,\"max_tokens\":2000,\"messages\":["); append(body, talk); append(body, "]}");
+    let head: list [u8]@r = new(r, list [u8]);
+    append(head, "Content-Type: application/json\r\n");
+    if len(s.key) > 0 { append(head, "Authorization: Bearer "); append(head, s.key); append(head, "\r\n"); }
+    var a: HttpResponse@r = HttpResponse(0, 0, "", "");
+    if s.secure { a = https_request(r, "POST", s.host, s.port, s.path, flat(head), flat(body), s.trust, ANSWER_MS, ANSWER_LIMIT); }
+    else { a = http_request(r, "POST", s.host, s.port, s.path, flat(head), flat(body), ANSWER_MS, ANSWER_LIMIT); }
+    if a.error != 0 { append(answer, "no answer from the server: error "); add_int(answer, a.error); return false; }
+    match parse_json(r, a.body) {
+      Some(j) {
+        if a.status == 200 {
+          match field(field(item(field(j, "choices"), 0), "message"), "content") { Text(t) { append(answer, without_thoughts(t)); return true; } else { } }
+        }
+        append(answer, "the server says "); add_int(answer, a.status); append(answer, ": ");
+        let why: [u8]@r = text_of(field(field(j, "error"), "message"));
+        if len(why) > 0 { append(answer, why); } else { append(answer, part(a.body, 0, 300)); }
+      }
+      None { append(answer, "the server says "); add_int(answer, a.status); append(answer, " and no JSON"); }
+    }
+    return false;
+  }
+}
+// Some models write down their thoughts first: <think>...</think>
+fn without_thoughts[t](t: [u8]@t) -> [u8]@t {
+  let end: i64 = find(t, "</think>", 0);
+  if end >= 0 { return trim(part(t, end + 8, len(t))); }
+  return trim(t);
+}

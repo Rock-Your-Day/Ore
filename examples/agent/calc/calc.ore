@@ -1,0 +1,134 @@
+// calc, a package: the value of an expression such as "(3 + 4) * sqrt(2) ^ -1".
+// Operators + - * / % ^ with the usual precedence; % is the remainder with the sign of the right side, as in Python.
+// Functions: abs sqrt round floor ceil exp ln sin cos tan, and min max with any number of values. Constant: pi.
+use text, math;
+const DEPTH: i64 = 100;
+struct Work@r { text: [u8]@r, at: [i64]@r, bad: list [u8]@r }
+
+// The result as text, as short as it can be without losing anything, or "error: ..." and why.
+fn evaluate[t](r: region, text: [u8]@t) -> [u8]@r {
+  let w: Work@r = Work(copied(r, text), new(r, [i64], 1), new(r, list [u8]));
+  let v: f64 = sum(w, 0);
+  if (len(w.bad) == 0) && (next(w) != 0) { let _: f64 = fail(w, "an operator was expected"); }
+  let out: list [u8]@r = new(r, list [u8]);
+  if len(w.bad) > 0 { append(out, "error: "); append(out, w.bad); return flat(out); }
+  if (v != v) || (abs(v) > 1.7976931348623157e308) { return "error: the result is not a number that can be written down"; }
+  add_number(out, v);
+  return flat(out);
+}
+fn fail[r](w: Work@r, what: [u8]@static) -> f64 {
+  if len(w.bad) == 0 { append(w.bad, what); append(w.bad, " at character "); add_int(w.bad, w.at[0] + 1); }
+  return 0.0;
+}
+// The next character that is no space, or 0 at the end or after a mistake.
+fn next[r](w: Work@r) -> i64 {
+  while (w.at[0] < len(w.text)) && is_space(w.text[w.at[0]]) { w.at[0] = w.at[0] + 1; }
+  if (len(w.bad) > 0) || (w.at[0] >= len(w.text)) { return 0; }
+  return w.text[w.at[0]];
+}
+fn take[r](w: Work@r, c: i64) -> bool { if next(w) != c { return false; } w.at[0] = w.at[0] + 1; return true; }
+fn sum[r](w: Work@r, depth: i64) -> f64 {
+  if depth > DEPTH { return fail(w, "too many parentheses"); }
+  var v: f64 = product(w, depth);
+  while true {
+    if take(w, '+') { v = v + product(w, depth); } else if take(w, '-') { v = v - product(w, depth); } else { return v; }
+  }
+}
+fn product[r](w: Work@r, depth: i64) -> f64 {
+  var v: f64 = signed(w, depth);
+  while true {
+    if take(w, '*') {
+      if take(w, '*') { return fail(w, "use ^ for powers"); }
+      v = v * signed(w, depth);
+    } else if take(w, '/') {
+      let by: f64 = signed(w, depth);
+      if by == 0.0 { return fail(w, "division by zero"); }
+      v = v / by;
+    } else if take(w, '%') {
+      let by: f64 = signed(w, depth);
+      if by == 0.0 { return fail(w, "division by zero"); }
+      v = remainder(v, by);
+    } else { return v; }
+  }
+}
+// Exact: y times a power of two is taken away again and again, and none of these steps rounds.
+fn remainder(x: f64, y: f64) -> f64 {
+  if (x != x) || ((y != y) || (abs(x) > 1.7976931348623157e308)) { return (x - x) / 0.0; }
+  var a: f64 = abs(x); let b: f64 = abs(y);
+  var t: f64 = b;
+  while (t + t) <= a { t = t + t; }
+  while true { if a >= t { a = a - t; } if t <= b { break; } t = t * 0.5; }
+  if (a != 0.0) && ((x < 0.0) != (y < 0.0)) { a = b - a; }
+  if y < 0.0 { return -a; }
+  return a;
+}
+// -2 ^ 2 is -4, and 2 ^ -1 is 0.5
+fn signed[r](w: Work@r, depth: i64) -> f64 {
+  var minus: bool = false;
+  while true { if take(w, '-') { minus = !minus; } else if !take(w, '+') { break; } }
+  var v: f64 = value(w, depth);
+  if take(w, '^') {
+    if depth >= DEPTH { return fail(w, "too many powers"); }
+    v = power(v, signed(w, depth + 1));
+  }
+  if minus { return -v; }
+  return v;
+}
+fn power(x: f64, y: f64) -> f64 {
+  if (y == floor(y)) && (abs(y) <= 64.0) {                 // exact as long as the result is
+    var v: f64 = 1.0;
+    for i in 0..i64(abs(y)) { v = v * x; }
+    if y < 0.0 { return 1.0 / v; }
+    return v;
+  }
+  return pow64(x, y);
+}
+fn value[r](w: Work@r, depth: i64) -> f64 {
+  let c: i64 = next(w);
+  let from: i64 = w.at[0];
+  if take(w, '(') {
+    let v: f64 = sum(w, depth + 1);
+    if !take(w, ')') { return fail(w, "')' is missing"); }
+    return v;
+  }
+  var i: i64 = from;
+  if is_digit(c) || (c == '.') {
+    while (i < len(w.text)) && (is_digit(w.text[i]) || (w.text[i] == '.')) { i = i + 1; }
+    if (i < len(w.text)) && ((w.text[i] | 32) == 'e') {
+      var k: i64 = i + 1;
+      if (k < len(w.text)) && ((w.text[k] == '-') || (w.text[k] == '+')) { k = k + 1; }
+      if (k < len(w.text)) && is_digit(w.text[k]) { i = k; while (i < len(w.text)) && is_digit(w.text[i]) { i = i + 1; } }
+    }
+    match to_f64(part(w.text, from, i)) { Some(v) { w.at[0] = i; return v; } None { return fail(w, "this is not a number"); } }
+  }
+  while (i < len(w.text)) && ((lower(w.text[i]) >= 'a') && (lower(w.text[i]) <= 'z')) { i = i + 1; }
+  if i == from { return fail(w, "a number was expected"); }
+  let name: [u8]@r = part(w.text, from, i);
+  if equal(name, "pi") { w.at[0] = i; return 3.141592653589793; }
+  return call(w, name, i, depth);
+}
+fn call[r](w: Work@r, name: [u8]@r, after: i64, depth: i64) -> f64 {
+  let least: bool = equal(name, "min"); let most: bool = equal(name, "max");
+  let names: [u8]@static = " abs sqrt round floor ceil exp ln sin cos tan min max ";
+  let at: i64 = find(names, name, 0);
+  if (at < 1) || ((names[at - 1] != ' ') || (names[at + len(name)] != ' ')) { return fail(w, "unknown name"); }
+  w.at[0] = after;
+  if !take(w, '(') { return fail(w, "'(' was expected"); }
+  var v: f64 = sum(w, depth + 1);
+  while (least || most) && take(w, ',') {
+    let u: f64 = sum(w, depth + 1);
+    if (least && (u < v)) || (most && (u > v)) { v = u; }
+  }
+  if !take(w, ')') { return fail(w, "')' is missing"); }
+  if least || most { return v; }
+  if equal(name, "abs") { return abs(v); }
+  if equal(name, "sqrt") { return sqrt(v); }
+  if equal(name, "round") { return round(v); }
+  if equal(name, "floor") { return floor(v); }
+  if equal(name, "ceil") { return ceil(v); }
+  if equal(name, "exp") { return exp64(v); }
+  if equal(name, "ln") { return ln64(v); }
+  if equal(name, "sin") { return sin64(v); }
+  if equal(name, "cos") { return cos64(v); }
+  return tan64(v);
+}

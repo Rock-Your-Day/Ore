@@ -1,0 +1,71 @@
+// search, part 3: answers as text, as JSON and as a web page. Documents and questions can hold anything, so each kind of
+// answer has one function that makes a text harmless in it.
+use http, json;
+const SNIPPET: i64 = 220;
+const STYLE: [u8]@static = "body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1b1b1b;background:#fff}input{font:inherit;width:100%;box-sizing:border-box;padding:.6rem .8rem;border:1px solid #888;border-radius:.4rem;color:inherit;background:inherit}h2{font-size:1.05rem;margin:1.6rem 0 0}p{margin:.2rem 0}.where{color:#555;font-size:.85rem}mark{background:#ffe58a;color:#1b1b1b}@media(prefers-color-scheme:dark){body{color:#e6e6e6;background:#161616}.where{color:#aaa}}";
+
+fn add_html[l, t](o: list [u8]@l, t: [u8]@t) {
+  for i in 0..len(t) {
+    match t[i] {
+      '&' { append(o, "&amp;"); } '<' { append(o, "&lt;"); } '>' { append(o, "&gt;"); } '"' { append(o, "&quot;"); } '\'' { append(o, "&#39;"); }
+      else { push(o, t[i]); }
+    }
+  }
+}
+// For a terminal: without characters that could move the cursor or change its colours.
+fn add_plain[l, t](o: list [u8]@l, t: [u8]@t) { for i in 0..len(t) { if (t[i] >= 32) && (t[i] != 127) { push(o, t[i]); } } }
+fn name_of[a](s: Section@a) -> [u8]@a { if len(s.title) > 0 { return s.title; } return s.file; }
+
+fn add_summary[l, a, q](o: list [u8]@l, x: Index@a, f: Found@q) {
+  add_int(o, f.count);
+  if f.count == 1 { append(o, " section"); } else { append(o, " sections"); }
+  append(o, " of "); add_int(o, len(x.sections));
+  if f.any && (f.count > 0) { append(o, ", none with every word"); }
+}
+fn add_text[l, a, q](o: list [u8]@l, x: Index@a, f: Found@q, question: [Part@q]@q) {
+  region w {
+    for i in 0..len(f.hits) {
+      let s: Section@a = x.sections[f.hits[i].section];
+      add_int(o, i + 1); append(o, ". "); add_plain(o, name_of(s)); append(o, "\n   "); add_plain(o, s.file); push(o, ':'); add_int(o, s.line); append(o, "\n   ");
+      let t: [[u8]@w]@w = snippet(w, s, question, SNIPPET);
+      for k in 0..len(t) { add_plain(o, t[k]); }
+      append(o, "\n\n");
+    }
+  }
+}
+fn add_json[l, a, q](o: list [u8]@l, x: Index@a, f: Found@q, question: [Part@q]@q) {
+  append(o, "{\"count\":"); add_int(o, f.count); append(o, ",\"every_word\":"); if f.any { append(o, "false"); } else { append(o, "true"); }
+  append(o, ",\"hits\":[");
+  region w {
+    for i in 0..len(f.hits) {
+      let s: Section@a = x.sections[f.hits[i].section];
+      if i > 0 { push(o, ','); }
+      append(o, "{\"file\":"); add_quoted(o, s.file); append(o, ",\"line\":"); add_int(o, s.line); append(o, ",\"title\":"); add_quoted(o, s.title);
+      append(o, ",\"score\":"); add_f64(o, f.hits[i].score, 3); append(o, ",\"text\":");
+      let t: [[u8]@w]@w = snippet(w, s, question, SNIPPET);
+      let all: list [u8]@w = new(w, list [u8]);
+      for k in 0..len(t) { append(all, t[k]); }
+      add_quoted(o, flat(all)); push(o, '}');
+    }
+  }
+  append(o, "]}\n");
+}
+fn add_page[l, a, q](o: list [u8]@l, x: Index@a, f: Found@q, question: [Part@q]@q, asked: [u8]@q) {
+  append(o, "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>");
+  add_html(o, asked); if len(asked) > 0 { append(o, " - "); } append(o, "search</title><style>"); append(o, STYLE);
+  append(o, "</style><form action=\"/\"><input type=search name=q aria-label=Search placeholder=\"words, &quot;a phrase&quot;, begin*, -without\" maxlength=500 autofocus value=\"");
+  add_html(o, asked); append(o, "\"></form>\n");
+  if len(question) > 0 {
+    append(o, "<p class=where>"); add_summary(o, x, f); append(o, "</p>\n");
+    region w {
+      for i in 0..len(f.hits) {
+        let s: Section@a = x.sections[f.hits[i].section];
+        append(o, "<h2>"); add_html(o, name_of(s)); append(o, "</h2><p class=where>"); add_html(o, s.file); push(o, ':'); add_int(o, s.line); append(o, "</p><p>");
+        let t: [[u8]@w]@w = snippet(w, s, question, SNIPPET);
+        for k in 0..len(t) { if (k & 1) == 1 { append(o, "<mark>"); add_html(o, t[k]); append(o, "</mark>"); } else { add_html(o, t[k]); } }
+        append(o, "</p>\n");
+      }
+    }
+  }
+  append(o, "</html>\n");
+}
