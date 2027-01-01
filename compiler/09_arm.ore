@@ -33,6 +33,18 @@ fn a_movi(r: i64, v: i64) {
   }
 }
 fn a_mov(d: i64, a: i64) { if d != a { a3(2852127712, d, 0, a); } }
+fn a_slide(r: i64, st: i64) {
+  // macOS: add the ASLR slide to a static address; x27 holds it from the entry point on
+  if (OSV == 4) && (st != 0) { a3(2332033024, r, r, 27); }
+}
+fn a_movis(r: i64, v: i64, st: i64) { a_movi(r, v); a_slide(r, st); }
+fn a_adrp(r: i64, target: i64) {
+  // adrp r, target: the static addresses differ from the code's address by the same amount at run time
+  let imm: i64 = (target >> 12) - ((CBASE + CN0) >> 12);
+  if (imm >= 1048576) || (imm < (0 - 1048576)) { P = NT - 1; fail(22); }
+  let u: i64 = imm & 2097151;
+  e4((2415919104 + r) + ((u & 3) * 536870912) + (((u >> 2) & 524287) * 32));
+}
 fn a_addi(d: i64, a: i64, k: i64, t: i64) {
   // d = a + k; t is a scratch register different from a
   if (k >= 0) && (k < 4096) { if (k != 0) || (d != a) { e4(((2432696320 + d) + (a * 32)) + (k * 1024)); } }
@@ -55,7 +67,7 @@ fn a_ls(op: i64, r: i64, sz: i64) {
 }
 fn a_slot(v: i64) { AMR = SP; AMO = SPB + ((VLOC[v] - 100) * 8); }
 fn a_ri(v: i64, s: i64) -> i64 {
-  if VK[v] == 1 { a_movi(s, VLO[v]); return s; }
+  if VK[v] == 1 { a_movis(s, VLO[v], VST[v]); return s; }
   if VLOC[v] >= 100 { a_slot(v); a_ls(4181721088, s, 8); return s; }
   return VLOC[v];
 }
@@ -82,7 +94,7 @@ fn a_mem(a: i64, b: i64, k: i64) {
   var base: i64 = S0;
   var d: i64 = k >> 4;
   let sc: i64 = log2(k & 15);
-  if VK[a] == 1 { a_movi(S0, VLO[a] + d); d = 0; } else { base = a_ri(a, S0); }
+  if VK[a] == 1 { a_movis(S0, VLO[a] + d, VST[a]); d = 0; } else { base = a_ri(a, S0); }
   if b >= 0 {
     // add x16, base, index, lsl #scale
     let x: i64 = a_ri(b, S1);
@@ -610,7 +622,7 @@ fn a_fn(f: i64) {
       }
       LAB[common] = CN0;
       a_addi(SP, SP, 0 - 32, S0);
-      a_movi(1, DBASE + FNS[g]);
+      a_movis(1, DBASE + FNS[g], 1);
       a_movi(2, NLEN[FNM[g]]);
       a_call(GX[K_RT_TRAP]);
     }
@@ -631,6 +643,7 @@ fn a_fn(f: i64) {
 }
 fn a_entry() {
   ENTRY = CN0;
+  if OSV == 4 { a_macos(); return; }
   if OSV == 1 {
     let base: i64 = CN0;
     a_bare();
@@ -679,4 +692,52 @@ fn a_entry() {
   a_ls(4181721088, 30, 8);
   a_addi(SP, SP, 64, S0);
   e4(3596551104);
+}
+
+fn a_macos() {
+  // macOS with PIE: x27 is the ASLR slide, every static address gets it; the system is called through libSystem
+  let here: i64 = CN0;
+  e4(268435456 + 27);                  // adr x27, .
+  a_movi(S0, CBASE + here);
+  a3(3405774848, 27, 27, S0);          // sub x27, x27, x16
+  // LC_MAIN is called as main(argc, argv, envp, apple); hand a block like Linux makes to rt_start
+  a_addi(SP, SP, 0 - 32, S0);
+  AMR = SP; AMO = 0; a_ls(4177526784, 0, 8);
+  AMO = 8; a_ls(4177526784, 1, 8);
+  AMO = 16; a_ls(4177526784, 31, 8);
+  AMO = 24; a_ls(4177526784, 31, 8);
+  a_addi(0, SP, 0, S0);
+  a_call(GX[K_RT_START]);
+  e4(3558866944);                     // brk: rt_start never returns
+  while (CN0 & 15) != 0 { e4(3558866944); }
+  // rt_machine(n, p): call libSystem function n with the six arguments at p. The table in the data
+  // segment is bound by dyld before the start. Result in x15, as for every other system call.
+  // Like a Linux system call, this keeps x2-x14 and v0-v28, where values may live; C functions do not.
+  // The frame: x2-x14 and x30, then from 112 on the 29 vector registers.
+  SYSAD = CN0;
+  AMR = SP; AMO = 0; a_ls(4181721088, 15, 8);
+  AMO = 8; a_ls(4181721088, 16, 8);
+  a_addi(SP, SP, 0 - 576, S0);
+  AMR = SP;
+  var i: i64 = 2;
+  while i < 15 { AMO = (i - 2) * 8; a_ls(4177526784, i, 8); i = i + 1; }
+  AMO = 104; a_ls(4177526784, 30, 8);
+  i = 0;
+  while i < 29 { AMO = 112 + (i * 16); a_ls(1031798784, i, 16); i = i + 1; }
+  i = 0;
+  while i < 6 { AMR = 16; AMO = i * 8; a_ls(4181721088, i, 8); i = i + 1; }
+  a_adrp(16, DIMPTAB);
+  a_addi(16, 16, DIMPTAB & 4095, S0);
+  a3(2332033024 + (3 * 1024), 16, 16, 15);       // add x16, x16, x15, lsl #3
+  AMR = 16; AMO = 0; a_ls(4181721088, 16, 8);
+  a3(3594452992, 0, 16, 0);                       // blr x16
+  a_mov(15, 0);
+  AMR = SP;
+  i = 2;
+  while i < 15 { AMO = (i - 2) * 8; a_ls(4181721088, i, 8); i = i + 1; }
+  AMO = 104; a_ls(4181721088, 30, 8);
+  i = 0;
+  while i < 29 { AMO = 112 + (i * 16); a_ls(1035993088, i, 16); i = i + 1; }
+  a_addi(SP, SP, 576, S0);
+  e4(3596551104);                                 // ret
 }

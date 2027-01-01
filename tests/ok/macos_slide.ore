@@ -1,0 +1,14 @@
+//@tests/ok/macos_slide.ore
+// Static text reached through globals needs the ASLR slide as well as a literal used directly.
+struct Slide { name: [u8]@static, n: i64 }
+global SLIDE_NAMES: [[u8]@static: 2] = ["red", "blue"];
+global SLIDE_TITLE: [u8]@static = "tail";
+global SLIDE_G: Slide = Slide("global", 7);
+const SLIDE_WORD: [u8]@static = "const";
+fn main() -> i64 uses write {
+  print(SLIDE_NAMES[0]); print(" "); print(SLIDE_TITLE); print(" ");
+  print(SLIDE_G.name); print(" "); print_int(SLIDE_G.n); print(" ");
+  print(SLIDE_WORD); print(" "); print("literal"); print("\n");
+  return 0;
+}
+//= red tail global 7 const literal

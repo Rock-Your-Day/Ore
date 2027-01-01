@@ -66,3 +66,34 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: windows, path: windows }
       - run: python windows/elsewhere.py run windows
+  pack-macos:
+    name: Compiler for Apple Silicon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ./bootstrap.sh --hosts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: macos-compiler, path: build/orec-macos, retention-days: 1 }
+  macos:
+    name: A real Apple Silicon Mac
+    needs: pack-macos
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: macos-compiler, path: build }
+      - run: chmod +x build/orec-macos
+      - run: codesign --verify --strict build/orec-macos
+      - run: python3 tests/run.py "arm64 macos"
+      - run: python3 tests/macos.py
+      - run: ORE_HOSTS_SKIP="wasm wasi" OREC="$PWD/build/orec-macos" python3 tests/hosts.py
+      - name: The macOS compiler compiles itself to the same bytes
+        run: |
+          { echo "target arm64 macos;"; echo "const HEAP_BYTES: i64 = 65536;"; cat lib/rt.ore lib/bare.ore lib/wasi.ore lib/windows.ore lib/darwin.ore compiler/*.ore; } | ./build/orec-macos > /tmp/orec-native
+          chmod +x /tmp/orec-native
+          cmp /tmp/orec-native build/orec-macos
+          codesign --verify --strict /tmp/orec-native

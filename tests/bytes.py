@@ -14,6 +14,7 @@ if platform.machine() in ("aarch64", "arm64"):
     run["arm64 linux"] = []
     run["x86_avx2 linux"] = ["qemu-x86_64", "-cpu", "max"]
     run["x86_avx512 linux"] = ["qemu-x86_64", "-cpu", "max"]
+if sys.platform == "darwin": run["arm64 macos"] = []
 NS = [0, 1, 7, 8, 9, 15, 16, 17, 31, 33, 255, 1000]
 while len(NS) < N:
     NS.append(rnd.randrange(0, 1024))

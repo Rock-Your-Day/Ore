@@ -16,18 +16,26 @@ global ENTRY32: i64;       // code offset of the 32-bit PVH entry point
 fn bases() {
   IBASE = 4194304;
   if (ARCHV == 1) && (OSV == 1) { IBASE = 1075838976; }
+  if OSV == 4 { IBASE = 4294967296; }       // Mach-O executables start at 4 GB
   CBASE = IBASE + 4096;
   DBASE = IBASE + 16777216;
   if ARCHV == 4 { CBASE = 0; DBASE = 65536; }
 }
 fn staticlen() -> i64 { return (PBASE + PAYN) - DBASE; }     // all static memory, from DBASE on
 fn layout() {
-  BBASE = align(DBASE + DN, 4096);
+  if OSV == 4 {
+    DIMPTAB = DBASE + align(DN, 8);
+    DN = align(DN, 8) + 64;                 // 8 libSystem functions, filled in by dyld
+    BBASE = align(DBASE + DN, 16384);
+  }
+  else { BBASE = align(DBASE + DN, 4096); }
   STACK = 0;
   if OSV == 1 { STACK = 1114112; }          // 1 MB, and 64 KB for the stack of faults at its top
-  BEND = align(BBASE + BSSN, 4096) + STACK;
+  if OSV == 4 { BEND = align(BBASE + BSSN, 16384); }
+  else { BEND = align(BBASE + BSSN, 4096) + STACK; }
   if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
-  PBASE = align(BEND, 4096);
+  if OSV == 4 { PBASE = align(BEND, 16384); if align(PAYN, 16384) > 8000000 { P = NT - 1; fail(22); } }
+  else { PBASE = align(BEND, 4096); }
   if OSV == 3 { IDATA = PBASE; PBASE = IDATA + IDSIZE; }
   // the large ones come last, so that most addresses fit into an instruction
   var i: i64 = 0;
@@ -92,6 +100,7 @@ fn put_all(a: i64, n: i64) uses write {
     if a == 1 { w = write(1, sub(CODE, i, n - i)); }
     if a == 2 { w = write(1, sub(DATA, i, n - i)); }
     if a == 3 { w = write(1, sub(SPH, i, n - i)); }
+    if a == 4 { w = write(1, sub(DATA, i, n - i)); }
     if w <= 0 { exit(2); }
     i = i + w;
   }
@@ -118,11 +127,7 @@ fn main() -> i64 uses read, write {
   // the keyword list is lexed first, so keyword k gets name id k
   var n: i64 = 0;
   while n < KWLEN { SRC[n] = KW[n]; n = n + 1; }
-  var got: i64 = 1;
-  while got > 0 {
-    got = read(0, sub(SRC, n, (MAXSRC - 8) - n));
-    if got > 0 { n = n + got; }
-  }
+  n = mac_source();
   if n > (MAXSRC - 16) { failat(22, 0, 0, 1); }
   DN = 64;                 // AMX tile configuration lives at the start of the data segment
   DATA[0] = 1;
@@ -135,7 +140,7 @@ fn main() -> i64 uses read, write {
   LINE = 1;
   lex(KWLEN, n);
   LITN = DN;
-  DN = align(DN, 4096);
+  if (TV[1] == K_ARM64) && (TV[2] == K_MACOS) { DN = align(DN, 16384); } else { DN = align(DN, 4096); }
   tok(T_EOF, 0, n);
   packages(n);
   countnames();
@@ -153,7 +158,7 @@ fn main() -> i64 uses read, write {
   if ARCHV == 0 { MASKI = 65512; MASKS = 61480; MASKF = 65528; if VLV == 16 { MASKF = 4294967288; } if VLV == 4 { MASKF = 32760; } RSOME = 2; x_entry(); if VLV == 4 { x_soft(); } }
   else if ARCHV == 4 { MASKI = 4294967295; MASKS = MASKI; MASKF = MASKI; RSOME = 0 - 1; }
   else if ARCHV == 3 { MASKI = 1073741792; MASKS = 268174080; MASKF = 536870911; RSOME = 0 - 1; r_entry(); }
-  else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; RSOME = 0 - 1; a_entry(); }
+  else { MASKI = 536379388; MASKS = 536346624; MASKF = 536870911; RSOME = 0 - 1; if OSV == 4 { MASKI = MASKI - 134217728; MASKS = MASKS - 134217728; } a_entry(); }
   i = 0;
   while i < NW {
     let c0: i64 = NCX;
@@ -174,13 +179,17 @@ fn main() -> i64 uses read, write {
     if ARCHV == 0 { patch4(at, to - (at + 4)); } else if ARCHV == 3 { r_patch(at, to); } else { a_patchcall(at, to); }
     i = i + 1;
   }
-  let clen: i64 = align(CN0, 4096);
+  var clen: i64 = align(CN0, 4096);
+  if OSV == 4 { clen = align(CN0 + 4096, 16384) - 4096; }
   if OSV == 1 { finish_info(clen); }
-  let dlen: i64 = align(DN, 4096);
-  if OSV == 3 { w_header(clen, dlen); } else { header(clen, dlen); }
+  var dlen: i64 = align(DN, 4096);
+  if OSV == 4 { dlen = align(DN, 16384); }
+  if OSV == 4 { mac_prepare(clen, dlen); }
+  if OSV == 3 { w_header(clen, dlen); } else if OSV == 4 { mac_header(clen, dlen); } else { header(clen, dlen); }
   put_all(0, 4096);
   put_all(1, clen);
   put_all(2, dlen);
+  if OSV == 4 { mac_tail(); }
   if OSV == 3 { put_all(3, IDSIZE); }
   return 0;
 }

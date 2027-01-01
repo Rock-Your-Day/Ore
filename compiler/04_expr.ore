@@ -1090,7 +1090,7 @@ fn builtin(k: i64) {
     if k == K_HASH {
       eat(')');
       nogpu();
-      setv(Y_I64, hashparts(t, a, b, pure(O_LD, Y_I64, 0, kc(VA[GX[K_RT_SEED]]), 0 - 1, 0 - 1, 1)));
+      setv(Y_I64, hashparts(t, a, b, pure(O_LD, Y_I64, 0, kcs(VA[GX[K_RT_SEED]]), 0 - 1, 0 - 1, 1)));
       return;
     }
     eat(',');
@@ -1737,7 +1737,7 @@ fn prim() {
   else if k == T_FLT { setlit(1 == 0); P = P + 1; }
   else if k == T_STR {
     nogpu();
-    setv(mkty(Y_SLICE, Y_U8, RANY, 0), kc(DBASE + TV[P]));
+    setv(mkty(Y_SLICE, Y_U8, RANY, 0), kcs(DBASE + TV[P]));
     ES = kc(TX[P]);
     P = P + 1;
   }
@@ -1781,7 +1781,7 @@ fn prim() {
     else if (l >= 0) && no(f) { varref(l); }
     else if isbuiltin(n) { builtin(n); }
     else if GK[n] == G_CONST {
-      setv(GT[n], kc(GX[n]));
+      if YK[GT[n]] == Y_SLICE { setv(GT[n], kcs(GX[n])); } else { setv(GT[n], kc(GX[n])); }
       VC[ER] = cls(ET);
       if two(ET) { ES = kc(GL[n]); }
     }
@@ -1792,14 +1792,14 @@ fn prim() {
       internal(n, 'R', 'T');
       reached(g);
       nogpu();
-      if YK[VT[g]] == Y_TENSOR { setv(VT[g], kc(VA[g])); }
+      if YK[VT[g]] == Y_TENSOR { setv(VT[g], kcs(VA[g])); }
       else { globalplace(g); readplace(postfix(1)); }
     }
     else { P = P - 1; if l >= 0 { fail(43); } fail(2); }
   }
   readplace(postfix(0));
 }
-fn globalplace(g: i64) { AT = VT[g]; AB = kc(VA[g]); AX = 0 - 1; AS = 1; AD = 0; AR = 0; ALI = 0 - 1; }
+fn globalplace(g: i64) { AT = VT[g]; AB = kcs(VA[g]); AX = 0 - 1; AS = 1; AD = 0; AR = 0; ALI = 0 - 1; }
 
 // ---- operators ----
 fn iscmp(k: i64) -> bool {
