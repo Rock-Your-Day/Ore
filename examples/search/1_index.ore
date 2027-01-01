@@ -1,0 +1,135 @@
+// search, part 1: documents become sections, sections become words, and the index says where each word stands.
+use text, map, math, unicode, sort;
+const LONG: i64 = 3000;                  // a section of this many bytes ends at the next empty line
+
+// 'text' starts with the line that holds the title, if the section has one of its own
+struct Section@r { file: [u8]@r, title: [u8]@r, text: [u8]@r, line: i64, heading: i64 }
+// Word t stands at hits[starts[t]] to hits[starts[t + 1] - 1]; a hit is its section * 2^32 + its position there.
+struct Index@r { sections: [Section@r]@r, words: Map[[u8]@r, i64]@r, sorted: [[u8]@r]@r, starts: [i64]@r, hits: [i64]@r, sizes: [i64]@r, titles: [i64]@r, mean: f64 }
+
+// ---- words ----
+// For characters beyond ASCII: small letters without accents for Latin-1, small letters for Greek and Cyrillic.
+fn plain_letter(c: i64) -> i64 {
+  if (c >= 0xc0) && (c <= 0xff) {
+    let l: i64 = "aaaaaaaceeeeiiiidnooooo.ouuuuy..aaaaaaaceeeeiiiidnooooo.ouuuuy.y"[c - 0xc0];
+    if c == 0xde { return 0xfe; }
+    if l == '.' { return c; }
+    return l;
+  }
+  if ((c >= 0x391) && (c <= 0x3a9)) || ((c >= 0x410) && (c <= 0x42f)) { return c + 32; }
+  return c;
+}
+// scripts that are written without spaces: every character is a word
+fn stands_alone(c: i64) -> bool { return (((c >= 0x3040) && (c <= 0x30ff)) || ((c >= 0x3400) && (c <= 0x9fff))) || ((c >= 0xac00) && (c <= 0xd7af)); }
+// The next word of a text from span[1] on, in its plain form. Afterwards it is t[span[0]] to t[span[1] - 1].
+fn take_word[t, o, s](t: [u8]@t, out: list [u8]@o, span: [i64]@s, whole: bool) -> bool {
+  var i: i64 = span[1];
+  resize(out, 0);
+  while i < len(t) {
+    let c: i64 = char_at(t, i);
+    if c < 128 {                                                 // the short way for most characters of most texts
+      if (is_digit(c) || (((c | 32) >= 'a') && ((c | 32) <= 'z'))) || (c == '_') {
+        if len(out) == 0 { span[0] = i; }
+        push(out, lower(c));
+      } else if len(out) > 0 { break; }
+      i = i + 1;
+      continue;
+    }
+    let kind: i64 = char_kind(c);
+    let n: i64 = char_size(t, i);
+    if (kind != 1) && (kind != 2) { if len(out) > 0 { break; } i = i + n; continue; }
+    if len(out) == 0 { span[0] = i; } else if stands_alone(c) { break; }
+    add_utf8(out, plain_letter(c));
+    i = i + n;
+    if stands_alone(c) { break; }
+  }
+  span[1] = i;
+  if whole { drop_plural(out); }
+  return len(out) > 0;
+}
+// regions -> region, libraries -> library: one rule at most, for English
+fn drop_plural[o](w: list [u8]@o) {
+  let n: i64 = len(w);
+  if (n < 4) || (w[n - 1] != 's') { return; }
+  let a: i64 = w[n - 2]; let b: i64 = w[n - 3];
+  if (a == 'e') && (b == 'i') { if (w[n - 4] != 'e') && (w[n - 4] != 'a') { resize(w, n - 2); w[n - 3] = 'y'; } return; }
+  if a == 'e' { if (b != 'a') && ((b != 'e') && (b != 'o')) { resize(w, n - 1); } return; }
+  if (a != 'u') && (a != 's') { resize(w, n - 1); }
+}
+fn add_utf8[a](l: list [u8]@a, c: i64) {
+  if c < 0x80 { push(l, c); return; }
+  if c < 0x800 { push(l, 0xc0 | (c >> 6)); push(l, 0x80 | (c & 63)); return; }
+  if c < 0x10000 { push(l, 0xe0 | (c >> 12)); } else { push(l, 0xf0 | (c >> 18)); push(l, 0x80 | ((c >> 12) & 63)); }
+  push(l, 0x80 | ((c >> 6) & 63)); push(l, 0x80 | (c & 63));
+}
+
+// ---- sections ----
+fn heading_level[l](line: [u8]@l) -> i64 {
+  var n: i64 = 0;
+  while (n < len(line)) && (line[n] == '#') { n = n + 1; }
+  if ((n < 1) || (n > 6)) || ((n >= len(line)) || (line[n] != ' ')) { return 0; }
+  return n;
+}
+// Cuts a document at its Markdown headings and, where a section gets long, at empty lines. The title of a section is the
+// headings above it: "Memory > Structs".
+fn add_sections(r: region, to: list [Section@r]@r, file: [u8]@r, text: [u8]@r) {
+  let above: [[u8]@r]@r = new(r, [[u8]@r], 7);
+  var start: i64 = 0; var first: i64 = 1; var heading: i64 = 0;       // the section that is being collected
+  var title: [u8]@r = "";
+  var line: i64 = 1; var at: i64 = 0; var code: bool = false;
+  while at <= len(text) {
+    var e: i64 = find_byte(text, '\n', at);
+    if e < 0 { e = len(text); }
+    let l: [u8]@r = chomp(part(text, at, e));
+    if starts(l, "```") { code = !code; }
+    var level: i64 = 0;
+    if !code { level = heading_level(l); }
+    let long: bool = ((at - start) >= LONG) && ((len(l) == 0) && !code);
+    if (level > 0) || (long || (at == len(text))) {
+      if len(trim(part(text, start, at))) > 0 { push(to, Section(file, title, part(text, start, at), first, heading)); }
+      start = at; first = line; heading = 0;
+    }
+    if level > 0 {
+      above[level] = trim(part(l, level, len(l))); heading = len(l);
+      for k in level + 1..7 { above[k] = ""; }
+      let t: list [u8]@r = new(r, list [u8]);
+      for k in 1..7 { if len(above[k]) > 0 { if len(t) > 0 { append(t, " > "); } append(t, above[k]); } }
+      title = flat(t);
+    }
+    if e == len(text) { if at == e { break; } at = e; line = line + 1; continue; }
+    at = e + 1; line = line + 1;
+  }
+}
+
+// ---- the index ----
+fn build_index(r: region, sections: [Section@r]@r) -> Index@r {
+  let words_: Map[[u8]@r, i64]@r = new_map[[u8]@r, i64](r);
+  let sizes: [i64]@r = new(r, [i64], len(sections)); let titles: [i64]@r = new(r, [i64], len(sections));
+  let counts: list [i64]@r = new(r, list [i64]);
+  let found: list [i64]@r = new(r, list [i64]);          // the number of every word of every section
+  var total: i64 = 0;
+  region w {
+    let word: list [u8]@w = new(w, list [u8]); let span: [i64]@w = new(w, [i64], 2);
+    for s in 0..len(sections) {
+      span[1] = 0;
+      while take_word(sections[s].text, word, span, true) {
+        var t: i64 = size(words_);
+        match get(words_, flat(word)) { Some(known) { t = known; } None { put(words_, copied(r, flat(word)), t); push(counts, 0); } }
+        counts[t] = counts[t] + 1;
+        push(found, t);
+        if span[0] < sections[s].heading { titles[s] = titles[s] + 1; }
+        sizes[s] = sizes[s] + 1;
+      }
+      total = total + sizes[s];
+    }
+  }
+  let starts_: [i64]@r = new(r, [i64], size(words_) + 1);
+  for t in 0..size(words_) { starts_[t + 1] = starts_[t] + counts[t]; counts[t] = starts_[t]; }
+  let hits: [i64]@r = new(r, [i64], len(found));
+  var i: i64 = 0;
+  for s in 0..len(sections) { for p in 0..sizes[s] { let t: i64 = found[i]; hits[counts[t]] = (s << 32) | p; counts[t] = counts[t] + 1; i = i + 1; } }
+  let sorted: [[u8]@r]@r = new(r, [[u8]@r], size(words_));
+  for t in 0..len(sorted) { sorted[t] = key_at(words_, t); }
+  sort(sorted, text_before);
+  return Index(sections, words_, sorted, starts_, hits, sizes, titles, f64(total) / f64(max(len(sections), 1)));
+}

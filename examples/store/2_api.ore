@@ -43,32 +43,6 @@ fn allowed[h, t](head: [u8]@h, token: [u8]@t) -> bool {
   if !starts(given, "Bearer ") || (len(given) != (len(token) + 7)) { return false; }
   return same_secret(part(given, 7, len(given)), token);
 }
-fn hex_digit(c: i64) -> i64 {
-  if is_digit(c) { return c - '0'; }
-  let l: i64 = c | 32;
-  if (l >= 'a') && (l <= 'f') { return l - 87; }
-  return -1;
-}
-// A percent-encoded text as it was before; None if it is not one.
-fn decoded[t](r: region, t: [u8]@t) -> Option[[u8]@r]@r {
-  let o: list [u8]@r = new(r, list [u8]);
-  var i: i64 = 0;
-  while i < len(t) {
-    if t[i] != '%' { push(o, t[i]); i = i + 1; continue; }
-    if (i + 2) >= len(t) { return Option.None; }
-    let a: i64 = hex_digit(t[i + 1]); let b: i64 = hex_digit(t[i + 2]);
-    if (a < 0) || (b < 0) { return Option.None; }
-    push(o, (a * 16) + b);
-    i = i + 3;
-  }
-  return Option.Some(flat(o));
-}
-// The decoded value of NAME=VALUE in a query such as a=1&b=2, or "" if there is none.
-fn parameter[q](r: region, query: [u8]@q, name: [u8]@static) -> Option[[u8]@r]@r {
-  let l: list [[u8]@q]@r = split(r, query, '&');
-  for i in 0..len(l) { if starts(l[i], name) && ((len(l[i]) > len(name)) && (l[i][len(name)] == '=')) { return decoded(r, part(l[i], len(name) + 1, len(l[i]))); } }
-  return Option.Some("");
-}
 fn good_text[k](key: [u8]@k) -> bool {
   var i: i64 = 0;
   while i < len(key) { let c: i64 = char_at(key, i); if (c < 32) || (c == 127) { return false; } i = i + char_size(key, i); }
@@ -101,7 +75,7 @@ fn change[s, a, b](r: region, to: stream@s, app: App@a, status: i64, body: [u8]@
 
 fn on_key[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
   var key: [u8]@r = "";
-  match decoded(r, part(q.path, 4, len(q.path))) { Some(k) { key = k; } None { } }
+  match url_decoded(r, part(q.path, 4, len(q.path))) { Some(k) { key = k; } None { } }
   if !good_key(key) { return refuse(r, to, 400, "a key has 1 to 512 bytes of UTF-8 without control characters, percent-encoded", q.keep); }
   let now: i64 = version_of(app.store, key);
   let head: bool = equal(q.method, "HEAD");
@@ -170,9 +144,9 @@ fn on_batch[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool 
 fn text_after[a, b](x: [u8]@a, y: [u8]@b) -> bool { return compare(x, y) > 0; }
 fn on_keys[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool {
   var prefix: [u8]@r = ""; var after: [u8]@r = ""; var limit: i64 = 100;
-  match parameter(r, q.query, "limit") { Some(t) { if len(t) > 0 { limit = int_or(t, 0); } } None { limit = 0; } }
-  match parameter(r, q.query, "prefix") { Some(t) { prefix = t; } None { limit = 0; } }
-  match parameter(r, q.query, "after") { Some(t) { after = t; } None { limit = 0; } }
+  match query_value(r, q.query, "limit") { Some(t) { if len(t) > 0 { limit = int_or(t, 0); } } None { limit = 0; } }
+  match query_value(r, q.query, "prefix") { Some(t) { prefix = t; } None { limit = 0; } }
+  match query_value(r, q.query, "after") { Some(t) { after = t; } None { limit = 0; } }
   if (limit < 1) || (limit > 1000) { return refuse(r, to, 400, "the query is prefix=TEXT&after=KEY&limit=1 to 1000, percent-encoded", q.keep); }
   // the smallest keys so far, the largest of them on top; one more than asked for, to know whether there are more
   let best: list [[u8]@a]@r = new(r, list [[u8]@a]);

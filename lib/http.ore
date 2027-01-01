@@ -83,6 +83,39 @@ fn parse_request[r](t: [u8]@r) -> Request@r {
   if q < 0 { q = len(full); }
   return Request(part(l, 0, a), part(full, 0, q), part(full, q + 1, len(full)), head, part(t, e + 4, len(t)), keep);
 }
+// A percent-encoded piece of a path as it was before: "a%20b" -> "a b". None if it is not well formed.
+fn url_decoded[t](r: region, t: [u8]@t) -> Option[[u8]@r]@r { return url_bytes(r, t, false); }
+// The value of 'name' in a query such as "q=two+words&page=2"; "" if it is not there, None if it is not well formed.
+fn query_value[q, n](r: region, query: [u8]@q, name: [u8]@n) -> Option[[u8]@r]@r {
+  var at: i64 = 0;
+  while at < len(query) {
+    var e: i64 = find_byte(query, '&', at);
+    if e < 0 { e = len(query); }
+    let pair: [u8]@q = part(query, at, e);
+    if (starts(pair, name) && (len(pair) > len(name))) && (pair[len(name)] == '=') { return url_bytes(r, part(pair, len(name) + 1, len(pair)), true); }
+    at = e + 1;
+  }
+  return Option.Some("");
+}
+fn url_bytes[t](r: region, t: [u8]@t, plus: bool) -> Option[[u8]@r]@r {
+  let o: list [u8]@r = new(r, list [u8]);
+  var i: i64 = 0;
+  while i < len(t) {
+    if t[i] != '%' { if plus && (t[i] == '+') { push(o, ' '); } else { push(o, t[i]); } i = i + 1; continue; }
+    if (i + 2) >= len(t) { return Option.None; }
+    let a: i64 = url_digit(t[i + 1]); let b: i64 = url_digit(t[i + 2]);
+    if (a < 0) || (b < 0) { return Option.None; }
+    push(o, (a * 16) + b);
+    i = i + 3;
+  }
+  return Option.Some(flat(o));
+}
+fn url_digit(c: i64) -> i64 {
+  if (c >= '0') && (c <= '9') { return c - '0'; }
+  let l: i64 = c | 32;
+  if (l >= 'a') && (l <= 'f') { return l - 87; }
+  return -1;
+}
 fn status_text(code: i64) -> [u8]@static {
   match code {
     200 { return "200 OK"; } 201 { return "201 Created"; } 202 { return "202 Accepted"; } 204 { return "204 No Content"; }

@@ -446,7 +446,9 @@ fn server() uses net, clock {
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
 `fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; a request must arrive within `seconds`, also if it comes one byte at a time; after 20 ms it ends a connection that is busy if others wait; `Request` has `method path query head body keep`;
-`add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
+`add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. `q.path` and `q.query` are as they were sent:
+`url_decoded(r, text)` and `query_value(r, q.query, "name")` give `Option[[u8]@r]@r` without the percent signs, `None` if they
+are not well formed and `Some("")` if the query has no such name. See `examples/http.ore` and `examples/store`.
 
 `use http_client` has the other direction, one request per call:
 ```ore
