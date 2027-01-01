@@ -199,7 +199,9 @@ def callee():
             with x.wrap_socket(socket.create_connection(l.getsockname(), 8), server_hostname="localhost") as s:
                 s.sendall(b"GET /3000 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 while d := s.recv(65536): o += d
-            return None if o.endswith(want(3000)) else ("wrong", i, at, o[:80])
+            # A clean end with nothing is right too: a damaged length leaves Ore waiting for bytes that never come, and
+            # after its time limit it closes without having given out anything. A part of the answer is not.
+            return None if o == b"" or o.endswith(want(3000)) else ("wrong", i, at, o[:80])
         except TimeoutError: return ("hang", i, at)
         except (ssl.SSLError, OSError): return None if o == b"" or o.startswith(b"HTTP/1.1 200") else ("wrong", i, at, o[:80])
         finally: l.close()
