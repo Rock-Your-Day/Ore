@@ -1,5 +1,23 @@
 # Examples
 
+## Bigger programs
+
+Each is a folder with a few numbered files and a README that explains them.
+
+| Program | What it does | What it shows | Tested by |
+|---|---|---|---|
+| [query](query/README.md) | SQL on CSV files: `where`, `join`, `group by`, `order by` and more | a parser and planner; work on large data on every core | `tests/apps/query.py`, against SQLite |
+| [store](store/README.md) | a database for keys and values with a web API | files that survive a crash at any byte, checksums, changes that happen as a whole or not at all | `tests/apps/store.py`, with crashes and damaged files |
+| [search](search/README.md) | full-text search over text and Markdown, as a command, a web page and JSON | an index that all cores read at once; text in many scripts; a web page that is safe with any content | `tests/apps/search.py`, against the same search in Python |
+| [agent](agent/README.md) | an assistant that answers from your files, with any model server | an approved package, and limits that hold whatever a model says | `tests/apps/agent.py`, with a model that misbehaves |
+| [gateway](gateway/README.md) | one HTTPS address in front of several servers | a configuration that is checked, failover, and what a proxy must not let through | `tests/apps/gateway.py`, with servers that misbehave |
+
+```
+tools/ore build -H 4000000000 -o store examples/store/*.ore       # all files of a folder; -H: the most memory it may use, in bytes
+```
+
+## Small programs
+
 Each file is one whole program. The first lines of each say how to call it.
 
 | Program | What it does | Tested by |
@@ -22,7 +40,8 @@ tools/ore build -t "arm64 linux" -o sites examples/sites.ore      # for another 
 
 Programs that use files or the network run on Linux and on Apple Silicon Macs; `http.ore` and `fetch.ore` also run on the other
 systems that `docs/SPEC.md` lists for `use net`. HTTPS to any web server (`get.ore`, `sites.ore`) needs Linux so far, for the
-date: on a Mac, run those two in a Linux container. On a Mac `notes.ore` cannot limit itself to its directory, and says so.
+date, and so does `agent` with a model server on another machine: on a Mac, run those in a Linux container. On a Mac `notes.ore` and the bigger programs cannot limit
+themselves to their files and ports, and say so, and servers answer one connection at a time.
 
 Each binary contains everything it needs: copy it to a Linux machine of the same processor and start it.
 
@@ -56,7 +75,7 @@ curl -H "Authorization: Bearer $(cat token)" -X DELETE http://127.0.0.1:8080/not
 ```
 
 - Every request needs the token. The server listens on this machine only and speaks plain HTTP: to reach it from elsewhere,
-  put a TLS server in front of it.
+  put [gateway](gateway/README.md) in front of it.
 - `data/notes.json` is replaced in one step on every change, and a file that the program cannot read as its own is never
   written over.
 - It answers one connection at a time, and reads and writes the whole file for each request. That suits up to the 1000

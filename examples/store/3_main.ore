@@ -46,15 +46,16 @@ fn main() -> i64 uses read, write, file, net, clock {
         if limit_files(dir, dir) != 0 { log("note: this system cannot limit the program to the directory\n"); }
         let _: i64 = limit_ports("", "");
         var first: bool = true;
+        var anew: bool = false;               // the disk reported an error: what it has of the file is not certain
         var full: bool = false;               // there was no room for a new file; what is there can still be read
         while true {
           region g {                          // all memory of one opening of the store is given back before the next
             let s: Store@g = open_store(g, dir);
             if len(s.what) > 0 { log("store: "); log(s.what); log("\n"); exit(1); }
             if s.n[TORN] > 0 { log("store: cutting off "); log_int(s.n[TORN]); log(" bytes of a change that was interrupted\n"); }
-            if wants_compact(s) && !full {
+            if (anew || wants_compact(s)) && !full {
               let e: i64 = compact(s);
-              full = e != 0;
+              full = e != 0; anew = false;
               if e != 0 { log("store: cannot write a new file: error "); log_int(e); log("\n"); }
               continue;
             }
@@ -63,7 +64,7 @@ fn main() -> i64 uses read, write, file, net, clock {
               print("store on http://127.0.0.1:"); print_int(local_port(door)); print("/ with "); print_int(size(s.index)); print(" keys\n");
             }
             serve(door, App(s, copied(g, token)), full);
-            full = false;
+            full = false; anew = s.n[AGAIN] == 2;
           }
         }
       }

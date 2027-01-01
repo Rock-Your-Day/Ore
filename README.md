@@ -125,8 +125,18 @@ The language is described in [docs/SPEC.md](docs/SPEC.md), short enough to give 
 
 ## Programs you can run
 
-Whole programs in [examples/](examples/README.md), each one file. On a Mac all but `get.ore` and `sites.ore` work; those two call
-any web server over HTTPS, which so far needs Linux.
+Whole programs in [examples/](examples/README.md). The bigger ones are folders of a few files, each with a README:
+
+| Program | What it does |
+|---|---|
+| [query](examples/query/README.md) | SQL on CSV files, on every core: joins, groups and sorting over 5 million rows (213 MB) in 0.9 seconds |
+| [store](examples/store/README.md) | a database for keys and values with a web API. What it confirmed is there after a crash |
+| [search](examples/search/README.md) | full-text search over text and Markdown, as a command, a web page and JSON |
+| [agent](examples/agent/README.md) | an AI assistant that reads, searches, calculates and writes, within limits that do not depend on the model |
+| [gateway](examples/gateway/README.md) | one HTTPS address in front of several servers, with tokens, and without those that are down |
+
+They fit together: the gateway makes the others reachable over HTTPS, and the agent talks to the [server for open models](llm/README.md).
+The smaller ones are one file each:
 
 | Program | What it does |
 |---|---|
@@ -135,6 +145,9 @@ any web server over HTTPS, which so far needs Linux.
 | [notes.ore](examples/notes.ore) | a small web API that keeps notes in a file, behind a token |
 | [get.ore](examples/get.ore) | fetches a page from any web server over HTTPS: 17 lines |
 | [fetch.ore](examples/fetch.ore) | fetches a page, over HTTPS from a server whose key you know |
+
+On a Mac all work but `get.ore` and `sites.ore`, which call any web server over HTTPS; so does the agent if its model is not on
+the same machine. That needs Linux so far.
 
 ## What makes it different
 

@@ -52,7 +52,7 @@ g = Gate(config); by = lambda r: (r[0], json.loads(r[2])["by"], json.loads(r[2])
 
 # ---- routes and what goes through ----
 got = [by(g.ask("GET", p)) for p in ("/", "/x/y?q=1&r=%20", "/api", "/api/", "/api/x?y", "/api/v2/z", "/api/v2", "/apiary")]
-check("the longest path decides; 'strip' takes it away", got == [(200, "a", "/"), (200, "a", "/x/y?q=1&r=%20"), (200, "a", "/api"), (200, "b", "/"), (200, "b", "/x?y"), (200, "c", "/api/v2/z"), (200, "b", "/v2"), (200, "a", "/apiary")], got)
+check("the longest path decides; 'strip' takes it away", got == [(200, "a", "/"), (200, "a", "/x/y?q=1&r=%20"), (200, "b", "/"), (200, "b", "/"), (200, "b", "/x?y"), (200, "c", "/api/v2/z"), (200, "c", "/api/v2"), (200, "a", "/apiary")], got)
 wrong = []
 for i in range(60):
     m = rnd.choice(["POST", "PUT", "PATCH", "DELETE"]); body = rnd.randbytes(rnd.choice([0, 1, 1000, 16384, 300000])); s, h, out = g.ask(m, "/x", body); seen = a.seen[-1]
@@ -80,14 +80,28 @@ conn.close(); check("30 requests on one connection", got == [f"/{i}" for i in ra
 
 # ---- what must not go through ----
 before = [len(x.seen) for x in (a, b, c, d)]
-paths = ("/api/../closed/x", "/x/..", "/./x", "/api/%2e%2e/closed/", "/api/.%2E/closed/", "/api/..%2fclosed/", "/api/%2e%2e%2fclosed/", "/api/..\\closed/", "/api/..%5cclosed/", "/%00", "/%", "/%zz", "/x/.")
+paths = ("/api/../closed/x", "/x/..", "/./x", "/api/%2e%2e/closed/", "/api/.%2E/closed/", "/api/..%2fclosed/", "/api/%2e%2e%2fclosed/", "/api/..\\closed/", "/api/..%5cclosed/", "/%00", "/%", "/%zz", "/x/.", "/x/..;/closed/", "/x/.;a=b/y", "/x#/../closed/", "//closed/x", "/%63losed/x", "/closed%2Fx", "/closed;a/x", "/\\closed/x", "/;a/closed/x", "/%2fclosed", "/%5cclosed/", "/x//../closed/", "/api/v2;/x")
 got = [g.ask("GET", p)[0] for p in paths]; check("paths that could lead out of a route: 400", got == [400] * len(paths), list(zip(paths, got)))
-check("names with dots are fine", [g.ask("GET", p)[0] for p in ("/..x", "/x..", "/.well-known/x", "/a...b", "/%2e%2ex", "/a%2Fb")] == [200] * 6 and a.seen[-1][1] == "/a%2Fb"); before[0] += 6
+check("names with dots are fine", [g.ask("GET", p)[0] for p in ("/..x", "/x..", "/.well-known/x", "/a...b", "/%2e%2ex", "/a//b;c=d", "/a%2Fb")] == [200] * 7 and a.seen[-1][1] == "/a%2Fb"); before[0] += 7
 check("a body that is too big: 413", g.ask("POST", "/", b"x" * 1000001)[0] == 413)
 auth = lambda t: {"Authorization": t}
 got = [g.ask("GET", "/closed/x", head=h)[0] for h in ({}, auth(token), auth("Bearer " + token[:-1]), auth("Bearer " + token + "x"), auth("Basic " + token), auth("Bearer " + "x" * len(token)))]; check("a route with a token: 401 without it", got == [401] * 6, got)
 check("nothing of all that reached a server", [len(x.seen) for x in (a, b, c, d)] == before, before)
 s, h, out = g.ask("GET", "/closed/x", head=auth("Bearer " + token)); check("with the token it goes through, without the token", s == 200 and d.seen[-1][1] == "/x" and "Authorization" not in d.seen[-1][2])
+# a token for a part of a server whose other parts are open: no spelling of the path gets around it
+part = Gate({"port": 0, "log": False, "routes": [{"path": "/", "to": [d.at]}, {"path": "/admin/", "to": [d.at], "token_file": "token"}]}, "part.json"); d.seen.clear(); got = {}
+from urllib.parse import unquote
+pieces = ["/", "//", "/", "\\", "%2f", "%2F", "%5c", ";x", ";", ".", "%2e", "..", "%2e%2e", "a", "%61", "%41", "x", "?", "#", "%3b", "%23", "%25", "%252e", "admin", "admin", "/admin", "/admin/", "%61dmin", "adm%69n", "/admi", "n/"]
+for i in range(1500): p = "/" + "".join(rnd.choices(pieces, k=rnd.randint(1, 5))); got[part.ask("GET", p)[0]] = got.get(part.ask("GET", p)[0], 0) + 1
+def generous(p):
+    """the path as a server would see it that does everything one server or another is known to do"""
+    p = unquote(p.split("?")[0].split("#")[0]).replace("\\", "/"); out = []
+    for s in p.split("/"):
+        s = s.split(";")[0]
+        if s == "..": out = out[:-1]
+        elif s not in ("", "."): out.append(s)
+    return out
+check("a token for a part of a server: no spelling of its path gets around it", got.get(200, 0) > 100 and got.get(401, 0) > 10 and got.get(400, 0) > 100 and not [x[1] for x in d.seen if generous(x[1])[:1] == ["admin"]], (got, [x[1] for x in d.seen if generous(x[1])[:1] == ["admin"]][:5])); part.stop()
 plain = Gate({"port": 0, "routes": [{"path": "/api/", "to": [b.at]}]}, "plain.json"); check("a path without a route: 404", plain.ask("GET", "/x")[0] == 404 and plain.ask("GET", "/api/")[0] == 200 and b.seen[-1][2]["X-Forwarded-Proto"] == "http")
 n = len(b.seen); wrong = []
 for text in ("GET /api/ HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "POST /api/ HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello", "POST /api/ HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "GET /api/ HTTP/1.1\r\nHost: x\r\n X: folded\r\n\r\n", "GET /api/ HTTP/1.1\r\nHost: x\r\nX : space\r\n\r\n", "POST /api/ HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\nhello", "GET http://other/api/ HTTP/1.1\r\nHost: x\r\n\r\n", "TRACE /api/ HTTP/1.1\r\nHost: x\r\n\r\n", "GET /api/ HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi", "GET /api/x\x01y HTTP/1.1\r\nHost: x\r\n\r\n"):
@@ -128,7 +142,7 @@ store = build("store", None, "-H", "1000000000"); search = build("search", None,
 one = subprocess.Popen([store, "0", T + "/data", T + "/key"], stdout=subprocess.PIPE, text=True); other = subprocess.Popen([search, "0", T + "/doc.md"], stdout=subprocess.PIPE, text=True); ports = [x.stdout.readline().split(":")[2].split("/")[0] for x in (one, other)]
 g = Gate({"port": 0, "certificate": "server.pem", "log": False, "routes": [{"path": "/store/", "to": ["127.0.0.1:" + ports[0]], "strip": True}, {"path": "/", "to": ["localhost:" + ports[1]]}]}, "real.json"); H = auth("Bearer " + key); body = rnd.randbytes(500000)
 check("store over HTTPS", g.ask("PUT", "/store/kv/a%2Fb", body, H)[0] == 201 and g.ask("GET", "/store/kv/a%2Fb", head=H)[2] == body and g.ask("PUT", "/store/kv/a%2Fb", b"", {**H, "If-Match": '"9"'})[0] == 412 and g.ask("GET", "/store/stats")[0] == 401)
-s, h, out = g.ask("GET", "/?q=zebra"); check("search over HTTPS, with its page and its rules for the browser", s == 200 and b"<mark>zebra</mark>" in out and "default-src 'none'" in h["Content-Security-Policy"] and h.get_all("X-Content-Type-Options") == ["nosniff"]); check("no log if none is wanted", len(g.log()) == 2, g.log())
+s, h, out = g.ask("GET", "/?q=zebra"); check("search over HTTPS, with its page and its rules for the browser", s == 200 and b"<mark>zebra</mark>" in out and "default-src 'none'" in h["Content-Security-Policy"] and h.get_all("X-Content-Type-Options") == ["nosniff"]); check("no log if none is wanted", [l for l in g.log() if l and not l.startswith(("note:", "gateway on"))] == [], g.log())
 g.stop(); [x.kill() for x in (one, other)]
 
 # ---- the configuration ----

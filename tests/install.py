@@ -27,9 +27,10 @@ for name in ("basics", "match", "parallel", "structs", "sorting", "generics"):
     want = "".join(l[4:] + "\n" for l in open(src).read().splitlines() if l.startswith("//= "))
     r = run(ore, "run", src, cwd=T, stdin=subprocess.DEVNULL)
     check(f"compiles and runs {name}.ore", want and r.stdout == want, (r.returncode, r.stdout, r.stderr))
+examples = [[e] for e in sorted(glob.glob(home + "/examples/*.ore"))] + [sorted(glob.glob(d + "*.ore")) for d in sorted(glob.glob(home + "/examples/*/"))]
 for target in ("x86_avx2 linux", "arm64 linux"):
-    failed = [e for e in sorted(glob.glob(home + "/examples/*.ore")) if run(ore, "build", "-t", target, "-o", T + "/built", e).returncode]
-    check(f"every example builds for {target} with the packaged libraries", not failed and len(glob.glob(home + "/examples/*.ore")) > 3, failed)
+    failed = [e[0] for e in examples if run(ore, "build", "-t", target, "-o", T + "/built", *e).returncode]
+    check(f"every example builds for {target} with the packaged libraries", not failed and len(examples) > 8, failed)
 def read(path): return open(path, "rb").read()
 def write(path, text): open(path, "w").write(text)
 def tree(top): return {os.path.relpath(os.path.join(d, f), top): (read(os.path.join(d, f)), os.stat(os.path.join(d, f)).st_mode) for d, _, names in os.walk(top) for f in names}

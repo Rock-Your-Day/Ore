@@ -19,7 +19,7 @@ const AT_END: i64 = 0;                   // size of the file
 const VERSION: i64 = 1;                  // of the last change
 const LIVE: i64 = 2;                     // bytes in the file that are still needed
 const TORN: i64 = 3;                     // bytes at the end that belong to no whole frame
-const AGAIN: i64 = 4;                    // 1: read the file again before anything else
+const AGAIN: i64 = 4;                    // 1: read the file again before anything else; 2: and write a new one
 const NUMBERS: i64 = 5;
 
 fn add_bytes[l](l: list [u8]@l, v: i64, size: i64) { for i in 0..size { push(l, v >> (8 * i)); } }
@@ -136,24 +136,25 @@ fn sync_dir[d](dir: [u8]@d) uses file {
   drop(f);
 }
 // Writes one change and waits for the disk. Returns its version, or an error; then the store must be opened again, as
-// part of the change may be in the file.
+// part of the change may be in the file. After an error of the disk the file is also written anew: Linux then still shows
+// data that never got there, and a later sync says nothing about it.
 fn write_change[s, b](s: Store@s, body: [u8]@b) -> i64 uses file {
   let version: i64 = s.n[VERSION] + 1;
-  if s.n[TORN] > 0 { s.n[AGAIN] = 1; return -5; }         // nothing can be added behind half a frame
-  var e: i64 = 0;
+  if s.n[TORN] > 0 { s.n[AGAIN] = 2; return -5; }         // nothing can be added behind half a frame
+  var e: i64 = 0; var others: bool = false;
   region w {
     let out: list [u8]@w = new(w, list [u8]);
     add_frame(out, version, body);
     let f: own stream = open_append(s.file);
     borrow p: stream@b = f {
       e = stream_error(p);
-      if (e == 0) && (file_size(p) != s.n[AT_END]) { e = -11; }        // another program wrote to the file
+      if (e == 0) && (file_size(p) != s.n[AT_END]) { e = -11; others = true; }        // another program wrote to the file
       if e == 0 { e = send_all(p, out); }
       if e == 0 { e = sync(p); }
     }
     drop(f);
   }
-  if e < 0 { s.n[AGAIN] = 1; return e; }
+  if e < 0 { s.n[AGAIN] = 2 - i64(others); return e; }
   if s.n[AT_END] == 0 { sync_dir(s.dir); }
   apply(s, body, s.n[AT_END] + FRAME_HEAD, version);
   s.n[AT_END] = s.n[AT_END] + FRAME_HEAD + len(body);

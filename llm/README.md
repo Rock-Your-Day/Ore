@@ -44,7 +44,7 @@ hardware support emulates every instruction, so use a small model there.
 ## Limits
 
 - One answer at a time, made on all cores; other requests wait in line.
-- No password or API key. Put a server that checks who is asking in front of it if others can reach it.
+- No password or API key. Put a server that checks who is asking in front of it if others can reach it, such as [gateway](../examples/gateway/README.md).
 - Only on processors: no GPU.
 
 ## Speed

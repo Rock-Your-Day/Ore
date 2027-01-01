@@ -30,7 +30,7 @@ That is [store](../store/README.md), a [model server](../../llm/README.md) on tw
 | `certificate` | a PEM file with key and certificate, made as in the [model server's README](../../llm/README.md). Without it: plain HTTP |
 | `limit` | most bytes in the body of a request, 8 MB if not given |
 | `log` | `false`: no line per request |
-| `path` of a route | starts and ends with `/`. The longest one that fits decides |
+| `path` of a route | starts and ends with `/`. The longest one that fits decides, and `/store` belongs to `/store/` |
 | `to` | servers, `HOST:PORT`. They take turns |
 | `strip` | `true`: the server gets `/store/kv/x` as `/kv/x` |
 | `token_file` | a file with a token of 16 characters or more. A request then needs `Authorization: Bearer TOKEN`; the server does not get to see it |
@@ -42,7 +42,8 @@ A misspelt field is an error, not ignored.
 
 - **Servers that are gone** are noticed when they refuse a connection, and left alone for two seconds while the others do the work.
   If a server breaks off in the middle, a `GET` goes to the next one. Anything else may have been done already, so it is not sent twice: the answer is 502, or 504 if it took too long.
-- **Paths that could lead out of a route** are refused, as `..`, `%2e%2e`, `..%2f` and `..\`: the server behind might see them as another path than the gateway did.
+- **Paths that could be read in two ways** are refused: with `..` or `%2e%2e` in them, or `//admin/`, `/%61dmin/` and
+  `/admin;x/` if there is a route for `/admin/`. So a token can protect a part of a server whose other parts are open. One thing to know: the server behind must tell capital and small letters apart.
 - **Requests and answers are written anew** and not copied, so nothing that two servers could read differently gets through
   (HTTP request smuggling). Headers of a single connection end here.
 - **`X-Forwarded-Host` and `X-Forwarded-Proto`** come from the gateway only; what a caller claims in such headers is dropped.

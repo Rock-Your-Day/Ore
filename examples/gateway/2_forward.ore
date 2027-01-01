@@ -19,29 +19,37 @@ fn way_of[g](w: region, g: Gate@g, core: i64) -> Way@w {
   return Way(flat(routes), g.secure, g.log_, new(w, [i64], g.backends), turn);
 }
 
-// A path as the backend will understand it must not lead out of the route: no "." and "..", also not as %2e, %2f or "\".
-fn path_safe[p](path: [u8]@p) -> bool {
-  region r {
-    match url_decoded(r, path) {
-      None { return false; }
-      Some(t) {
-        var from: i64 = 0;
-        for i in 0..len(t) + 1 {
-          if i < len(t) { if t[i] == 0 { return false; } if (t[i] != '/') && (t[i] != '\\') { continue; } }
-          let n: i64 = i - from;
-          if ((n == 1) && (t[from] == '.')) || ((n == 2) && ((t[from] == '.') && (t[from + 1] == '.'))) { return false; }
-          from = i + 1;
-        }
-        return true;
+// A path as a server may understand it that is more generous than this one: without percent signs, with "\" as "/", "//" as
+// one, and nothing between ";" and the next "/". None if a part of it is "." or "..", or if it is not a path at all.
+fn plain_path[p](r: region, path: [u8]@p) -> Option[[u8]@r]@r {
+  if find_byte(path, '#', 0) >= 0 { return Option.None; }
+  match url_decoded(r, path) {
+    None { return Option.None; }
+    Some(t) {
+      let o: list [u8]@r = new(r, list [u8]);
+      var from: i64 = 0; var skip: bool = false;                       // where the current part starts in 'o'
+      for i in 0..len(t) + 1 {
+        var c: i64 = '/';
+        if i < len(t) { c = t[i]; }
+        if c == 0 { return Option.None; }
+        if c == '\\' { c = '/'; }
+        if c == ';' { skip = true; }
+        if c != '/' { if !skip { push(o, c); } continue; }
+        let n: i64 = len(o) - from;
+        if ((n == 1) && (o[from] == '.')) || ((n == 2) && ((o[from] == '.') && (o[from + 1] == '.'))) { return Option.None; }
+        if (i < len(t)) && ((n > 0) || (len(o) == 0)) { push(o, '/'); }
+        from = len(o); skip = false;
       }
+      return Option.Some(flat(o));
     }
   }
 }
-// The route with the longest path that the request starts with, or -1.
+// The route with the longest path that the request starts with, or -1. "/store" belongs to "/store/" too.
 fn route_of[g, p](routes: [Route@g]@g, path: [u8]@p) -> i64 {
-  var best: i64 = -1;
+  var best: i64 = -1; var most: i64 = 0;
   for i in 0..len(routes) {
-    if starts(path, routes[i].path) { if best < 0 { best = i; } else if len(routes[i].path) > len(routes[best].path) { best = i; } }
+    let to: [u8]@g = routes[i].path;
+    if (len(to) > most) && (starts(path, to) || equal(path, part(to, 0, len(to) - 1))) { best = i; most = len(to); }
   }
   return best;
 }
@@ -96,8 +104,12 @@ fn not_sent(e: i64) -> bool { return (e == -111) || ((e == -113) || (e == -101))
 
 fn answer[s, q, w](r: region, to: stream@s, q: Request@q, way: Way@w) -> bool uses write, file, net, clock {
   let start: i64 = clock();
+  // "/%61dmin/" and "//admin/" are not "/admin/" here, but may be for the server behind: a path must lead to one route, however
+  // it is read. Otherwise a token that protects a part of a server could be avoided.
   let n: i64 = route_of(way.routes, q.path);
-  if !path_safe(q.path) { note(r, way, q, 400, 0, start, "-"); return refuse(r, to, 400, q.keep); }
+  var sure: bool = false;
+  match plain_path(r, q.path) { Some(plain) { sure = route_of(way.routes, plain) == n; } None { } }
+  if !sure { note(r, way, q, 400, 0, start, "-"); return refuse(r, to, 400, q.keep); }
   if n < 0 { note(r, way, q, 404, 0, start, "-"); return refuse(r, to, 404, q.keep); }
   let route: Route@w = way.routes[n];
   if !http_client_method(q.method) { note(r, way, q, 405, 0, start, "-"); return refuse(r, to, 405, q.keep); }
@@ -111,7 +123,7 @@ fn answer[s, q, w](r: region, to: stream@s, q: Request@q, way: Way@w) -> bool us
   if len(host) > 0 { append(head, "X-Forwarded-Host: "); append(head, host); append(head, "\r\n"); }
   append(head, "X-Forwarded-Proto: http"); if way.secure { push(head, 's'); } append(head, "\r\n");
   let path: list [u8]@r = new(r, list [u8]);
-  if route.strip { append(path, part(q.path, len(route.path) - 1, len(q.path))); } else { append(path, q.path); }
+  if !route.strip { append(path, q.path); } else if len(q.path) < len(route.path) { push(path, '/'); } else { append(path, part(q.path, len(route.path) - 1, len(q.path))); }
   if len(q.query) > 0 { push(path, '?'); append(path, q.query); }
   let read_only: bool = equal(q.method, "GET") || equal(q.method, "HEAD");
   if read_only && (len(q.body) > 0) { note(r, way, q, 400, 0, start, "-"); return refuse(r, to, 400, q.keep); }
