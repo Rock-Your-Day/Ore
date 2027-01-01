@@ -1,17 +1,11 @@
 //@lib/darwin.ore
 // macOS: the system calls that the libraries make, answered by functions of libSystem. rt_machine(n, p)
-// calls the function with number n (see compiler/12_darwin.ore) with the six arguments at p.
+// calls the function with number n (see compiler/12_darwin.ore) with the six arguments at p, and a seventh
+// on the stack. The libraries speak Linux: numbers of calls, flags, layouts and errors are translated here.
 // Only serial programs for now: parallel blocks run their items one after another on the main core.
 global DARWIN_ARGS: [i64: 8];
 global DARWIN_SEED: [i64: 1];
 
-fn darwin_machine(n: i64, a: i64, b: i64, c: i64) -> i64 uses sys {
-  raw {
-    DARWIN_ARGS[0] = a; DARWIN_ARGS[1] = b; DARWIN_ARGS[2] = c;
-    DARWIN_ARGS[3] = 0; DARWIN_ARGS[4] = 0; DARWIN_ARGS[5] = 0;
-    return rt_machine(n, addr(DARWIN_ARGS));
-  }
-}
 fn darwin_errno(e: i64) -> i64 {
   // The numbers Ore programs see do not depend on the system: Darwin's errno to Linux's.
   if e == 35 { return 11; }                 // EAGAIN, also EWOULDBLOCK
@@ -90,37 +84,203 @@ fn darwin_start() uses sys {
     poke(i64, args + (8 + (argc * 8)), 0);
     RT_SP = args;
     // a random seed for hash(); getentropy gives at most 256 bytes
-    let _: i64 = darwin_machine(5, addr(DARWIN_SEED), 8, 0);
+    let _: i64 = darwin_fn(5, addr(DARWIN_SEED), 8, 0, 0, 0);
     RT_SEED = DARWIN_SEED[0];
   }
 }
-fn darwin_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 uses sys {
+// ---- helpers ----
+fn darwin_fn(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
   raw {
-  if n == rt_nr(231, 94) {
-    let _: i64 = darwin_machine(0, a, 0, 0);
-    while true { }
+    DARWIN_ARGS[0] = a; DARWIN_ARGS[1] = b; DARWIN_ARGS[2] = c; DARWIN_ARGS[3] = d; DARWIN_ARGS[4] = e; DARWIN_ARGS[5] = 0;
+    return rt_machine(n, addr(DARWIN_ARGS));
   }
-  if n == rt_nr(0, 63) { return darwin_result(darwin_machine(1, a, b, c)); }
-  if n == rt_nr(1, 64) { return darwin_result(darwin_machine(2, a, b, c)); }
-  if n == rt_nr(3, 57) { return darwin_result(darwin_machine(3, a, 0, 0)); }
-  if n == rt_nr(228, 113) {
-    var clock: i64 = a;
-    if clock == 1 { clock = 6; }                 // CLOCK_MONOTONIC
-    return darwin_result(darwin_machine(4, clock, b, 0));
+}
+// A function with a variable number of arguments: Apple's ARM64 expects what follows the named ones on the stack.
+fn darwin_var(n: i64, a: i64, b: i64, c: i64, more: i64) -> i64 uses sys {
+  raw { DARWIN_ARGS[6] = more; return darwin_fn(n, a, b, c, 0, 0); }
+}
+// For a function that returns int: only the lower half of the register is its answer.
+fn darwin_int(r: i64) -> i64 uses sys { raw { return darwin_result((r << 32) >> 32); } }
+fn darwin_dir(fd: i64) -> i64 { if fd == (0 - 100) { return 0 - 2; } return fd; }      // "the current directory"
+fn darwin_flags(f: i64) -> i64 {
+  // of open: how Linux numbers them, to how Darwin does
+  var o: i64 = f & 3;                                   // read, write or both
+  if (f & 64) != 0 { o = o | 512; }                     // create
+  if (f & 128) != 0 { o = o | 2048; }                   // which must be new
+  if (f & 256) != 0 { o = o | 131072; }                 // never the terminal of the program
+  if (f & 512) != 0 { o = o | 1024; }                   // emptied
+  if (f & 1024) != 0 { o = o | 8; }                     // written at the end
+  if (f & 524288) != 0 { o = o | 16777216; }            // closed on exec
+  return o;
+}
+// Darwin's address of a socket begins with its length and has a family of one byte; Linux has a family of two.
+fn darwin_sockaddr(r: region, linux: i64) -> i64 {
+  let a: [u8]@r = new(r, [u8], 16);
+  raw {
+    a[0] = 16; a[1] = peek(u8, linux);
+    for i in 2..8 { a[i] = peek(u8, linux + i); }
+    return addr(a);
   }
-  if n == rt_nr(318, 278) {
-    var p: i64 = a; var left: i64 = b;
-    while left > 0 {
-      var chunk: i64 = left;
-      if chunk > 256 { chunk = 256; }
-      let r: i64 = darwin_machine(5, p, chunk, 0);
-      if r != 0 { return darwin_result(r); }
-      p = p + chunk; left = left - chunk;
+}
+// A new socket: closed on exec, as Linux makes it when asked to, and writing to a connection that the other side
+// closed gives an error instead of ending the program.
+fn darwin_new_socket(fd: i64) uses sys {
+  region r {
+    let one: [i32]@r = new(r, [i32], 1);
+    one[0] = 1;
+    raw {
+      let _: i64 = darwin_var(12, fd, 2, 0, 1);                               // F_SETFD, FD_CLOEXEC
+      let _: i64 = darwin_fn(24, fd, 65535, 4130, addr(one), 4);              // SOL_SOCKET, SO_NOSIGPIPE
     }
-    return b;
   }
-  if n == rt_nr(24, 124) { return darwin_result(darwin_machine(6, 0, 0, 0)); }
-  if n == rt_nr(28, 233) { return 0; }           // madvise: only advice
+}
+// Linux gives up a connect after the send time limit of the socket; Darwin's connect does not look at it. So the
+// connection is asked for without waiting, and then waited for that long.
+fn darwin_connect(fd: i64, linux: i64) -> i64 uses sys {
+  region r {
+    let limit: [i64]@r = new(r, [i64], 2);              // a struct timeval: seconds, then microseconds in 4 bytes
+    let size: [i32]@r = new(r, [i32], 1);
+    size[0] = 16;
+    raw {
+      let to: i64 = darwin_sockaddr(r, linux);
+      let _: i64 = darwin_fn(25, fd, 65535, 4101, addr(limit), addr(size));          // SO_SNDTIMEO
+      let ms: i64 = (limit[0] * 1000) + ((limit[1] & 4294967295) / 1000);
+      if ms == 0 { return darwin_int(darwin_fn(17, fd, to, 16, 0, 0)); }
+      let flags: i64 = darwin_var(12, fd, 3, 0, 0);
+      let _: i64 = darwin_var(12, fd, 4, 0, ((flags << 32) >> 32) | 4);                // F_SETFL, O_NONBLOCK
+      var e: i64 = darwin_int(darwin_fn(17, fd, to, 16, 0, 0));
+      if e == (0 - 115) {
+        let p: [i64]@r = new(r, [i64], 1);
+        p[0] = (fd & 4294967295) | (4 << 32);            // wait until it can be written to, or has failed
+        var n: i64 = 0 - 4;
+        while n == (0 - 4) { n = darwin_int(darwin_fn(26, addr(p), 1, min(ms, 2147483647), 0, 0)); }
+        if n == 0 { e = 0 - 115; }                       // as Linux says when the time is over
+        else if n < 0 { e = n; }
+        else {
+          let failed: [i32]@r = new(r, [i32], 1);
+          size[0] = 4;
+          let _: i64 = darwin_fn(25, fd, 65535, 4103, addr(failed), addr(size));       // SO_ERROR
+          e = 0 - darwin_errno(failed[0]);
+        }
+      }
+      let _: i64 = darwin_var(12, fd, 4, 0, (flags << 32) >> 32);
+      return e;
+    }
+  }
+}
+// fstat: the size, kind and time of change, where Linux has them in its record.
+fn darwin_fstat(fd: i64, linux: i64) -> i64 uses sys {
+  region r {
+    let st: [i64]@r = new(r, [i64], 18);
+    raw {
+      let e: i64 = darwin_int(darwin_fn(9, fd, addr(st), 0, 0, 0));
+      if e < 0 { return e; }
+      poke(i32, linux + 16, (st[0] >> 32) & 65535);     // st_mode
+      poke(i64, linux + 48, st[12]);                    // st_size
+      poke(i64, linux + 88, st[6]); poke(i64, linux + 96, st[7]);                     // st_mtim
+      return 0;
+    }
+  }
+}
+fn darwin_socket_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
+  raw {
+    if n == 198 {                                       // socket; Darwin's type has no room for "closed on exec"
+      let f: i64 = darwin_int(darwin_fn(16, a, b & 255, c, 0, 0));
+      if f >= 0 { darwin_new_socket(f); }
+      return f;
+    }
+    if n == 242 {                                       // accept4
+      let f: i64 = darwin_int(darwin_fn(20, a, 0, 0, 0, 0));
+      if f >= 0 { darwin_new_socket(f); }
+      return f;
+    }
+    if n == 203 { return darwin_connect(a, b); }
+    if n == 201 { return darwin_int(darwin_fn(19, a, b, 0, 0, 0)); }                    // listen
+    if n == 200 { region r { return darwin_int(darwin_fn(18, a, darwin_sockaddr(r, b), 16, 0, 0)); } }     // bind
+    if n == 206 {                                       // sendto, on a connection only
+      if e != 0 { return 0 - 38; }
+      return darwin_result(darwin_fn(21, a, b, c, 0, 0));
+    }
+    if n == 210 {                                       // shutdown; Linux does not mind that the other side has left
+      let x: i64 = darwin_int(darwin_fn(22, a, b, 0, 0, 0));
+      if x == (0 - 107) { return 0; }
+      return x;
+    }
+    if n == 204 {                                       // getsockname
+      let x: i64 = darwin_int(darwin_fn(23, a, b, c, 0, 0));
+      if x == 0 { poke(u8, b, peek(u8, b + 1)); poke(u8, b + 1, 0); }
+      return x;
+    }
+    if n == 208 {                                       // setsockopt: the options that lib/net sets
+      var level: i64 = b; var name: i64 = c;
+      if b == 1 {
+        level = 65535;
+        if c == 2 { name = 4; } else if c == 20 { name = 4102; } else if c == 21 { name = 4101; } else { return 0 - 38; }
+      }
+      else if (b != 6) || (c != 1) { return 0 - 38; }
+      return darwin_int(darwin_fn(24, a, level, name, d, e));
+    }
+    if n == 73 {                                        // ppoll, without signals
+      var ms: i64 = 0 - 1;
+      if c != 0 { ms = min((peek(i64, c) * 1000) + ((peek(i64, c + 8) + 999999) / 1000000), 2147483647); }
+      return darwin_int(darwin_fn(26, a, b, ms, 0, 0));
+    }
+  }
+  return 0 - 38;
+}
+fn darwin_file_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
+  raw {
+    if n == 56 { return darwin_int(darwin_var(8, darwin_dir(a), b, darwin_flags(c), d)); }        // openat
+    if n == 80 { return darwin_fstat(a, b); }
+    if n == 62 { return darwin_result(darwin_fn(10, a, b, c, 0, 0)); }                            // lseek
+    if n == 82 {
+      // fsync of Darwin leaves the data in the buffers of the drive; F_FULLFSYNC waits for them too
+      if darwin_int(darwin_var(12, a, 51, 0, 0)) >= 0 { return 0; }
+      return darwin_int(darwin_fn(11, a, 0, 0, 0, 0));
+    }
+    if n == 35 {                                        // unlinkat; 512 = a directory
+      var flag: i64 = 0; if (c & 512) != 0 { flag = 128; }
+      return darwin_int(darwin_fn(13, darwin_dir(a), b, flag, 0, 0));
+    }
+    if n == 34 { return darwin_int(darwin_fn(14, darwin_dir(a), b, c, 0, 0)); }                   // mkdirat
+    if n == 276 {                                       // renameat2, without its extras
+      if e != 0 { return 0 - 38; }
+      return darwin_int(darwin_fn(15, darwin_dir(a), b, darwin_dir(c), d, 0));
+    }
+  }
+  return 0 - 38;
+}
+fn darwin_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 uses sys {
+  // n is the number of the call on Linux for ARM64
+  raw {
+    if n == 94 {
+      let _: i64 = darwin_fn(0, a, 0, 0, 0, 0);
+      while true { }
+    }
+    if n == 63 { return darwin_result(darwin_fn(1, a, b, c, 0, 0)); }
+    if n == 64 { return darwin_result(darwin_fn(2, a, b, c, 0, 0)); }
+    if n == 57 { return darwin_int(darwin_fn(3, a, 0, 0, 0, 0)); }
+    if n == 113 {
+      var clock: i64 = a;
+      if clock == 1 { clock = 6; }                      // CLOCK_MONOTONIC; 0, the time of day, is the same
+      return darwin_int(darwin_fn(4, clock, b, 0, 0, 0));
+    }
+    if n == 278 {
+      var p: i64 = a; var left: i64 = b;
+      while left > 0 {
+        var chunk: i64 = left;
+        if chunk > 256 { chunk = 256; }
+        let r: i64 = darwin_int(darwin_fn(5, p, chunk, 0, 0, 0));
+        if r != 0 { return r; }
+        p = p + chunk; left = left - chunk;
+      }
+      return b;
+    }
+    if n == 124 { return darwin_int(darwin_fn(6, 0, 0, 0, 0, 0)); }
+    if n == 233 { return 0; }                            // madvise: only advice
+    if ((n == 56) || (n == 80)) || ((n == 62) || (n == 82)) { return darwin_file_call(n, a, b, c, d, e); }
+    if ((n == 35) || (n == 34)) || (n == 276) { return darwin_file_call(n, a, b, c, d, e); }
+    if ((n >= 198) && (n <= 210)) || ((n == 242) || (n == 73)) { return darwin_socket_call(n, a, b, c, d, e); }
   }
   return 0 - 38;
 }

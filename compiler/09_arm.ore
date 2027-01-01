@@ -165,7 +165,8 @@ fn a_int(i: i64) {
   var q: i64 = VLOC[d];
   if q >= 100 { q = S0; }
   if o == O_ADD {
-    if VK[b] == 1 { a_addi(q, a_ri(a, S0), VLO[b], S1); a_idone(d, q, t); return; }
+    // on macOS a static address needs the slide, which the general way below adds
+    if (VK[b] == 1) && ((OSV != 4) || (VST[b] == 0)) { a_addi(q, a_ri(a, S0), VLO[b], S1); a_idone(d, q, t); return; }
   }
   if (IK[i] > 0) && ((o == O_LSHR) || (o == O_AND)) {
     // turned right by b, in 32 or 64 bits; or b without a
@@ -711,34 +712,41 @@ fn a_macos() {
   a_call(GX[K_RT_START]);
   e4(3558866944);                     // brk: rt_start never returns
   while (CN0 & 15) != 0 { e4(3558866944); }
-  // rt_machine(n, p): call libSystem function n with the six arguments at p. The table in the data
-  // segment is bound by dyld before the start. Result in x15, as for every other system call.
+  // rt_machine(n, p): call libSystem function n with the six arguments at p. A seventh, p[6], goes on the stack:
+  // there Apple's ARM64 looks for what follows the named arguments of functions such as openat and fcntl. The table
+  // in the data segment is bound by dyld before the start. Result in x15, as for every other system call.
   // Like a Linux system call, this keeps x2-x14 and v0-v28, where values may live; C functions do not.
-  // The frame: x2-x14 and x30, then from 112 on the 29 vector registers.
+  // The frame: the stack argument at 0, x2-x14 and x30 from 16, then from 128 on the 29 vector registers.
   SYSAD = CN0;
   AMR = SP; AMO = 0; a_ls(4181721088, 15, 8);
   AMO = 8; a_ls(4181721088, 16, 8);
-  a_addi(SP, SP, 0 - 576, S0);
+  a_addi(SP, SP, 0 - 592, S0);
   AMR = SP;
   var i: i64 = 2;
-  while i < 15 { AMO = (i - 2) * 8; a_ls(4177526784, i, 8); i = i + 1; }
-  AMO = 104; a_ls(4177526784, 30, 8);
+  while i < 15 { AMO = 16 + ((i - 2) * 8); a_ls(4177526784, i, 8); i = i + 1; }
+  AMO = 120; a_ls(4177526784, 30, 8);
   i = 0;
-  while i < 29 { AMO = 112 + (i * 16); a_ls(1031798784, i, 16); i = i + 1; }
+  while i < 29 { AMO = 128 + (i * 16); a_ls(1031798784, i, 16); i = i + 1; }
   i = 0;
   while i < 6 { AMR = 16; AMO = i * 8; a_ls(4181721088, i, 8); i = i + 1; }
+  AMR = 16; AMO = 48; a_ls(4181721088, 17, 8);
+  AMR = SP; AMO = 0; a_ls(4177526784, 17, 8);
   a_adrp(16, DIMPTAB);
   a_addi(16, 16, DIMPTAB & 4095, S0);
   a3(2332033024 + (3 * 1024), 16, 16, 15);       // add x16, x16, x15, lsl #3
   AMR = 16; AMO = 0; a_ls(4181721088, 16, 8);
+  // a function that the permissions of main did not import has no address: answer -13, not permitted
+  e4(3019899024);                                 // cbz x16, +4
   a3(3594452992, 0, 16, 0);                       // blr x16
   a_mov(15, 0);
+  e4(335544322);                                  // b +2
+  e4(2457862543);                                 // movn x15, #12
   AMR = SP;
   i = 2;
-  while i < 15 { AMO = (i - 2) * 8; a_ls(4181721088, i, 8); i = i + 1; }
-  AMO = 104; a_ls(4181721088, 30, 8);
+  while i < 15 { AMO = 16 + ((i - 2) * 8); a_ls(4181721088, i, 8); i = i + 1; }
+  AMO = 120; a_ls(4181721088, 30, 8);
   i = 0;
-  while i < 29 { AMO = 112 + (i * 16); a_ls(1035993088, i, 16); i = i + 1; }
-  a_addi(SP, SP, 576, S0);
+  while i < 29 { AMO = 128 + (i * 16); a_ls(1035993088, i, 16); i = i + 1; }
+  a_addi(SP, SP, 592, S0);
   e4(3596551104);                                 // ret
 }

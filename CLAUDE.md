@@ -104,7 +104,7 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 | encryption | `tests/tls/*.py`; `tests/nightly.py crypto tls` fetches the collections and runs them |
 | models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |
 | `boot/` or `bootstrap.sh` | `tests/tamper.py` |
-| macOS target | `tests/run.py "arm64 macos"`, `tests/hosts.py` on a Mac; the compiler also builds and runs on Apple Silicon and reproduces itself there |
+| macOS target | `tests/run.py "arm64 macos"`, `tests/macos.py` (files, network, imports, Apple's constants and the programs in `examples/`), `tests/hosts.py` on a Mac; the compiler also builds and runs on Apple Silicon and reproduces itself there |
 
 Use a new seed each time. Independent suites can run side by side; measurements must run alone. The first lines of each file say how to call it.
 A new optimization needs a fuzzer that really produces its pattern: check that it was applied, not only that nothing broke.
@@ -119,6 +119,10 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 ## Good to know
 
+- On macOS, `lib/darwin.ore` translates Linux system calls to libSystem. A new call needs its import in `compiler/12_darwin.ore`
+  (`MAC_NAMES`, `MAC_NIMP` in `02_types.ore`, and in `mac_used` the permission that needs it), and its constants and layouts
+  checked against Apple's headers (`tests/macos.py`). Functions with a variable number of arguments take them from the stack.
+
 - `lib/unicode.ore` has one enormous line: leave it out when searching.
 - `tests/targets.py` lists what can run here. Ubuntu's Wine crashes if `/run/user/$(id -u)` does not exist.
 - `tests/net/lossy.py` and `machine.py` need QEMU; `tests/tls/vectors.py DIR [TARGET]` takes a copy of Project Wycheproof (`""` without one).
@@ -128,7 +132,8 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 
 1. Byte loops that branch on lane values, as in `bench/unseen/life`, do not use the new 16-bit path yet. The path covers branchless `u8`/`i8` arithmetic on x86-64 and ARM64; `i8` stores and values outside signed 16 bits stay on the old path.
 2. A dense `match` is a tree of comparisons, not a jump table; SPIR-V still uses the linear form. `bench/unseen/machine` guided the tree work, so it is no longer an unseen program.
-3. The Apple Silicon macOS target is compute-only so far: files, network and threads are not implemented. There is no
+3. The Apple Silicon macOS target has files and TCP, but runs on one core (`parallel` items one after another), has no
+   kernel permission sandbox, and its `web_time` answers -38, so HTTPS to any web server does not work. There is no
    target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
    (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review, and its AES

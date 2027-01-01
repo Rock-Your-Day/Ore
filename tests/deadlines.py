@@ -10,7 +10,7 @@ def check(what, ok, seen=""):
     with lock: n += 1; bad += not ok; print(("ok  " if ok else "BAD ") + what + ("" if ok else f"\n    {seen}"), flush=True)
 def go(f, *a): t = threading.Thread(target=f, args=a, daemon=True); t.start(); work.append(t)
 def build(t, src, name): out = f"{T}/{name}{'.exe' if 'windows' in t else ''}"; subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", out, root + "/" + src], check=True); return RUN[t] + [out]
-subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-days", "30", "-keyout", T + "/k.pem", "-out", T + "/c.pem"], check=True, capture_output=True)
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-subj", "/CN=localhost", "-days", "30", "-keyout", T + "/k.pem", "-out", T + "/c.pem"], check=True, capture_output=True)
 open(T + "/both.pem", "w").write(open(T + "/k.pem").read() + open(T + "/c.pem").read())
 PIN = base64.b64encode(hashlib.sha256(subprocess.run(["openssl", "pkey", "-in", T + "/k.pem", "-pubout", "-outform", "der"], check=True, capture_output=True).stdout).digest()).decode()
 
@@ -118,7 +118,9 @@ def server(t, exe, *pem):
             except TimeoutError: pass
     for what, f in cases: mine.append(threading.Thread(target=held, args=(what, f)))
     def last(): c = socket.create_connection(("127.0.0.1", port)); c.settimeout(30); patient(c)
-    [x.start() for x in mine]; [x.join() for x in mine]; last(); check(f"{t}: the server still runs", p.poll() is None); p.kill()
+    if "macos" in t: [(x.start(), x.join()) for x in mine]          # one core there: one caller at a time
+    else: [x.start() for x in mine]; [x.join() for x in mine]
+    last(); check(f"{t}: the server still runs", p.poll() is None); p.kill()
 
 os.makedirs(T + "/www"); BIG = 60000000; open(T + "/www/big", "wb").write(bytes(BIG))
 default = ["x86_avx2 linux", "arm64 linux", "x86_avx2 windows"]

@@ -25,7 +25,7 @@ fn staticlen() -> i64 { return (PBASE + PAYN) - DBASE; }     // all static memor
 fn layout() {
   if OSV == 4 {
     DIMPTAB = DBASE + align(DN, 8);
-    DN = align(DN, 8) + 64;                 // 8 libSystem functions, filled in by dyld
+    DN = align(DN, 8) + (MAC_NIMP * 8);     // the libSystem functions, filled in by dyld
     BBASE = align(DBASE + DN, 16384);
   }
   else { BBASE = align(DBASE + DN, 4096); }
