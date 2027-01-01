@@ -1078,6 +1078,7 @@ fn x_ins(i: i64, f: i64) {
     let x: i64 = rf(a, 1);
     if k == 0 { vr(PS66, vl(2), 254, q, x, rf(b, 2)); }                        // vpaddd
     else if k == 1 { vr(PS66, vl(2), 239, q, x, rf(b, 2)); }                   // vpxor
+    else if k == 2 { vr(PS66, vl(2), 219, q, x, rf(b, 2)); }                   // vpand
     else if VLV == 16 { vr(PS66, 2, 114, 1, q, x); e1(k - 64); }               // vprold
     else {
       vr(PS66, 1, 114, 6, 2, x); e1(k - 64);                                   // vpslld, vpsrld, vpor

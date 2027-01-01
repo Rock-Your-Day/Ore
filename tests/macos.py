@@ -242,6 +242,7 @@ def suite(*args):
     r = subprocess.run([sys.executable, *args], cwd=root, capture_output=True, text=True, timeout=900)
     ok(r.returncode == 0, " ".join(os.path.relpath(a, root) if a.startswith(root) else a for a in args), "\n".join((r.stdout + r.stderr).splitlines()[-25:]))
 suite(root + "/tests/io.py", "arm64 macos")
+suite(root + "/tests/deadlines.py", "arm64 macos")
 # HTTPS to any server needs the date, which lib/webtls.ore only asks Linux for so far.
 dated = run(program("date", 'use webtls;\nfn main() -> i64 uses write, net, clock { print_int(i64(web_time() > 0)); return 0; }\n'))[1] == "1"
 for test in sorted(glob.glob(root + "/tests/apps/[!_]*.py")):

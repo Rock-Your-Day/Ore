@@ -1,5 +1,5 @@
-//@tests/folders/list.ore
-// Run by tests/folders.py and tests/elsewhere.py. Prints the listing of every folder named: the error and the number of
+//@tests/io/list.ore
+// Run by tests/io.py and tests/elsewhere.py. Prints the listing of every folder named: the error and the number of
 // names, then a line for each. With '--changing FOLDER COUNT TIMES' it lists a folder TIMES times while somebody else
 // changes it, and says how often the COUNT files that stay ("stay-...") were not all there once, in order.
 use io, text;

@@ -10,6 +10,7 @@ On x86-64 Linux:
 ```
 ./bootstrap.sh --cross     # the compiler, from the seed and along a second route; the bytes must match
 tests/all.py               # what GitHub runs for a pull request; it says what it could not test
+tests/nightly.py           # what it runs every night; downloads collections of attacks, a small model and more
 ```
 
 The tests use Python 3 with its `cryptography` package, a C compiler, QEMU, Node, Valgrind, OpenSSL and Git. They measure and

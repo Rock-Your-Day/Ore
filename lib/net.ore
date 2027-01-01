@@ -37,14 +37,32 @@ fn net_option[s, v](s: stream@s, level: i64, name: i64, value: [i64]@v) -> i64 {
     return syscall(rt_nr(54, 208), stream_id(s) & 4294967295, level, name, addr_ro(value), min(len(value) * 8, 16));
   }
 }
-// Longest time that one recv, send, accept or connect may take. 0 means no limit.
+// Longest time that one recv, send, accept or connect may take. 0 means no limit. Ends what set_deadline has set.
 fn set_timeout[s](s: stream@s, ms: i64) -> i64 requires (ms >= 0) {
+  net_until(s, 0);
   region r {
     let t: [i64]@r = new(r, [i64], 2);
     t[0] = ms / 1000; t[1] = (ms % 1000) * 1000;
     let e: i64 = net_option(s, 1, 20, t);
     if e < 0 { return e; }
     return net_option(s, 1, 21, t);
+  }
+}
+// The next recv or send gives -11 when clock() reaches 'at'. Call it again before each one: together they then end by
+// 'at', however slowly the other side sends or takes the bytes. -11 if that time has passed already.
+fn set_deadline[s](s: stream@s, at: i64) -> i64 uses clock {
+  let ms: i64 = ms_until(at);
+  if ms == 0 { return -11; }
+  let e: i64 = set_timeout(s, ms);
+  if e == 0 { net_until(s, at); }
+  return e;
+}
+fn ms_until(at: i64) -> i64 uses clock { return (max(at - clock(), 0) + 999999) / 1000000; }
+// An encrypted stream reads whole records, each in many steps: it has to know the end itself. 0: no end.
+fn net_until[s](s: stream@s, at: i64) {
+  raw {
+    if stream_id(s) < 0 { return; }
+    if rt_secure(stream_id(s)) != 0 { let _: i64 = rt_secure_do(5, rt_secure(stream_id(s)), at, 0); }
   }
 }
 fn net_socket(kind: i64) -> own stream uses net {
@@ -182,15 +200,14 @@ fn finish[s](s: stream@s, ms: i64) -> i64 uses clock requires (ms > 0) {
     let e: i64 = syscall(rt_nr(48, 210), stream_id(s) & 4294967295, 1);
     if e < 0 { return e; }
   }
-  let e: i64 = set_timeout(s, ms);
-  if e < 0 { return e; }
-  let start: i64 = clock();
+  let end: i64 = clock() + (ms * 1000000);
   region r {
     let rest: [u8]@r = new(r, [u8], 4096);
     while true {
+      let e: i64 = set_deadline(s, end);
+      if e < 0 { return e; }
       let n: i64 = recv(s, rest);
       if n <= 0 { return n; }
-      if (clock() - start) > (ms * 1000000) { return -11; }
     }
   }
 }
@@ -211,10 +228,35 @@ fn local_port[s](s: stream@s) -> i64 {
 // ---- names ----
 // The IPv4 address of a host name such as "example.com", or an error; -2 means it has none.
 // Asks the name servers in /etc/resolv.conf, or on Windows those of its network settings; /etc/hosts is not consulted.
+// Each is asked three times and has two seconds to answer.
 fn resolve[n](name: [u8]@n) -> i64 uses file, net {
-  let direct: i64 = parse_ip(name);
-  if direct >= 0 { return direct; }
+  let known: i64 = resolve_here(name);
+  if known >= 0 { return known; }
+  region r {
+    let servers: list [i64]@r = new(r, list [i64]);
+    var e: i64 = dns_servers(servers);
+    for i in 0..len(servers) { e = resolve_at(servers[i], 53, name); if (e >= 0) || (e == -2) { break; } }
+    return e;
+  }
+}
+// The same, but not beyond the moment 'until' of clock(): then it is -11.
+fn resolve_until[n](name: [u8]@n, until: i64) -> i64 uses file, net, clock {
+  let known: i64 = resolve_here(name);
+  if known >= 0 { return known; }
+  region r {
+    let servers: list [i64]@r = new(r, list [i64]);
+    var e: i64 = dns_servers(servers);
+    for i in 0..len(servers) { e = resolve_at_until(servers[i], 53, name, until); if ((e >= 0) || (e == -2)) || (ms_until(until) == 0) { break; } }
+    return e;
+  }
+}
+// Names that no server has to be asked for.
+fn resolve_here[n](name: [u8]@n) -> i64 {
   if (len(name) == 9) && starts(name, "localhost") { return ip(127, 0, 0, 1); }
+  return parse_ip(name);
+}
+// The name servers of this machine; -2, which a caller without any returns, or why they cannot be read.
+fn dns_servers[l](to: list [i64]@l) -> i64 uses file, net {
   region r {
     let conf: [u8]@r = new(r, [u8], 4096);
     var got: i64 = 0;
@@ -226,7 +268,6 @@ fn resolve[n](name: [u8]@n) -> i64 uses file, net {
     }
     if got < 0 { return got; }
     // every line "nameserver <address>"
-    var e: i64 = -2;
     var i: i64 = 0;
     while i < got {
       var z: i64 = i;
@@ -237,18 +278,39 @@ fn resolve[n](name: [u8]@n) -> i64 uses file, net {
         var b: i64 = a;
         while (b < z) && (conf[b] > ' ') { b = b + 1; }
         let server: i64 = parse_ip(sub(conf, a, b - a));
-        if server >= 0 {
-          e = resolve_at(server, 53, name);
-          if (e >= 0) || (e == -2) { return e; }
-        }
+        if server >= 0 { push(to, server); }
       }
       i = z + 1;
     }
-    return e;
+    return -2;
   }
 }
 // Asks one name server (DNS over UDP). The answer comes from outside, so nothing in it is trusted.
 fn resolve_at[n](server: i64, port: i64, name: [u8]@n) -> i64 uses net {
+  region r {
+    let ask: list [u8]@r = new(r, list [u8]);
+    var e: i64 = dns_ask(ask, name);
+    if e < 0 { return e; }
+    for try in 0..3 { e = dns_try(server, port, ask, 2000); if (e >= 0) || ((e == -2) || (e == -5)) { return e; } }
+    return e;
+  }
+}
+fn resolve_at_until[n](server: i64, port: i64, name: [u8]@n, until: i64) -> i64 uses net, clock {
+  region r {
+    let ask: list [u8]@r = new(r, list [u8]);
+    var e: i64 = dns_ask(ask, name);
+    if e < 0 { return e; }
+    for try in 0..3 {
+      let ms: i64 = ms_until(until);
+      if ms == 0 { return -11; }
+      e = dns_try(server, port, ask, min(ms, 2000));
+      if (e >= 0) || ((e == -2) || (e == -5)) { return e; }
+    }
+    return e;
+  }
+}
+// The question for a name; an error if it cannot be one.
+fn dns_ask[l, n](ask: list [u8]@l, name: [u8]@n) -> i64 uses net {
   if (len(name) == 0) || (len(name) > 253) { return -22; }
   for i in 0..len(name) { if (name[i] <= ' ') || (name[i] > '~') { return -22; } }
   region r {
@@ -271,19 +333,23 @@ fn resolve_at[n](server: i64, port: i64, name: [u8]@n) -> i64 uses net {
     var end: i64 = at + 1;
     if q[at - 1] == 0 { end = at; }
     q[end + 1] = 1; q[end + 3] = 1;        // address record, internet
-    let ask: [u8]@r = sub(q, 0, end + 4);
+    append(ask, sub(q, 0, end + 4));
+    return 0;
+  }
+}
+// One question and one answer; -74 if what came is not an answer to it.
+fn dns_try[q](server: i64, port: i64, ask: [u8]@q, ms: i64) -> i64 uses net {
+  region r {
     let a: [u8]@r = new(r, [u8], 4096);
-    var e: i64 = -11;
-    for try in 0..3 {
-      let f: own stream = net_connect(2, server, port, 2000);
-      borrow s: stream@b = f {
-        e = send(s, ask);
-        if e >= 0 { e = recv(s, a); }
-      }
-      drop(f);
-      if e >= 0 { e = dns_answer(sub(a, 0, e), ask); if e != -74 { return e; } }
+    let f: own stream = net_connect(2, server, port, ms);
+    var e: i64 = 0;
+    borrow s: stream@b = f {
+      e = send(s, ask);
+      if e >= 0 { e = recv(s, a); }
     }
-    return e;
+    drop(f);
+    if e < 0 { return e; }
+    return dns_answer(sub(a, 0, e), ask);
   }
 }
 // First address in a DNS answer to 'ask'; -2 if the name has none, -74 if it is not a valid answer.

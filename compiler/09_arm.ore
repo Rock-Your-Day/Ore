@@ -465,6 +465,7 @@ fn a_ins(i: i64) {
     let x: i64 = a_rf(a, F1);
     if k == 0 { a3(1319142400, q, x, a_rf(b, F2)); }     // add .4s
     else if k == 1 { a3(1847598080, q, x, a_rf(b, F2)); }          // eor
+    else if k == 2 { a3(1310727168, q, x, a_rf(b, F2)); }          // and
     else {
       a3(1325421568, F0, x, k - 32);                     // shl .4s, then sri puts in the bits that fell out
       a3(1862288384, F0, x, k - 32);

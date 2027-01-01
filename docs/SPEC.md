@@ -321,7 +321,7 @@ files can be opened and folders listed only in these), `limit_ports(listening, c
 | `fma(a, b, c)` | `(a * b) + c`, rounded once on every target; slow on `x86_sse2` and WebAssembly, which have no instruction for it. `(a * b) + c` itself is always rounded twice |
 | `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
 | `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |
-| `vaddi(a, b)` `vxor(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
+| `vaddi(a, b)` `vxor(a, b)` `vand(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
 
 Always present: `print(text)`, `print_int(i)`, `print_bool(b)`, `print_f64(x, places)`, `print_f32(x, places)`
 (exactly rounded for f64, a tie to the even digit), `add_f64(l, x, places)`, `log_int(i)`, `Option`.
@@ -465,10 +465,11 @@ fn count_folders[p](path: [u8]@p) -> i64 uses file {
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
 | `wait_data(s, grace, ms)` | bool: something to receive, or the end, has arrived. Waits `ms` at most, and only `grace` ms while other connections wait for a free core |
 | `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
-| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the limit is for each `recv` and `send`; the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_deadline(s, at)` | call it before every `recv` and `send`: together they end when `clock()` reaches `at` (then -11), however slowly the other side sends or reads; also inside an encrypted record |
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
-`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; after 20 ms it ends one that is busy if others wait; `Request` has `method path query head body keep`;
+`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; a request must arrive within `seconds`, also if it comes one byte at a time; after 20 ms it ends a connection that is busy if others wait; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
 `use http_client` has the other direction, one request per call:
@@ -489,8 +490,9 @@ fn calls(r: region) uses file, net, clock {
 | `https_get(r, host, port, path, trust, ms, limit)` | `GET` of the same |
 | `https_get_pinned(r, host, port, path, pin, ms, limit)` | `GET` from the one server whose public key has this SHA-256 pin, base64 as for `curl --pinnedpubkey sha256//PIN` |
 | `http_request(r, method, host, port, path, headers, body, ms, limit)` `http_get(r, host, port, path, ms, limit)` | plain HTTP, for a network you trust |
-- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits each
-  step, `limit` the body of the answer after chunk decoding.
+- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits
+  the whole request, from looking up the name to the last byte of the answer, however slow the other side is: then `error`
+  is -11. 0 means no limit. `limit` is for the body of the answer after chunk decoding.
 - `headers` is `""` or lines `Name: value`, each ended by `\r\n`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
   `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own. Header values
   made from outside text are safe to pass: a line that could start another line is refused.
@@ -539,16 +541,18 @@ fn ask_web[s](to: stream@s) -> i64 uses file, net, clock {
 The certificates must lead to one of the authorities, name the host and be within their time; see `use x509` below for
 what is checked. **Revocation is not checked.** It needs Linux (for the date and the list of authorities; elsewhere
 it returns -38 or finds none). `https_request` and `https_get` in `use http_client` make one request
-with it, and `examples/get.ore` is a small program. A server can be reached only if it offers TLS 1.3 with X25519 and
-ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one) refuse.
+with it, and `examples/get.ore` is a small program. A server can be reached only if it offers TLS 1.3 with X25519; one
+of the two ciphers, AES-128-GCM, is there on every server that follows the standard.
 
-- **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256; an Ore server needs a P-256 key (ECDSA). The PEM file holds
+- **Supported:** TLS 1.3 only; X25519; ChaCha20-Poly1305 and AES-128-GCM, both with SHA-256; an Ore server needs a P-256 key (ECDSA).
+  ChaCha20 is taken whenever the other side has it: Ore's AES uses no tables and no special instructions, which keeps it safe
+  from eavesdroppers on the same machine, but makes it about five times slower. The PEM file holds
   the key (`EC PRIVATE KEY` or `PRIVATE KEY`) and the certificates, the server's own first. Current browsers, curl,
   OpenSSL, Go, Node and Python can all connect.
 - **With `secure_to` a caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same
   that `curl --pinnedpubkey sha256//PIN` takes. Names, dates and issuers of certificates are then not looked at.
   `https_get_pinned` in `use http_client` makes one such request.
-- **Not supported:** client certificates, resumption and early data, other ciphers; RSA keys for an Ore server.
+- **Not supported:** client certificates, resumption and early data, other ciphers and curves (AES-256, P-256 key exchange); RSA keys for an Ore server.
 - **Errors:** below -1000 the number is -1000 minus the TLS alert: -1042 wrong key or pin, -1070 the other side has no TLS 1.3,
   -1040 nothing in common; from `secure_web` also -1048 no trusted authority, -1045 a certificate out of its time, -1043 a
   certificate that cannot be used. Others are the numbers of the system, such as -11 for the time limit; -38 means that
@@ -558,6 +562,11 @@ ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one
 `use crypto` has the parts: `sha256(data, out)` `sha_new sha_add sha_sum` `hmac(key, data, out)` `hkdf_expand` `seal unseal
 cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `random_bytes(out)` `same_secret(a, b)` `wipe(a)`
 `add_base64 from_base64`.
+
+`use aes` has the other cipher: `aes_key(k, key, nonce)` fills `k`, 11 numbers, from 16 and 12 bytes. `aes_seal(k, seq, also, data, tag)`
+encrypts `data` in place and writes the 16 bytes of `tag`; `aes_unseal` does the reverse and is false, with `data` untouched, if anything
+was changed. Every message with one key needs another `seq`, and one key is good for 8 million messages at most. `cipher_key`, `seal`
+and `unseal` in `use crypto` are the same for ChaCha20 (key of 32 bytes): take those unless the other side insists on AES.
 
 `use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)`, `rsa_pkcs1_sha384` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
 verify RSA signatures with big-endian modulus and signature and an odd exponent from 3 to 2^31-1. The caller
@@ -574,7 +583,7 @@ lists of certificates built with `x509_add(list, der)` or `x509_add_pem(list, pe
 constraints or unknown critical extensions are refused. **Revocation is not checked**, neither are certificate policies.
 
 **This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
-the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
+the TLS of OpenSSL, Go, Node and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
 operations do not depend on the secrets on x86. That does not replace a review by people who do this for a living, and copies of
 secrets may stay in memory after use. Until there has been one, put a proven server in front of anything that matters.
 

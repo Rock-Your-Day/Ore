@@ -2,9 +2,9 @@
 // Windows on x86-64: programs for the console. The code is the same as on Linux; what differs is the file format and
 // how the system is called: by functions of its DLLs. lib/windows.ore calls function n with up to 10 arguments in
 // memory at p: rt_machine(n, p). Only the functions a program uses are in its import table.
-const WINN: i64 = 46;
+const WINN: i64 = 49;
 // the functions by number; the letter tells the DLL
-global WINF: [u8: 694] = "kExitProcess,kGetStdHandle,kReadFile,kWriteFile,kGetLastError,kVirtualAlloc,kGetCommandLineW,kMultiByteToWideChar,kWideCharToMultiByte,kGetConsoleOutputCP,kSetConsoleOutputCP,bBCryptGenRandom,kQueryPerformanceCounter,kQueryPerformanceFrequency,kGetProcessAffinityMask,kCreateThread,sWaitOnAddress,sWakeByAddressAll,kSwitchToThread,kCreateFileW,kCloseHandle,kSetFilePointerEx,kFlushFileBuffers,kGetFileInformationByHandle,kDeleteFileW,kRemoveDirectoryW,kCreateDirectoryW,kMoveFileExW,wWSAStartup,wWSAGetLastError,wsocket,wbind,wlisten,waccept,wconnect,wrecv,wsend,wsendto,wshutdown,wgetsockname,wsetsockopt,wWSAPoll,wclosesocket,iGetNetworkParams,kGetFullPathNameW,kGetFileInformationByHandleEx,";
+global WINF: [u8: 727] = "kExitProcess,kGetStdHandle,kReadFile,kWriteFile,kGetLastError,kVirtualAlloc,kGetCommandLineW,kMultiByteToWideChar,kWideCharToMultiByte,kGetConsoleOutputCP,kSetConsoleOutputCP,bBCryptGenRandom,kQueryPerformanceCounter,kQueryPerformanceFrequency,kGetProcessAffinityMask,kCreateThread,sWaitOnAddress,sWakeByAddressAll,kSwitchToThread,kCreateFileW,kCloseHandle,kSetFilePointerEx,kFlushFileBuffers,kGetFileInformationByHandle,kDeleteFileW,kRemoveDirectoryW,kCreateDirectoryW,kMoveFileExW,wWSAStartup,wWSAGetLastError,wsocket,wbind,wlisten,waccept,wconnect,wrecv,wsend,wsendto,wshutdown,wgetsockname,wsetsockopt,wWSAPoll,wclosesocket,iGetNetworkParams,kGetFullPathNameW,wioctlsocket,wgetsockopt,wselect,kGetFileInformationByHandleEx,";
 global WIND: [u8: 86] = "kKERNEL32.dll,bbcrypt.dll,wWS2_32.dll,iIPHLPAPI.DLL,sapi-ms-win-core-synch-l1-2-0.dll,";
 global WUSE: [i64: 64];     // 1 = used
 

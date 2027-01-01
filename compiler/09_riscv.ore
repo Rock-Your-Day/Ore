@@ -365,9 +365,12 @@ fn r_ins(i: i64) {
   else if o == O_VINT {
     let x: i64 = r_rf(a, G1);
     var y: i64 = 0;
-    if k < 2 { y = r_rf(b, G2); }
+    if k < 3 { y = r_rf(b, G2); }
     r_r(83, 0, 112, R0, x, 0);                                   // fmv.x.w
-    if k < 2 { r_r(83, 0, 112, R1, y, 0); if k == 0 { r_op(0, R0, R0, R1); } else { r_op(4, R0, R0, R1); } }
+    if k < 3 {
+      r_r(83, 0, 112, R1, y, 0);
+      if k == 0 { r_op(0, R0, R0, R1); } else if k == 1 { r_op(4, R0, R0, R1); } else { r_op(7, R0, R0, R1); }
+    }
     else { r_i(27, 1, R1, R0, (k - 64) & 31); r_i(27, 5, R0, R0, (96 - k) & 31); r_op(6, R0, R0, R1); }
     r_r(83, 0, 120, p, R0, 0);
     r_fdone(d, p);

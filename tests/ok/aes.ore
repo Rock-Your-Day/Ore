@@ -1,0 +1,45 @@
+//@tests/ok/aes.ore
+// AES-128-GCM: test cases 1, 2 and 4 of its authors McGrew and Viega, and a text that needs several rounds of blocks on every
+// target, compared with OpenSSL by the hash of what comes out. tests/tls/vectors.py has many more.
+use io, crypto, aes;
+global KEY: [u8: 16] = [254, 255, 233, 146, 134, 101, 115, 28, 109, 106, 143, 148, 103, 48, 131, 8];
+global START: [u8: 12] = [202, 254, 186, 190, 250, 206, 219, 173, 222, 202, 248, 136];
+global TEXT: [u8: 60] = [217, 49, 50, 37, 248, 132, 6, 229, 165, 89, 9, 197, 175, 245, 38, 154, 134, 167, 169, 83, 21, 52, 247, 218, 46, 76, 48, 61, 138, 49, 138, 114, 28, 60, 12, 149, 149, 104, 9, 83, 47, 207, 14, 36, 73, 166, 181, 37, 177, 106, 237, 245, 170, 13, 230, 87, 186, 99, 123, 57];
+global ALSO: [u8: 20] = [254, 237, 250, 206, 222, 173, 190, 239, 254, 237, 250, 206, 222, 173, 190, 239, 171, 173, 218, 210];
+fn show[a](a: [u8]@a) uses write { region r { let o: [u8]@r = new(r, [u8], 2 * len(a)); for i in 0..len(a) { o[i * 2] = "0123456789abcdef"[a[i] >> 4]; o[(i * 2) + 1] = "0123456789abcdef"[a[i] & 15]; } print(o); print("\n"); } }
+fn try[k, n, a, d](key: [u8]@k, start: [u8]@n, seq: i64, also: [u8]@a, text: [u8]@d) uses write requires ((len(key) == 16) && (len(start) == 12)) {
+  region r {
+    let k: [i64]@r = new(r, [i64], 11); let all: [u8]@r = new(r, [u8], len(text) + 16);
+    let d: [u8]@r = sub(all, 0, len(text)); let tag: [u8]@r = sub(all, len(text), 16);
+    aes_key(k, key, start);
+    copy(d, text);
+    aes_seal(k, seq, also, d, tag);
+    if len(all) < 100 { show(all); } else { let h: [u8]@r = new(r, [u8], 32); sha256(all, h); show(h); }
+    // one changed bit anywhere: refused, and the data stays as it is
+    for i in 0..3 {
+      let at: i64 = (i * (len(all) - 1)) / 2;
+      all[at] = all[at] ^ 4;
+      let before: i64 = d_sum(all);
+      if aes_unseal(k, seq, also, d, tag) || (d_sum(all) != before) { print("accepted\n"); }
+      all[at] = all[at] ^ 4;
+    }
+    if aes_unseal(k, seq + 1, also, d, tag) { print("accepted with another number\n"); }
+    if !aes_unseal(k, seq, also, d, tag) || !equal(d, text) { print("not the same text\n"); }
+  }
+}
+fn d_sum[a](a: [u8]@a) -> i64 { var h: i64 = 7; for i in 0..len(a) { h = (h * 31) + a[i]; } return h; }
+fn main() -> i64 uses write {
+  region r {
+    let none: [u8]@r = new(r, [u8], 16); let big: [u8]@r = new(r, [u8], 20001);
+    for i in 0..len(big) { big[i] = (i * 7) + (i >> 8); }
+    try(none, sub(none, 0, 12), 0, "", "");
+    try(none, sub(none, 0, 12), 0, "", none);
+    try(KEY, START, 0, ALSO, TEXT);
+    try(KEY, START, 0x1122334455667788, ALSO, big);
+  }
+  return 0;
+}
+//= 58e2fccefa7e3061367f1d57a4e7455a
+//= 0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf
+//= 42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47
+//= 61c3f8760854139eb50f4c5ef94d75d4ac8597b7f3621defe7f4335eeeafad81

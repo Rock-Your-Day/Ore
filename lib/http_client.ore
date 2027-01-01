@@ -14,6 +14,7 @@ use io, net, text, http, tls, webtls;
 // in printable ASCII. Host, Content-Length, Transfer-Encoding, Connection, Expect and Upgrade are refused: the
 // client sets them or does not support them. A caller's User-Agent or Accept replaces the client's own.
 // 'body' goes with POST, PUT, PATCH and DELETE; GET and HEAD must have none.
+// 'ms' is the time for the whole request, from looking up the name to the last byte of the answer; then it is -11.
 // The limit is the largest body of the answer after chunk decoding. A request uses DNS, one TCP connection and
 // TLS, then closes; there is no redirect, proxy, cookie or connection reuse.
 fn http_client_valid[h, p](host: [u8]@h, port: i64, path: [u8]@p, limit: i64) -> bool {
@@ -70,25 +71,41 @@ fn http_client_request[l, m, h, p, f](out: list [u8]@l, method: [u8]@m, host: [u
   }
   append(out, "Connection: close\r\n\r\n");
 }
+// Sends everything, or gives the error; -11 when clock() reaches 'until'.
+fn http_client_give[s, d](s: stream@s, data: [u8]@d, until: i64) -> i64 uses clock {
+  var at: i64 = 0;
+  while at < len(data) {
+    let e: i64 = set_deadline(s, until);
+    if e < 0 { return e; }
+    let n: i64 = send(s, sub(data, at, len(data) - at));
+    if n < 0 { return n; }
+    if n == 0 { return -5; }
+    at = at + n;
+  }
+  return 0;
+}
 // 'open' makes the connection encrypted, or not; 'with' is what it needs for that.
 fn http_client_send[C: type, m, h, p, f, b](r: region, method: [u8]@m, host: [u8]@h, port: i64, path: [u8]@p, headers: [u8]@f, body: [u8]@b, with: C, open: fn(stream@h, [u8]@h, C, i64) -> i64, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
   let head: bool = equal(method, "HEAD");
   if !http_client_valid(host, port, path, limit) || !http_client_method(method) || !http_client_headers(headers) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
   if (ms < 0) || ((len(body) > 0) && (head || equal(method, "GET"))) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
-  let addr4: i64 = resolve(host);
+  // 0 is no limit: here, 30 years
+  var until: i64 = clock() + 1000000000000000000;
+  if (ms > 0) && (ms < 1000000000000) { until = clock() + (ms * 1000000); }
+  let addr4: i64 = resolve_until(host, until);
   if addr4 < 0 { return HttpResponse(addr4, 0, "", ""); }
   var e: i64 = 0;
   var answer: HttpResponse@r = HttpResponse(0, 0, "", "");
-  let c: own stream = connect(addr4, port, ms);
+  let c: own stream = connect(addr4, port, max(ms_until(until), 1));
   borrow s: stream@b = c {
     e = stream_error(s);
-    if e == 0 { e = open(s, host, with, ms); }
+    if e == 0 { e = open(s, host, with, max(ms_until(until), 1)); }
     region q {
       let out: list [u8]@q = new(q, list [u8]);
       if e == 0 {
         http_client_request(out, method, host, port, path, headers, len(body), secure);
-        e = send_all(s, out);
-        if e == 0 { e = send_all(s, body); }
+        e = http_client_give(s, out, until);
+        if e == 0 { e = http_client_give(s, body, until); }
       }
       let data: list [u8]@r = new(r, list [u8]);
       resize(data, 16384);
@@ -112,7 +129,9 @@ fn http_client_send[C: type, m, h, p, f, b](r: region, method: [u8]@m, host: [u8
           if len(data) >= cap { e = HTTP_TOO_LARGE; break; }
           resize(data, min(cap, max(16384, len(data) * 2)));
         }
-        let got: i64 = recv(s, sub(flat(data), have, len(data) - have));
+        var got: i64 = set_deadline(s, until);
+        if got == 0 { got = recv(s, sub(flat(data), have, len(data) - have)); }
+        else { e = got; break; }
         if got > 0 { have = have + got; }
         else if got == 0 { e = HTTP_TRUNCATED; }
         else { e = got; }

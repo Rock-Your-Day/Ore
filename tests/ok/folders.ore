@@ -1,6 +1,6 @@
 //@tests/ok/folders.ore
 // Lists folders. It makes a folder in the current one, with a name that no other target uses, and removes it again.
-// Bare machines have no folders: there every listing is -38. tests/folders.py has the harder cases.
+// Bare machines have no folders: there every listing is -38. tests/io.py has the harder cases.
 //= folders ok
 use io, text;
 fn check[w](what: [u8]@w, good: bool) -> i64 uses write {
