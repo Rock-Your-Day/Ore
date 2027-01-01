@@ -16,7 +16,13 @@
 ![C or LLVM: none](https://img.shields.io/badge/C_or_LLVM-none-2ea44f)
 ![targets: x86-64, ARM64, RISC-V, WebAssembly](https://img.shields.io/badge/targets-x86--64_%7C_ARM64_%7C_RISC--V_%7C_Wasm-0969da)
 
-[**Quick start**](#quick-start) · [**The language**](docs/SPEC.md) · [**Examples**](examples/README.md) · [**Benchmarks**](bench/README.md) · [**Limits**](#what-it-does-not-do-yet)
+[![latest release](https://img.shields.io/github/v/release/Rock-Your-Day/Ore?label=latest%20release&color=b45309)](https://github.com/Rock-Your-Day/Ore/releases/latest)
+[![release](https://github.com/Rock-Your-Day/Ore/actions/workflows/release.yml/badge.svg)](https://github.com/Rock-Your-Day/Ore/actions/workflows/release.yml)
+[![download: Linux x86-64](https://img.shields.io/badge/download-Linux_x86--64-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-x86_64.tar.gz)
+[![download: Linux ARM64](https://img.shields.io/badge/download-Linux_ARM64-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-arm64.tar.gz)
+[![download: macOS Apple Silicon](https://img.shields.io/badge/download-macOS_Apple_Silicon-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-macos-arm64.tar.gz)
+
+[**Install**](#install) · [**Quick start**](#quick-start) · [**The language**](docs/SPEC.md) · [**Examples**](examples/README.md) · [**Benchmarks**](bench/README.md) · [**Limits**](#what-it-does-not-do-yet)
 
 </div>
 
@@ -61,9 +67,28 @@ flowchart LR
 The [seed](boot/hex0.hex) is small enough to check by hand against the processor's manual, and the whole chain takes about
 a second.
 
+## Install
+
+Ready-built packages for Linux (x86-64 and ARM64) and Apple Silicon Macs, each with the compiler, the libraries and the examples:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Rock-Your-Day/Ore/main/install.sh | sh
+```
+
+It installs into `~/.ore`, after checking the package against the release's SHA-256, and says what to add to `PATH`. Then
+`ore run ~/.ore/examples/hello.ore`. To choose a version, put `ORE_VERSION=v0.1.0` before `sh`; you can also take a package from
+[Releases](https://github.com/Rock-Your-Day/Ore/releases) and unpack it anywhere.
+
+You do not have to trust the download. Each release is made from a tag, and its compilers are, byte for byte, what
+`./bootstrap.sh --hosts` builds from that tag; their checksums are in the release. `gh attestation verify ore-linux-x86_64.tar.gz
+--repo Rock-Your-Day/Ore` also shows that GitHub's workflow built the file.
+
+On a Mac, programs built **for** the Mac can compute and print, but cannot use files or the network yet. Build those for Linux:
+`ore build -t "arm64 linux" ...`.
+
 ## Quick start
 
-The first build needs **x86-64 Linux**, because the seed is x86-64 machine code, and a shell with basic file tools.
+To build Ore from its seed instead: this first build needs **x86-64 Linux**, because the seed is x86-64 machine code, and a shell with basic file tools.
 
 ```
 git clone https://github.com/Rock-Your-Day/Ore.git && cd Ore

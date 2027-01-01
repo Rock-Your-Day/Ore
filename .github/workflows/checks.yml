@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:        # release.yml runs all of this for a tag
 permissions:
   contents: read
 concurrency:
@@ -13,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 env:
   SEED: ${{ github.run_number }}0000       # other random programs in every run; the output says how to repeat them
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}      # what the packages call themselves
 jobs:
   programs:
     name: Programs on every target
@@ -97,3 +99,33 @@ jobs:
           chmod +x /tmp/orec-native
           cmp /tmp/orec-native build/orec-macos
           codesign --verify --strict /tmp/orec-native
+  packages:
+    name: Packages to download
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ./bootstrap.sh --cross && ./bootstrap.sh --hosts
+      - run: python3 tools/package.py "$VERSION" dist
+      - run: python3 tests/release.py dist "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: packages, path: dist, retention-days: 1 }
+  install:
+    name: Install on ${{ matrix.name }}
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm }
+          - { name: an Apple Silicon Mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: packages, path: dist }
+      - run: python3 tests/install.py dist "$VERSION"
