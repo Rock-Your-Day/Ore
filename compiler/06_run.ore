@@ -2,7 +2,7 @@
 // Straight pieces of code: values handed from variable to variable, and the order of long sums.
 global CUR: [i64: 40000];  // what a variable holds now: the name of a value, or itself = what it held at the start
 global CUS: [i64: 40000];  // the piece in which CUR counts
-global VCH: [i64: 256];    // the variables of a piece
+global VCH: [i64: 3000];   // the variables of a piece: at most one for each of its instructions, see straight()
 global NVC: i64;
 global DEP: [i64: 40000];  // how many steps a value waits for the round before; -1 = not at all
 global LEF: [i64: 64];     // the parts of a sum
