@@ -17,6 +17,8 @@ All updates go through a branch and a detailed pull request. Nothing goes direct
 5. GitHub runs `.github/workflows/checks.yml` for every pull request, within minutes. **Wait for it: merge only when every job is green**, and never in the
    seconds after opening. A warning "No AVX-512" means that this part was not tested; after changes to the optimizer or `compiler/07_x86.ore` someone has to run it on such a machine.
    If the text of the pull request says that something could not be tested, it stays open until somebody has.
+   Pull requests that change the compiler, the libraries or what it tests also get `.github/workflows/nightly.yml` (`tests/nightly.py`:
+   bootable images, collected attacks, other TLS programs, GPU, Wine, models, tampering). It runs on `main` every night; look at a failure first.
    Address review comments on the branch; do not rewrite shared `main` history.
 6. Sync local `main` from `origin/main` after the merge.
 
@@ -81,8 +83,8 @@ is never replaced: make a new one.
 ## Checks that run by themselves
 
 `tests/repo.py` (Python only, any system, part of `tests/all.py`) fails when an example is not listed or not built by a test, a
-library or HTTP client call is missing from `docs/SPEC.md`, a documented file does not exist, a test is reachable by nobody, or a
-hook is malformed. In Kiro, `.kiro/hooks/` runs it at the end of a turn, reminds about documentation when a library or example
+library or HTTP client call is missing from `docs/SPEC.md`, a documented file does not exist, a test is reachable by nobody, the
+`README.md` is wrong about when a test runs, or a hook is malformed. In Kiro, `.kiro/hooks/` runs it at the end of a turn, reminds about documentation when a library or example
 is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`).
 
 ## Which tests for which change
@@ -91,14 +93,15 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 |---|---|
 | `install.sh`, `tools/package.py`, releases | `tests/install.py` and `tests/release.py` (after `./bootstrap.sh --hosts` and `tools/package.py dev dist`), both run for every pull request |
 | anything | `./bootstrap.sh --cross`, `tests/all.py` (the same as on GitHub: programs, messages and all `tests/fuzz_*.py`, 5 minutes) |
+| what the nightly checks cover (`lib/`, `boot/`, a backend) | `tests/nightly.py`, all groups or some (5 minutes) |
 | `examples/` | `tests/apps/*.py` (one for each program, all run by `tests/all.py`), `tests/io.py`; add a line to `examples/README.md` |
 | a target for ARM, RISC-V or Windows | `tests/elsewhere.py`: builds programs here, runs them on a real machine that has only Python |
 | optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
 | byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |
 | `match` | `tests/fuzz_match.py 2000 SEED` |
 | types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
-| files, network, runtime | `tests/io.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
-| encryption | `tests/tls/*.py` |
+| files, network, runtime | `tests/io.py`, `tests/deadlines.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
+| encryption | `tests/tls/*.py`; `tests/nightly.py crypto tls` fetches the collections and runs them |
 | models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |
 | `boot/` or `bootstrap.sh` | `tests/tamper.py` |
 | macOS target | `tests/run.py "arm64 macos"`, `tests/macos.py` (files, network, imports, Apple's constants and the programs in `examples/`), `tests/hosts.py` on a Mac; the compiler also builds and runs on Apple Silicon and reproduces itself there |
@@ -132,5 +135,5 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 3. The Apple Silicon macOS target has files and TCP, but runs on one core (`parallel` items one after another), has no
    kernel permission sandbox, and its `web_time` answers -38, so HTTPS to any web server does not work. There is no
    target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
-   (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
+   (of the network only web requests; no files or measurements); RISC-V and the bootable images have only run in QEMU.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.

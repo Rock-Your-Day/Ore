@@ -357,41 +357,63 @@ Language model, 1.8 million parameters:
 
 ## How it is tested
 
-Every pull request runs these; `tests/all.py` runs the same on your machine.
+Every pull request runs the first list; `tests/all.py` runs most of it on your machine. The second list needs attack
+collections, models and programs from outside: `tests/nightly.py` runs every night, and for pull requests that change what it tests.
 
 <details>
 <summary><b>All the tests, one by one</b></summary>
 
+**For every pull request**
+
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | output and exit status of test programs on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/run.py` | output and exit status of every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
 | `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
+| `tests/bytes.py` | arithmetic on bytes in vectors, on every target |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
-| `tests/wasm.py`, `tests/windows.py` | files, arguments and permissions of WebAssembly and Windows programs; what a program may not do it does not import |
-| `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
+| `tests/wasm.py` | files, arguments and permissions of WebAssembly programs; what a program may not do it does not import |
+| `tests/elsewhere.py`, `tests/macos.py` | programs on a real ARM machine, a real Windows machine and a real Mac |
+| `tests/release.py`, `tests/install.py` | the packages to download, and `install.sh` with them on Linux x86-64, Linux ARM64 and a Mac: installing, updating, and releases that are damaged or do not run |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
-| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations), compared with a compiler without it |
-| `tests/floats.py`, `literals.py`, `math64.py`, `json_text.py` | numbers and texts against Python |
+| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py`, `tests/fuzz_bytes.py`, `tests/fuzz_match.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations, bytes, `match`), compared with a compiler without it |
+| `tests/floats.py`, `tests/literals.py`, `tests/math64.py` | numbers and texts against Python |
 | `tests/lock.py`, `tests/packages.py` | what a program gave up stays closed, checked call by call; changed or greedy packages are refused |
 | `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |
 | `tests/io.py` | files, connections, name lookup and the web server against Python on the other end, including forged and broken replies, slow clients, clients that never pause and attempts to leave the directory |
-| `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
-| `tests/bare/boot64.py`, `machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
-| `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
-| `tests/tls/vectors.py` | the cryptography against OpenSSL and, given a copy, the attack collection of Project Wycheproof |
-| `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
-| `tests/tls/hostile.py`, `tlsfuzzer.py` | broken, forged and rude handshakes and records, also from the tlsfuzzer project |
+| `tests/deadlines.py` | time limits: a web request ends in time however slowly the server answers or reads, and a web server lets go of callers who send a byte at a time, also within an encrypted record |
+| `tests/tls/hostile.py` | broken, forged and rude handshakes and records |
+| `tests/tls/rsa.py`, `tests/tls/p384.py`, `tests/tls/x509.py` | signatures and certificates against OpenSSL |
 | `tests/apps/*.py` | the programs in [examples/](examples/README.md), each against servers and clients written in Python |
 | `tests/tls/web.py` | TLS to web servers and the HTTPS client, `GET` and `POST`, against OpenSSL with certificates made for the test |
 | `tests/tls/constant.py` | the steps and addresses of secret operations do not depend on the secrets (Valgrind) |
-| `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
-| `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `tests/docs.py` | compiles every example in the specification |
 | `tests/repo.py` | documentation, tests and Kiro hooks still match the repository |
-| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
+
+**Every night**
+
+| Command | What it does |
+|---|---|
+| `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
+| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
+| `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
+| `tests/tls/vectors.py`, and `tests/tls/rsa.py`, `tests/tls/p384.py` again | the cryptography against OpenSSL and the attack collection of Project Wycheproof |
+| `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
+| `tests/tls/tlsfuzzer.py` | broken and rude handshakes of the tlsfuzzer project |
+| `llm/check_logits.py`, `llm/check_serve.py` | numbers and web API of the model server, also as a bootable image (started by `tests/bare/serve_vm.py`), see [llm/README.md](llm/README.md) |
+| `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
+| `tests/windows.py` | command lines, names, devices and imports of Windows programs, in Wine |
+| `tests/json_text.py` | JSON against Python |
+
+**By hand**
+
+| Command | What it does |
+|---|---|
+| `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
+| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
+| `llm/check_tokens.py` | the tokenizer of the model server against another one |
 
 </details>
 
@@ -423,7 +445,7 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   anything that matters until specialists have looked at it. A program can call ordinary
   web sites (`use webtls`), but revocation is not checked, only ChaCha20-Poly1305 is offered, and the certificate checks are new.
 - **RISC-V and bootable images were only run in QEMU.** Every pull request runs about 190 test programs on a real ARM and a real Windows machine, and on an Apple Silicon Mac;
-  files, network and speed on ARM and Windows were only tested in QEMU and Wine. The entry point and devices that Firecracker
+  on ARM and Windows that includes web requests with time limits; files, servers, encryption and speed there were only tested in QEMU and Wine. The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was
   written on cannot start one. On ARM, Firecracker wants another image format. AVX-512 and AMX images could not be tried either.
 - **Bootable images are simple.** One fixed IPv4 address, TCP only, 64 connections, disks read only, no name lookup.

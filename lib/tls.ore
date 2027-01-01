@@ -26,6 +26,7 @@ const TH_LIMIT: i64 = 14; const TH_SKIP: i64 = 15;      // when the handshake mu
 const TH_RKEY: i64 = 16; const TH_WKEY: i64 = 27; const TH_RSEC: i64 = 38; const TH_WSEC: i64 = 42;
 const TH_HEAD: i64 = 46; const TH_VALUE: i64 = 47; const TH_LEFT: i64 = 48;     // a message after the handshake: bytes of its head, the head, bytes of its body to come
 const TH_CALLER: i64 = 49; const TH_DUMMY: i64 = 50;    // this side called; whether the meaningless "change cipher spec" may come
+const TH_UNTIL: i64 = 51;                               // after the handshake: when everything must be over (set_deadline), or 0
 struct Link@r { h: [i64]@r, in_: [u8]@r, out: [u8]@r }        // always in memory of its own: @static
 fn tls_link(p: i64) -> Link@static {
   raw { return Link(forge([i64]@static, p, 64), forge([u8]@static, p + 512, TLS_IN), forge([u8]@static, (p + 512) + TLS_IN, TLS_OUT)); }
@@ -69,9 +70,30 @@ fn tls_system_recv[b](id: i64, buf: [u8]@b) -> i64 uses net {
   raw { while n == -4 { n = syscall(rt_nr(0, 63), id & 4294967295, addr(buf), len(buf)); } }
   return n;
 }
-fn tls_system_send[b](id: i64, data: [u8]@b) -> i64 uses net {
+// When the present step must be over: what comes first of the handshake's limit and the caller's. 0: no limit.
+fn tls_until(l: Link@static) -> i64 {
+  let a: i64 = l.h[TH_LIMIT]; let b: i64 = l.h[TH_UNTIL];
+  if (a == 0) || (b == 0) { return a | b; }
+  return min(a, b);
+}
+// Waits for bytes until then. 0, or the error. The limit of the socket is for one step only: whoever sends a byte at a
+// time would begin a new one with each.
+fn tls_wait(id: i64, until: i64) -> i64 uses net, clock {
+  let left: i64 = until - clock();
+  if left <= 0 { return -11; }
+  region r {
+    let p: [i64]@r = new(r, [i64], 3);
+    p[0] = (id & 4294967295) | (1 << 32); p[1] = left / 1000000000; p[2] = left % 1000000000;
+    var n: i64 = -4;
+    raw { while n == -4 { n = syscall(rt_nr(271, 73), addr(p), 1, addr(p) + 8, 0, 8); } }
+    if n == 0 { return -11; }
+    return min(n, 0);
+  }
+}
+fn tls_system_send[b](id: i64, data: [u8]@b, until: i64) -> i64 uses net, clock {
   var at: i64 = 0;
   while at < len(data) {
+    if (at > 0) && (until != 0) { if clock() > until { return -11; } }
     var n: i64 = -4;
     raw { while n == -4 { n = syscall(rt_nr(44, 206), id & 4294967295, addr_ro(data) + at, len(data) - at, 16384, 0, 0); } }
     if n < 0 { return n; }
@@ -81,19 +103,19 @@ fn tls_system_send[b](id: i64, data: [u8]@b) -> i64 uses net {
   return 0;
 }
 // Sends one record; type 23 is data, 22 the handshake, 21 an alert.
-fn tls_put[d](l: Link@static, type: i64, data: [u8]@d) -> i64 uses net requires (len(data) <= TLS_PART) {
+fn tls_put[d](l: Link@static, type: i64, data: [u8]@d) -> i64 uses net, clock requires (len(data) <= TLS_PART) {
   let o: [u8]@static = l.out;
   let n: i64 = len(data);
   copy(sub(o, 5, n), data);
   o[1] = 3; o[2] = 3;
-  if l.h[TH_WON] == 0 { o[0] = type; put_be(o, 3, n, 2); return tls_system_send(l.h[TH_ID], sub(o, 0, n + 5)); }
+  if l.h[TH_WON] == 0 { o[0] = type; put_be(o, 3, n, 2); return tls_system_send(l.h[TH_ID], sub(o, 0, n + 5), tls_until(l)); }
   o[0] = 23; put_be(o, 3, n + 17, 2);
   o[n + 5] = type;
   seal(sub(l.h, TH_WKEY, 11), l.h[TH_WSEQ], sub(o, 0, 5), sub(o, 5, n + 1), sub(o, n + 6, 16));
   l.h[TH_WSEQ] = l.h[TH_WSEQ] + 1;
-  return tls_system_send(l.h[TH_ID], sub(o, 0, n + 22));
+  return tls_system_send(l.h[TH_ID], sub(o, 0, n + 22), tls_until(l));
 }
-fn tls_alert(l: Link@static, level: i64, what: i64) -> i64 uses net {
+fn tls_alert(l: Link@static, level: i64, what: i64) -> i64 uses net, clock {
   region r { let a: [u8]@r = new(r, [u8], 2); a[0] = level; a[1] = what; return tls_put(l, 21, a); }
 }
 // Waits until n bytes that are not decrypted yet are there. 1, 0 at the end, or the error.
@@ -104,12 +126,13 @@ fn tls_fill(l: Link@static, n: i64) -> i64 uses net, clock {
     for i in 0..m { l.in_[i] = l.in_[h[TH_NEXT] + i]; }
     h[TH_NEXT] = 0; h[TH_HAVE] = m;
   }
+  let until: i64 = tls_until(l);
   while (h[TH_HAVE] - h[TH_NEXT]) < n {
     if h[TH_HAVE] == h[TH_NEXT] { h[TH_HAVE] = 0; h[TH_NEXT] = 0; }
+    if until != 0 { let e: i64 = tls_wait(h[TH_ID], until); if e < 0 { return e; } }
     let k: i64 = tls_system_recv(h[TH_ID], sub(l.in_, h[TH_HAVE], TLS_IN - h[TH_HAVE]));
     if k <= 0 { return k; }
     h[TH_HAVE] = h[TH_HAVE] + k;
-    if h[TH_LIMIT] != 0 { if clock() > h[TH_LIMIT] { return -11; } }
   }
   return 1;
 }
@@ -167,7 +190,7 @@ fn tls_next(l: Link@static) -> i64 uses net, clock {
   }
 }
 // Ends the connection after a failure and tells the other side if it is its fault.
-fn tls_fail(l: Link@static, e: i64) -> i64 uses net {
+fn tls_fail(l: Link@static, e: i64) -> i64 uses net, clock {
   var error: i64 = e;
   if e <= -1000 { if l.h[TH_BROKEN] == 0 { let _: i64 = tls_alert(l, 2, -1000 - e); } error = -71; }
   if l.h[TH_BROKEN] == 0 { l.h[TH_BROKEN] = error; }
@@ -230,7 +253,7 @@ fn tls_later(l: Link@static) -> i64 {
   }
   return h[TH_OWE] - owed;
 }
-fn tls_reply(l: Link@static) -> i64 uses net {
+fn tls_reply(l: Link@static) -> i64 uses net, clock {
   l.h[TH_OWE] = 0;
   region r {
     let m: [u8]@r = new(r, [u8], 5); m[0] = 24; m[3] = 1;
@@ -240,7 +263,7 @@ fn tls_reply(l: Link@static) -> i64 uses net {
     return e;
   }
 }
-fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net {
+fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net, clock {
   if l.h[TH_BROKEN] != 0 { return l.h[TH_BROKEN]; }
   if len(data) == 0 { return 0; }
   var e: i64 = 0;
@@ -250,7 +273,8 @@ fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net {
   if e < 0 { l.h[TH_BROKEN] = e; return e; }                 // a part of a record may have left
   return n;
 }
-// Called by recv (0), send (1), finish (2), when the stream is dropped (3), and to see whether anything received waits (4).
+// Called by recv (0), send (1), finish (2), when the stream is dropped (3), to see whether anything received waits (4),
+// and to say when everything must be over (5).
 fn tls_call(c: i64, k: i64) uses sys, net, clock {
   raw {
     let w: [i64]@static = forge([i64]@static, c, 4);
@@ -267,6 +291,7 @@ fn tls_call(c: i64, k: i64) uses sys, net, clock {
       rt_unlock(w[0]);
       return;
     }
+    if k == 5 { l.h[TH_UNTIL] = w[1]; w[3] = 0; return; }
     if k == 4 { w[3] = (l.h[TH_END] - l.h[TH_AT]) + (l.h[TH_HAVE] - l.h[TH_NEXT]); return; }
     if k == 3 {
       poke(i64, addr_ro(TLS_TABLE) + ((l.h[TH_ID] & 65535) * 8), 0);
@@ -437,7 +462,7 @@ fn tls_message[t](t: Talk@t, most: i64) -> i64 uses net, clock {
   }
   return m[0];
 }
-fn tls_say[t, d](t: Talk@t, data: [u8]@d) -> i64 uses net {
+fn tls_say[t, d](t: Talk@t, data: [u8]@d) -> i64 uses net, clock {
   // sends messages, which count as said
   sha_add(t.t, data);
   var at: i64 = 0;
@@ -632,7 +657,7 @@ fn tls_server[k, c](l: Link@static, own: [u8]@k, certs: [u8]@c) -> i64 uses net,
     return 0;
   }
 }
-fn tls_dummy(l: Link@static) -> i64 uses net { region r { let a: [u8]@r = new(r, [u8], 1); a[0] = 1; return tls_put(l, 20, a); } }
+fn tls_dummy(l: Link@static) -> i64 uses net, clock { region r { let a: [u8]@r = new(r, [u8], 1); a[0] = 1; return tls_put(l, 20, a); } }
 fn add_der_number[o, n](o: list [u8]@o, n: [u8]@n) {
   var i: i64 = 0;
   while (i < (len(n) - 1)) && (n[i] == 0) { i = i + 1; }
@@ -806,7 +831,7 @@ fn tls_key_file[p](r: region, path: [u8]@p) -> TlsKey@r uses file {
     return k;
   }
 }
-fn tls_ready(p: i64, e: i64) -> i64 uses net {
+fn tls_ready(p: i64, e: i64) -> i64 uses net, clock {
   let l: Link@static = tls_link(p);
   l.h[TH_LIMIT] = 0; l.h[TH_DUMMY] = 0;
   if e < 0 { let _: i64 = tls_fail(l, e); }
