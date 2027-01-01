@@ -1,8 +1,14 @@
+Ore
+Copyright 2026-2027 Rock Your Day
+
+Licensed under the Apache License 2.0 with the LLVM exception; see LICENSE.
+
 Ore contains data from others
 =============================
 
 lib/unicode.ore holds a table of which characters are letters and numbers, derived from the Unicode Character Database
-(version 15.1.0) by tools/gen_unicode.py. That data is under the following license.
+(version 15.1.0) by tools/gen_unicode.py. That data is under the following license. Programs built with 'use unicode'
+contain the table.
 
 UNICODE LICENSE V3
 

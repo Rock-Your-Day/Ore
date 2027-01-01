@@ -1,6 +1,7 @@
 # Contributing to Ore
 
-Changes are welcome. Everything reaches `main` through a branch and a pull request.
+Changes are welcome. Everything reaches `main` through a branch and a pull request. What you contribute is under the
+project's license, the [Apache License 2.0 with the LLVM exception](LICENSE), as section 5 of that license says.
 
 ## Build and test
 

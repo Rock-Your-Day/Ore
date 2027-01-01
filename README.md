@@ -10,6 +10,7 @@
 226 bytes of hand-written machine code grow into a compiler that compiles itself.
 
 [![checks](https://github.com/Rock-Your-Day/Ore/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Rock-Your-Day/Ore/actions/workflows/checks.yml)
+[![license: Apache 2.0 with LLVM exception](https://img.shields.io/badge/license-Apache_2.0_with_LLVM_exception-6e7781)](LICENSE)
 ![seed: 226 bytes](https://img.shields.io/badge/seed-226_bytes-b45309)
 ![compiler: self-hosting](https://img.shields.io/badge/compiler-self--hosting-d97706)
 ![C or LLVM: none](https://img.shields.io/badge/C_or_LLVM-none-2ea44f)
@@ -423,4 +424,11 @@ libraries, in Ore · `lm/` the small language model and its training · `llm/` s
 ## Contributing and security
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to make a change. Please report security problems privately, as
-[SECURITY.md](SECURITY.md) describes. The Unicode table in `lib/unicode.ore` comes with [its own notice](NOTICE).
+[SECURITY.md](SECURITY.md) describes.
+
+## License
+
+Ore is licensed under the [Apache License 2.0 with the LLVM exception](LICENSE). Parts of Ore's runtime and libraries are
+compiled into every program; the exception lets you ship your programs without carrying Ore's license and notices with them.
+The table in `lib/unicode.ore`, which only programs with `use unicode` contain, comes from Unicode and has
+[its own notice](NOTICE).
