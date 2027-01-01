@@ -21,7 +21,10 @@ fn wasi_error(n: i64) -> i64 uses sys {
     if n == 0 { e = rt_machine(0, p); } if n == 12 { e = rt_machine(12, p); }
     // the rest only if main has the permission: a program does not even ask the host for what it may not use
     if (PERMS & 25) != 0 { if n == 1 { e = rt_machine(1, p); } }
-    if (PERMS & 9) != 0 { if n == 13 { e = rt_machine(13, p); } if n == 14 { e = rt_machine(14, p); } }
+    if (PERMS & 9) != 0 {
+      if n == 13 { e = rt_machine(13, p); } if n == 14 { e = rt_machine(14, p); }
+      if n == 20 { e = rt_machine(20, p); } if n == 21 { e = rt_machine(21, p); }
+    }
     if (PERMS & 12) != 0 { if n == 11 { e = rt_machine(11, p); } }
     if (PERMS & 24) != 0 {
       if n == 2 { e = rt_machine(2, p); } if n == 3 { e = rt_machine(3, p); } if n == 4 { e = rt_machine(4, p); }
@@ -35,17 +38,26 @@ fn wasi_error(n: i64) -> i64 uses sys {
   }
 }
 fn wasi_start() uses sys {
-  // a block as Linux makes it on the stack: how many arguments, then their addresses
+  // a block as Linux makes it on the stack: how many arguments, their addresses and a 0, then those of the environment
+  // and a 0
   raw {
     let o: i64 = addr(WASI_OUT);
     let _: i64 = wasi(12, o, 8, 0, 0); RT_SEED = WASI_OUT[0];
     if (PERMS & 9) == 0 { return; }
     if wasi(13, o, o + 8, 0, 0) != 0 { return; }
     let n: i64 = peek(u32, o); let size: i64 = peek(u32, o + 8);
-    let list: i64 = rt_alloc((n * 4) + 8); let text: i64 = rt_alloc(size + 8); let p: i64 = rt_alloc((n * 8) + 32);
+    var m: i64 = 0; var more: i64 = 0;                   // a host that gives no environment is fine
+    if wasi(20, o, o + 8, 0, 0) == 0 { m = peek(u32, o); more = peek(u32, o + 8); }
+    let list: i64 = rt_alloc((n * 4) + 8); let text: i64 = rt_alloc(size + 8);
+    let list2: i64 = rt_alloc((m * 4) + 8); let text2: i64 = rt_alloc(more + 8);
+    let p: i64 = rt_alloc(((n + m) * 8) + 32);
     if wasi(14, list, text, 0, 0) != 0 { return; }
+    if m > 0 { if wasi(21, list2, text2, 0, 0) != 0 { m = 0; } }
     poke(i64, p, n);
     for i in 0..n { poke(i64, (p + 8) + (i * 8), peek(u32, list + (i * 4))); }
+    poke(i64, (p + 8) + (n * 8), 0);
+    for i in 0..m { poke(i64, (p + 16) + ((n + i) * 8), peek(u32, list2 + (i * 4))); }
+    poke(i64, (p + 16) + ((n + m) * 8), 0);
     RT_SP = p;
   }
 }

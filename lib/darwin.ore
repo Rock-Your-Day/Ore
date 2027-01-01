@@ -72,16 +72,22 @@ fn darwin_result(r: i64) -> i64 uses sys {
   }
 }
 fn darwin_start() uses sys {
-  // LC_MAIN gives argc in x0 and argv in x1; the entry puts both in the block rt_start received.
-  // Ore expects argc followed by the argument pointers, as on a Linux stack.
+  // LC_MAIN gives argc in x0, argv in x1 and the environment in x2; the entry puts them in the block rt_start received.
+  // Ore expects what is on a Linux stack: argc, the argument pointers, 0, the environment pointers, 0.
   raw {
     let argc: i64 = peek(i64, RT_SP);
     let argv: i64 = peek(i64, RT_SP + 8);
-    let args: i64 = rt_alloc((argc + 2) * 8);
+    let envp: i64 = peek(i64, RT_SP + 16);
+    var m: i64 = 0;
+    if envp != 0 { while peek(i64, envp + (m * 8)) != 0 { m = m + 1; } }    // 0: built by a compiler from before this
+    let args: i64 = rt_alloc(((argc + m) + 3) * 8);
     poke(i64, args, argc);
     var i: i64 = 0;
     while i < argc { poke(i64, args + (8 + (i * 8)), peek(i64, argv + (i * 8))); i = i + 1; }
     poke(i64, args + (8 + (argc * 8)), 0);
+    i = 0;
+    while i < m { poke(i64, args + (16 + ((argc + i) * 8)), peek(i64, envp + (i * 8))); i = i + 1; }
+    poke(i64, args + (16 + ((argc + m) * 8)), 0);
     RT_SP = args;
     // a random seed for hash(); getentropy gives at most 256 bytes
     let _: i64 = darwin_fn(5, addr(DARWIN_SEED), 8, 0, 0, 0);
