@@ -1,0 +1,26 @@
+//@tests/ok/andnot_branch.ore
+// A branch on (x ^ -1) & y. The optimizer turns this into one instruction, "y without x"; the branch has to test
+// that result. The order of the answers is printed, because x & y is 0 just as often as y without x is.
+use io;
+fn brings_new(have: i64, want: i64) -> bool {
+  if ((have ^ -1) & want) != 0 { return true; }
+  return false;
+}
+fn all_there(have: i64, want: i64) -> bool {
+  if (want & (have ^ -1)) == 0 { return true; }
+  return false;
+}
+fn main() -> i64 uses write {
+  var a: i64 = 0;
+  var b: i64 = 0;
+  for have in 0..16 {
+    for want in 0..16 {
+      a = ((a * 31) + i64(brings_new(have, want))) % 1000000007;
+      b = ((b * 31) + i64(all_there(have, want))) % 1000000007;
+    }
+  }
+  print_int(i64(brings_new(5, 5))); print(" "); print_int(i64(brings_new(0, 5))); print(" ");
+  print_int(a); print(" "); print_int(b); print("\n");
+  return 0;
+}
+//= 0 1 403169981 641322208
