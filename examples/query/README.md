@@ -3,7 +3,7 @@
 One program of five files, no database and nothing to import: it reads the files, answers, and ends.
 
 ```
-tools/ore build -H 8000000000 -o query examples/query/*.ore
+tools/ore build -H 8000000000 -o query examples/query/*.ore     # -H: the most memory it may use; on a Mac at most 2000000000
 ./query "SELECT city, count(*) AS n, round(avg(price), 2) AS mean FROM 'sales.csv' WHERE price > 1 GROUP BY city ORDER BY n DESC LIMIT 3"
 ```
 ```

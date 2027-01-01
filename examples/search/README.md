@@ -3,7 +3,7 @@
 Finds the sections of text and Markdown files that fit a question, the best first. A command, a JSON service and a web page in one program of four files.
 
 ```
-tools/ore build -H 8000000000 -o search examples/search/*.ore
+tools/ore build -H 8000000000 -o search examples/search/*.ore     # -H: the most memory it may use; on a Mac at most 2000000000
 ./search -q 'memory "split view" -windows' docs/*.md README.md       # the ten best
 ./search -json 'memory region' docs/*.md                             # the same for programs
 ./search 8080 docs/*.md README.md                                    # http://127.0.0.1:8080/ and /search?q=WORDS&limit=10

@@ -650,6 +650,7 @@ code is checked but not emitted.
     `file`, answers -13; on Linux the kernel ends the program.
   - HTTPS to any web server (`use webtls`, `https_get`, `https_request`) does not work yet: it needs the date, which only
     Linux is asked for. Connections with a known key (`secure_to`, `https_get_pinned`) and TLS servers work.
+  - The heap is at most `-H 2000000000`: above it are the libraries of the system. `tools/ore` refuses more.
   A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
 - `limit_files` and `limit_ports` answer with an error on Windows and macOS.
 

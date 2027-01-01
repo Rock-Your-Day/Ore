@@ -3,7 +3,7 @@
 Takes requests over HTTPS and passes each to the server that its path belongs to. The other examples listen only on their own machine; this one makes them reachable, encrypted and with a token where you want one.
 
 ```
-tools/ore build -H 4000000000 -o gateway examples/gateway/*.ore
+tools/ore build -H 2000000000 -o gateway examples/gateway/*.ore
 ./gateway -check gateway.json          # looks at the file and does nothing else
 ./gateway gateway.json
 ```

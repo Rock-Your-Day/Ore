@@ -83,8 +83,8 @@ You do not have to trust the download. Each release is made from a tag, and its 
 `./bootstrap.sh --hosts` builds from that tag; their checksums are in the release. `gh attestation verify ore-linux-x86_64.tar.gz
 --repo Rock-Your-Day/Ore` also shows that GitHub's workflow built the file.
 
-On a Mac, programs built **for** the Mac can use files and the network. They run on one core, there is no kernel permission
-sandbox, and HTTPS to any web server does not work there yet. For those, build for Linux: `ore build -t "arm64 linux" ...`.
+On a Mac, programs built **for** the Mac can use files and the network. They run on one core with at most 2 GB of memory
+(`-H 2000000000`), there is no kernel permission sandbox, and HTTPS to any web server does not work there yet. For those, build for Linux: `ore build -t "arm64 linux" ...`.
 
 ## Quick start
 
@@ -383,7 +383,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
 | `tests/run.py` | output and exit status of every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
-| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
+| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, detection of unexpected exit codes, and the limit of memory on macOS |
 | `tests/bytes.py` | arithmetic on bytes in vectors, on every target |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
 | `tests/wasm.py` | files, arguments and permissions of WebAssembly programs; what a program may not do it does not import |
@@ -411,7 +411,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | Command | What it does |
 |---|---|
 | `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
-| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
+| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption, and a clock that pauses at the start do not upset |
 | `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
 | `tests/tls/vectors.py`, and `tests/tls/rsa.py`, `tests/tls/p384.py` again | the cryptography against OpenSSL and the attack collection of Project Wycheproof |
 | `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |

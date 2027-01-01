@@ -5,7 +5,7 @@ software: the arithmetic, the tokenizer, HTTP, JSON and TLS are all in this repo
 
 ```
 B="llm/gguf.ore llm/token.ore llm/model.ore llm/chat.ore llm/page.ore llm/serve_main.ore"
-tools/ore build -H 8000000000 -o serve $B            # -H: the most memory it may use, in bytes
+tools/ore build -H 8000000000 -o serve $B            # -H: the most memory it may use, in bytes; on a Mac at most 2000000000
 ./serve MODEL.gguf 8080                              # then open http://127.0.0.1:8080/
 ./serve MODEL.gguf 8443 4096 0.0.0.0 server.pem      # 4096 tokens of memory, every network, HTTPS
 ```

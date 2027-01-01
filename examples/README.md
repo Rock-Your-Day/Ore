@@ -13,7 +13,7 @@ Each is a folder with a few numbered files and a README that explains them.
 | [gateway](gateway/README.md) | one HTTPS address in front of several servers | a configuration that is checked, failover, and what a proxy must not let through | `tests/apps/gateway.py`, with servers that misbehave |
 
 ```
-tools/ore build -H 4000000000 -o store examples/store/*.ore       # all files of a folder; -H: the most memory it may use, in bytes
+tools/ore build -H 2000000000 -o store examples/store/*.ore       # all files of a folder; -H: the most memory it may use, in bytes
 ```
 
 ## Small programs
@@ -41,7 +41,8 @@ tools/ore build -t "arm64 linux" -o sites examples/sites.ore      # for another 
 Programs that use files or the network run on Linux and on Apple Silicon Macs; `http.ore` and `fetch.ore` also run on the other
 systems that `docs/SPEC.md` lists for `use net`. HTTPS to any web server (`get.ore`, `sites.ore`) needs Linux so far, for the
 date, and so does `agent` with a model server on another machine: on a Mac, run those in a Linux container. On a Mac `notes.ore` and the bigger programs cannot limit
-themselves to their files and ports, and say so, and servers answer one connection at a time.
+themselves to their files and ports, and say so, servers answer one connection at a time, and a program has at most 2 GB of
+memory: `-H 2000000000` instead of the larger numbers in some commands here.
 
 Each binary contains everything it needs: copy it to a Linux machine of the same processor and start it.
 

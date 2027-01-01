@@ -3,7 +3,7 @@
 A program of three files that keeps values of up to 4 MB under names, behind a web API with a token.
 
 ```
-tools/ore build -H 4000000000 -o store examples/store/*.ore
+tools/ore build -H 2000000000 -o store examples/store/*.ore
 openssl rand -hex 24 > token && mkdir -m 700 data && ./store 8080 data token
 
 A="Authorization: Bearer $(cat token)"
