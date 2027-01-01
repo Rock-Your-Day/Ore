@@ -6,7 +6,7 @@ import hashlib, hmac, json, os, random, subprocess, sys, tempfile
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils, x25519
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); sys.path.insert(0, root + "/tests"); from targets import RUN; wyche = sys.argv[1] if len(sys.argv) > 1 else ""; target = sys.argv[2] if len(sys.argv) > 2 else ""
 prog = tempfile.mkdtemp() + "/vectors"
@@ -24,6 +24,14 @@ for n in list(range(0, 140)) + [255, 256, 257, 511, 512, 960, 1023, 1024, 1025, 
     b = bytearray(c); b[R.randrange(len(b))] ^= 1 << R.randrange(8); case("open", [k, v, a, bytes(b[:-16]), bytes(b[-16:])], bytes(b[:-16]), False)
 for i in range(40):       # numbers near the ends of their pieces, for the carries
     k = bytes(R.choice([0, 255]) for _ in range(32)); v = bytes(12); d = bytes(R.choice([0, 255]) for _ in range(300)); c = ChaCha20Poly1305(k).encrypt(v, d, None); case("seal", [k, v, b"", d], c)
+# AES-128-GCM runs on 32, 128, 256 or 512 blocks at a time, of which the first two are not for data
+for n in list(range(0, 140)) + [m * 16 * 32 * v + e for v in (1, 4, 8, 16) for m in (1, 2) for e in (-33, -32, -31, -17, -16, -15, -1, 0, 1)] + [4000, 16384, 16385, 65537]:
+    k, v, a, d = R.randbytes(16), R.randbytes(12), R.randbytes(R.choice([0, 5, 13, 16, 20, 32, 47])), R.randbytes(n); s = R.choice([0, 1, 255, 2 ** 32 - 1, 2 ** 32, R.randrange(2 ** 63)])
+    case("aes", [k, v, a, d, s.to_bytes(8, "big")], AESGCM(k).encrypt(v[:4] + (int.from_bytes(v[4:], "big") ^ s).to_bytes(8, "big"), d, a))
+    c = AESGCM(k).encrypt(v, d, a); case("aesopen", [k, v, a, c[:-16], c[-16:]], d)
+    b = bytearray(c); b[R.randrange(len(b))] ^= 1 << R.randrange(8); case("aesopen", [k, v, a, bytes(b[:-16]), bytes(b[-16:])], bytes(b[:-16]), False)
+for i in range(60):       # all bits of a byte equal
+    k, v = (bytes(R.choice([0, 255]) for _ in range(j)) for j in (16, 12)); d = bytes(R.choice([0, 255]) for _ in range(300)); case("aes", [k, v, b"", d, bytes(8)], AESGCM(k).encrypt(v, d, None))
 for i in range(150):
     a, b = x25519.X25519PrivateKey.generate(), x25519.X25519PrivateKey.generate(); s = a.private_bytes_raw()
     case("x", [s, b.public_key().public_bytes_raw()], a.exchange(b.public_key())); case("x", [s, bytes([9] + [0] * 31)], a.public_key().public_bytes_raw())
@@ -65,6 +73,11 @@ if wyche:
             if len(t["iv"]) != 24: continue
             v = t["result"] != "invalid"; case("open", [H(t["key"]), H(t["iv"]), H(t["aad"]), H(t["ct"]), H(t["tag"])], H(t["msg"]) if v else H(t["ct"]), v, f"wycheproof aead {t['tcId']}")
             if v: case("seal", [H(t["key"]), H(t["iv"]), H(t["aad"]), H(t["msg"])], H(t["ct"] + t["tag"]))
+    for g in load("aes_gcm"):
+        for t in g["tests"]:
+            if (g["keySize"], g["ivSize"], g["tagSize"]) != (128, 96, 128): continue
+            v = t["result"] == "valid"; case("aesopen", [H(t["key"]), H(t["iv"]), H(t["aad"]), H(t["ct"]), H(t["tag"])], H(t["msg"]) if v else H(t["ct"]), v, f"wycheproof aes {t['tcId']}")
+            if v: case("aes", [H(t["key"]), H(t["iv"]), H(t["aad"]), H(t["msg"]), bytes(8)], H(t["ct"] + t["tag"]))
     for g in load("ecdsa_secp256r1_sha256_p1363"):
         for t in g["tests"]:
             if len(t["sig"]) == 128: case("verify", [H(g["publicKey"]["uncompressed"]), hashlib.sha256(H(t["msg"])).digest(), H(t["sig"])], b"", t["result"] == "valid", f"wycheproof ecdsa {t['tcId']}")

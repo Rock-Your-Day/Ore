@@ -575,6 +575,7 @@ fn wa_ins(i: i64) {
     wa_get(a);
     if k == 0 { wa_get(b); wa_v(174); }
     else if k == 1 { wa_get(b); wa_v(81); }
+    else if k == 2 { wa_get(b); wa_v(78); }
     else { wa_lset(wa_tv(0)); wa_lget(wa_tv(0)); wa_i32(k - 64); wa_v(171); wa_lget(wa_tv(0)); wa_i32(96 - k); wa_v(173); wa_v(80); }
     wa_set(d);
   }

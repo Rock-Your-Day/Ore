@@ -29,7 +29,7 @@ Each binary contains everything it needs: copy it to a Linux machine of the same
 ## What these programs do not do
 
 - Certificate revocation is not checked.
-- TLS 1.3 with ChaCha20-Poly1305 only, so some servers cannot be reached.
+- TLS 1.3 with X25519 only, so servers that are older or insist on another key exchange cannot be reached.
 - The cryptography has had no review from outside the project. Do not rely on it for anything that matters yet.
 
 ## Site checker

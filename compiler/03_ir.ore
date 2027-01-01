@@ -29,7 +29,7 @@ const O_VSUM: i64 = 24;
 const O_FMA: i64 = 25;     // d = a*b + c
 const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
 const O_MULHI: i64 = 27;   // upper half of the product, unsigned or, with K = 1, signed
-const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
+const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 2: a and b, 64 + n: a turned left by n bits
 const O_VX: i64 = 29;      // operation K & 255 on lanes, see 06_vec
 const O_COUNT: i64 = 30;   // bits of a: 0 zeros below the lowest 1, 1 zeros above the highest 1, 2 ones;
                             // 3, 4: the lower 4 bytes or all 8 in the opposite order

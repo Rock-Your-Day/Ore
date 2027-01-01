@@ -334,7 +334,8 @@ The same 17 mistakes in every language:
 | Qwen3 1.7B, reading a prompt | 462-471 tokens/s | llama.cpp 290-304 |
 | Qwen3 1.7B, writing | 24 tokens/s | llama.cpp 30 |
 | Web server, a new connection for each request | 58,000/s | nginx 96,000, Go 46,000, JavaScript 20,000 |
-| Encryption (ChaCha20-Poly1305), one core | 870 MB/s | OpenSSL 3,808 |
+| Encryption, one core: ChaCha20-Poly1305 | 870 MB/s | OpenSSL 3,808 |
+| ... AES-128-GCM, for servers without ChaCha20 | 180 MB/s | OpenSSL 14,878 |
 
 Language model, 1.8 million parameters:
 
@@ -442,8 +443,8 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.
 - **The encryption has had no outside review.** The tests above are ours. Keep a proven server in front of
-  anything that matters until specialists have looked at it. A program can call ordinary
-  web sites (`use webtls`), but revocation is not checked, only ChaCha20-Poly1305 is offered, and the certificate checks are new.
+  anything that matters until specialists have looked at it; [docs/REVIEW.md](docs/REVIEW.md) is written for them. A program can call ordinary
+  web sites (`use webtls`), but revocation is not checked, the only key exchange is X25519, AES is slow (it uses no AES instructions of the processor), and AES and the certificate checks are new.
 - **RISC-V and bootable images were only run in QEMU.** Every pull request runs about 190 test programs on a real ARM and a real Windows machine, and on an Apple Silicon Mac;
   on ARM and Windows that includes web requests with time limits; files, servers, encryption and speed there were only tested in QEMU and Wine. The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was

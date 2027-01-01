@@ -136,4 +136,5 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
    kernel permission sandbox, and its `web_time` answers -38, so HTTPS to any web server does not work. There is no
    target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
    (of the network only web requests; no files or measurements); RISC-V and the bootable images have only run in QEMU.
-4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.
+4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review, and its AES
+   uses no AES instructions of the processor (180 MB/s); no calls into C libraries.

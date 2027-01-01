@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""lib/tls.ore against others who lie: damaged bytes on the way in both directions, and a small TLS 1.3 of its own
+"""lib/tls.ore with both of its ciphers against others who lie: damaged bytes on the way in both directions, and a small TLS 1.3 of its own
 that knows the keys and sends wrong messages properly encrypted. Neither side of Ore may crash, hang, accept
 something wrong or give out a byte that was not really sent.   hostile.py [SEED] [ROUNDS]"""
 import base64, concurrent.futures as cf, ctypes, hashlib, hmac, os, random, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, x25519
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); T = tempfile.mkdtemp(); seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1; rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 400
 die = lambda: ctypes.CDLL(None).prctl(1, signal.SIGKILL); bad = 0; n = 0
 def check(name, ok, info=""):
@@ -27,8 +27,8 @@ def label(s, l, c, k):
     return o[:k]
 v16 = lambda b: len(b).to_bytes(2, "big") + b; v24 = lambda b: len(b).to_bytes(3, "big") + b; msg = lambda t, b: bytes([t]) + v24(b)
 class Side:
-    def __init__(s, sock): s.s = sock; s.r = s.w = None; s.buf = b""; s.hs = b""; s.said = b""; sock.settimeout(8)
-    def key(s, secret): return [ChaCha20Poly1305(label(secret, b"key", b"", 32)), int.from_bytes(label(secret, b"iv", b"", 12), "big"), 0]
+    def __init__(s, sock, aes): s.aes = aes; s.suite = b"\x13\x01" if aes else b"\x13\x03"; s.s = sock; s.r = s.w = None; s.buf = b""; s.hs = b""; s.said = b""; sock.settimeout(8)
+    def key(s, secret): return [AESGCM(label(secret, b"key", b"", 16)) if s.aes else ChaCha20Poly1305(label(secret, b"key", b"", 32)), int.from_bytes(label(secret, b"iv", b"", 12), "big"), 0]
     def send(s, t, b, pad=0):
         if s.w is None: s.s.sendall(bytes([t, 3, 3]) + v16(b)); return
         c, iv, q = s.w; s.w[2] += 1; x = b + bytes([t]) + bytes(pad); h = b"\x17\x03\x03" + (len(x) + 16).to_bytes(2, "big"); s.s.sendall(h + c.encrypt((iv ^ q).to_bytes(12, "big"), x, h))
@@ -64,9 +64,9 @@ def hurt(R, b):
         elif k == 5: b += R.randbytes(R.choice([1, 40]))
         else: b[1:4] = R.randrange(1 << 24).to_bytes(3, "big")
     return bytes(b)
-def server(sock, R, what):
+def server(sock, R, what, aes):
     """answers one ClientHello as server and lies in the way 'what' says"""
-    s = Side(sock); ch = s.message(); at = 39 + ch[38]; at += 2 + int.from_bytes(ch[at:at + 2], "big"); at += 1 + ch[at] + 2; peer = None; sid = ch[38:39 + ch[38]]
+    s = Side(sock, aes); ch = s.message(); at = 39 + ch[38]; at += 2 + int.from_bytes(ch[at:at + 2], "big"); at += 1 + ch[at] + 2; peer = None; sid = ch[38:39 + ch[38]]
     while at < len(ch):
         k, l = int.from_bytes(ch[at:at + 2], "big"), int.from_bytes(ch[at + 2:at + 4], "big")
         if k == 51: peer = ch[at + 10:at + 42]
@@ -80,7 +80,7 @@ def server(sock, R, what):
     if what == "no key": ext = ext[:6]
     rnd = H(b"HelloRetryRequest") if what == "retry" else R.randbytes(32)
     if what == "other session": sid = b"\x20" + bytes(32)
-    sh = msg(2, b"\3\3" + rnd + sid + (b"\x13\x01" if what == "other cipher" else b"\x13\x03") + b"\0" + v16(ext))
+    sh = msg(2, b"\3\3" + rnd + sid + (b"\x13\x02" if what == "other cipher" else s.suite) + b"\0" + v16(ext))
     if what == "hurt hello": sh = hurt(R, sh)
     if what == "hello with more": s.send(22, sh + msg(8, b"\0\0"))
     else: s.send(22, sh)
@@ -119,35 +119,35 @@ def server(sock, R, what):
     try: sock.recv(1000)
     except OSError: pass
 BODY = want(50000); good = {"nothing", "many pieces", "ticket"}
-def call(what, sd, web=False):
+def call(what, sd, web=False, aes=False):
     R = random.Random(sd); l = socket.create_server(("127.0.0.1", 0)); l.settimeout(8)
     def go():
         try:
             c = l.accept()[0]
-            with c: server(c, R, what)
+            with c: server(c, R, what, aes)
         except Exception: pass
     t = threading.Thread(target=go, daemon=True); t.start(); at = str(l.getsockname()[1]); how = [T + "/web", "127.0.0.1", at, "localhost", T + "/crt"] if web else [T + "/fetch", "localhost", at, "/", pin]
     r = subprocess.run(how, capture_output=True, timeout=30, preexec_fn=die); l.close(); t.join(9); return r
 reply = b"HTTP/1.1 200 OK\r\n\r\n" + BODY
 def caller():
-    for web, who in ((False, "caller"), (True, "web caller")):
+    for web, aes, who in ((False, False, "caller"), (True, False, "web caller"), (False, True, "caller with AES"), (True, True, "web caller with AES")):
         for what in ("nothing", "many pieces", "ticket", "zero key", "version twice", "unknown extension", "no version", "no key", "retry", "other session", "other cipher", "hello with more", "wants a certificate", "no certificate", "empty list", "signed by another", "signed as client", "old signature", "signature with zeros", "other signature kind", "no signature", "wrong finish", "order", "more after finish", "data too early", "bad ticket", "certificate afterwards", "endless ticket", "cut off"):
-            r = call(what, 1, web)
+            r = call(what, 1, web, aes)
             if what in good: check(who + ": " + what, r.returncode == 0 and r.stdout == reply, (r.returncode, r.stdout[:60], r.stderr))
             else: check(who + ": " + what + ": refused", r.returncode == 1 and (r.stdout == b"" or (what == "cut off" and reply.startswith(r.stdout))), (r.returncode, r.stdout[:60], r.stderr))
     def one(i):
-        w = ("hurt hello", "hurt 8", "hurt 11", "hurt 15", "hurt 20")[i % 5]; r = call(w, seed * 100000 + i); return None if r.returncode == 1 and r.stdout == b"" else (w, i, r.returncode, r.stdout[:50], r.stderr)
+        w = ("hurt hello", "hurt 8", "hurt 11", "hurt 15", "hurt 20")[i % 5]; r = call(w, seed * 100000 + i, aes=i % 2 == 1); return None if r.returncode == 1 and r.stdout == b"" else (w, i, r.returncode, r.stdout[:50], r.stderr)
     with cf.ThreadPoolExecutor(8) as ex: res = [x for x in ex.map(one, range(rounds)) if x]
     # a certificate that is changed outside its key is still the pinned key, and an extension list may be anything: these end well or with an error, never with wrong data
     wrong = [x for x in res if not (x[2] == 0 and x[0] in ("hurt 11", "hurt 8", "hurt hello"))]; check(f"caller: {rounds} damaged messages, properly encrypted: refused", not wrong, wrong[:4])
 
-def client(R, what):
+def client(R, what, aes):
     """a caller that lies; returns the answer or the alert"""
-    c = Side(socket.create_connection(("127.0.0.1", port), 8)); me = x25519.X25519PrivateKey.generate(); e = lambda t, b: t.to_bytes(2, "big") + v16(b)
+    c = Side(socket.create_connection(("127.0.0.1", port), 8), aes); me = x25519.X25519PrivateKey.generate(); e = lambda t, b: t.to_bytes(2, "big") + v16(b)
     ext = [e(43, b"\2\3\4"), e(10, v16(b"\0\x1d")), e(13, v16(b"\4\3")), e(51, v16(b"\0\x1d" + v16(me.public_key().public_bytes_raw()))), e(0, v16(b"\0" + v16(b"localhost")))]; R.shuffle(ext)
-    ch = msg(1, b"\3\3" + R.randbytes(32) + b"\x20" + R.randbytes(32) + v16(b"\x13\x03") + b"\1\0" + v16(b"".join(ext)))
+    ch = msg(1, b"\3\3" + R.randbytes(32) + b"\x20" + R.randbytes(32) + v16(c.suite) + b"\1\0" + v16(b"".join(ext)))
     if what == "hurt hello": ch = hurt(R, ch)
-    c.send(22, ch); sh = c.message(); share = x25519.X25519PublicKey.from_public_bytes(sh[-32:]); hs, ms = secrets(me.exchange(share)); th = H(ch + sh); cs, ss = label(hs, b"c hs traffic", th, 32), label(hs, b"s hs traffic", th, 32); c.r = c.key(ss); c.w = c.key(cs); said = ch + sh
+    c.send(22, ch); sh = c.message(); assert what == "hurt hello" or sh[71:73] == c.suite; share = x25519.X25519PublicKey.from_public_bytes(sh[-32:]); hs, ms = secrets(me.exchange(share)); th = H(ch + sh); cs, ss = label(hs, b"c hs traffic", th, 32), label(hs, b"s hs traffic", th, 32); c.r = c.key(ss); c.w = c.key(cs); said = ch + sh
     for t in (8, 11, 15, 20):
         m = c.message(); assert m[0] == t
         if t == 15: key.public_key().verify(m[8:], b" " * 64 + b"TLS 1.3, server CertificateVerify\0" + H(said), ec.ECDSA(hashes.SHA256()))
@@ -170,7 +170,7 @@ def client(R, what):
 def callee():
     def one(i):
         w = ("nothing", "hurt hello", "hurt finish", "hurt later", "raw noise", "no finish", "random type")[i % 7]
-        try: r = client(random.Random(seed * 100000 + i), w)
+        try: r = client(random.Random(seed * 100000 + i), w, i % 2 == 1)
         except (ConnectionError, EOFError) as x: r = type(x).__name__
         except InvalidTag as x: r = "EOFError" if w == "hurt hello" else "error"        # it damaged its own key
         except Exception as x: r = "error " + repr(x)
