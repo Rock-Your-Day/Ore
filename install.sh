@@ -6,7 +6,7 @@
 # It downloads the package for this machine, checks its SHA-256 against the list of the release, unpacks it into ~/.ore
 # and says what to add to PATH. It needs no rights of the system and changes nothing outside that directory.
 #
-#   ORE_VERSION      a release such as v0.1.0; without it, the newest one
+#   ORE_VERSION      a release, named after its day, such as v2027.01.31; without it, the newest one
 #   ORE_HOME         where to install; without it, ~/.ore. Only a new or empty directory, or an earlier installation.
 #   ORE_RELEASE_URL  where the files are, instead of the releases on GitHub
 set -eu

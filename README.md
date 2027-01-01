@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/Rock-Your-Day/Ore/main/install.sh |
 ```
 
 It installs into `~/.ore`, after checking the package against the release's SHA-256, and says what to add to `PATH`. Then
-`ore run ~/.ore/examples/hello.ore`. To choose a version, put `ORE_VERSION=v0.1.0` before `sh`; you can also take a package from
+`ore run ~/.ore/examples/hello.ore`. Releases are named after the day they were made. To choose one, put `ORE_VERSION=v2027.01.31` before `sh`; you can also take a package from
 [Releases](https://github.com/Rock-Your-Day/Ore/releases) and unpack it anywhere.
 
 You do not have to trust the download. Each release is made from a tag, and its compilers are, byte for byte, what

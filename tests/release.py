@@ -15,6 +15,12 @@ def read(*path):
 def sha(data): return hashlib.sha256(data).hexdigest()
 def sums(name): return dict(reversed(l.split()) for l in read(dist, name).decode().splitlines())
 
+# what may be the name of a release
+for name, is_one in (("v2027.01.31", True), ("v2027.01.31.2", True), ("v2027.01.31-rc1", True), ("v2024.02.29", True), ("dev", True),
+                     ("v2027.02.29", False), ("v2027.13.01", False), ("v2027.1.31", False), ("v2027.01.31.0", False), ("2027.01.31", False),
+                     ("v2027-01-31", False), ("v0.1.0", False), ("v2027.01.31 x", False), ("v2027.01.31-", False)):
+    r = subprocess.run([sys.executable, f"{root}/tools/package.py", "--check", name], capture_output=True)
+    check(f"{name!r} is {'a' if is_one else 'no'} version", (r.returncode == 0) == is_one, r.stderr)
 wanted = sorted(f"ore-{h}.tar.gz" for h in HOSTS) + ["SHA256SUMS", "compilers.sha256"]
 check("exactly the files of a release", sorted(os.listdir(dist)) == sorted(wanted), sorted(os.listdir(dist)))
 listed = sums("SHA256SUMS")

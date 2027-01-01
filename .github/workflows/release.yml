@@ -1,8 +1,11 @@
 # A release for every version tag. Nobody sees it until the files that GitHub holds have been downloaded again, compared
 # with a build from the tagged source, and installed on each system.
 #
-#   git tag -a v0.1.0 -m "Ore v0.1.0" && git push origin v0.1.0     a release; the tagged commit must be on main
-#   v0.1.0-rc1 and the like                                         a pre-release, from any branch; never the "latest" one
+# A tag is the day of the release (tools/package.py says exactly what is one):
+#
+#   git tag -a v2027.01.31 -m "Ore 2027.01.31" && git push origin v2027.01.31   a release; the tagged commit must be on main
+#   v2027.01.31.2                                                              a second release on the same day
+#   v2027.01.31-rc1 and the like                                  a pre-release, from any branch; never the "latest" one
 name: release
 on:
   push:
@@ -21,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - run: |
-          echo "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::$GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1; }
+          python3 tools/package.py --check "$GITHUB_REF_NAME" && [ "$GITHUB_REF_NAME" != dev ] || { echo "::error::$GITHUB_REF_NAME is not a date tag such as v2027.01.31"; exit 1; }
           case $GITHUB_REF_NAME in
             *-*) ;;
             *) git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::a release is made from main, and this commit is not on it"; exit 1; };;

@@ -71,11 +71,12 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 
 ## Releasing
 
-A release is a tag on `main`: `git tag -a v0.1.0 -m "Ore v0.1.0" && git push origin v0.1.0`. `.github/workflows/release.yml`
+A release is a tag on `main` named after the day: `git tag -a v2027.01.31 -m "Ore 2027.01.31" && git push origin v2027.01.31`
+(a second one that day is `v2027.01.31.2`). `.github/workflows/release.yml`
 runs every check, packs the compilers (`tools/package.py`), creates a draft, downloads it again, compares it with a build from
 the tag (`tests/release.py`), installs it on three real machines (`tests/install.py`), and only then publishes. A tag with a
-suffix (`v0.1.0-rc1`) makes a pre-release from any branch, which `install.sh` does not pick unless asked. A published release
-is never replaced: release a new version.
+suffix (`v2027.01.31-rc1`) makes a pre-release from any branch, which `install.sh` does not pick unless asked. A published release
+is never replaced: make a new one.
 
 ## Which tests for which change
 

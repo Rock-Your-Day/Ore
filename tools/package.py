@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
 """Packs the compilers that ./bootstrap.sh --hosts built into one download for each system, each with the libraries,
 tools/ore, the examples and the specification. The same sources give the same compilers, byte for byte, and on one
-machine the same packages.  package.py VERSION DIRECTORY        VERSION: v1.2.3, v1.2.3-suffix or dev"""
-import gzip, hashlib, io, os, re, sys, tarfile
+machine the same packages.  package.py VERSION DIRECTORY
+                            package.py --check VERSION      only says whether it is a version
+A version is the day of the release: v2027.01.31, then v2027.01.31.2 for a second one that day, with -rc1 or the like
+behind it for a pre-release; or dev."""
+import datetime, gzip, hashlib, io, os, re, sys, tarfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOSTS = {"linux-x86_64": "orec", "linux-arm64": "orec-arm64", "macos-arm64": "orec-macos"}       # as tools/ore looks for them
 SHARED = ["tools/ore", "tools/wasm.mjs", "lib", "examples", "docs/SPEC.md", "README.md", "LICENSE", "NOTICE"]
-if len(sys.argv) != 3 or not re.fullmatch(r"dev|v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", sys.argv[1]): sys.exit(__doc__)
+def is_version(v):
+    m = re.fullmatch(r"v(\d{4})\.(\d\d)\.(\d\d)(\.[1-9]\d*)?(-[0-9A-Za-z.]+)?", v, re.ASCII)
+    if not m: return v == "dev"
+    try: datetime.date(int(m[1]), int(m[2]), int(m[3]))          # a day that there is
+    except ValueError: return False
+    return True
+if len(sys.argv) == 3 and sys.argv[1] == "--check": sys.exit(0 if is_version(sys.argv[2]) else f"package: {sys.argv[2]!r} is not a version such as v2027.01.31")
+if len(sys.argv) != 3 or not is_version(sys.argv[1]): sys.exit(__doc__)
 version, out = sys.argv[1], sys.argv[2]
 def read(path):
     with open(os.path.join(root, path), "rb") as f: return f.read()
