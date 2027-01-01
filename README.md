@@ -445,7 +445,7 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   anything that matters until specialists have looked at it. A program can call ordinary
   web sites (`use webtls`), but revocation is not checked, only ChaCha20-Poly1305 is offered, and the certificate checks are new.
 - **RISC-V and bootable images were only run in QEMU.** Every pull request runs about 190 test programs on a real ARM and a real Windows machine, and on an Apple Silicon Mac;
-  files, network and speed on ARM and Windows were only tested in QEMU and Wine. The entry point and devices that Firecracker
+  on ARM and Windows that includes web requests with time limits; files, servers, encryption and speed there were only tested in QEMU and Wine. The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was
   written on cannot start one. On ARM, Firecracker wants another image format. AVX-512 and AMX images could not be tried either.
 - **Bootable images are simple.** One fixed IPv4 address, TCP only, 64 connections, disks read only, no name lookup.

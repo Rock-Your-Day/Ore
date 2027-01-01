@@ -3,10 +3,10 @@
   tests/elsewhere.py make DIR SEED TARGET ...     here, on x86-64 Linux: builds programs with the answers they must give
   python elsewhere.py run DIR [TARGET [COMMAND ...]]     there: runs them, all or those of a target, and compares. DIR has a copy
                                                   of this file. COMMAND goes in front of every program, such as an emulator
-The programs: tests/ok, those of tests/bad that must stop, random ones (loops, floats, parallel blocks), and the compiler
-itself, which must give the same bytes there. The answers to the random ones come from this machine, those of parallel
+The programs: tests/ok, those of tests/bad that must stop, random ones (loops, floats, parallel blocks), a web client
+with a time limit (tests/net/deadlines.ore), and the compiler itself, which must give the same bytes there. The answers to the random ones come from this machine, those of parallel
 blocks from the model in tests/fuzz_parallel.py."""
-import concurrent.futures as cf, glob, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time
+import concurrent.futures as cf, glob, hashlib, json, os, platform, re, shutil, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 
 def make(d, seed, targets):
@@ -20,6 +20,7 @@ def make(d, seed, targets):
     for f in sorted(glob.glob(root + "/tests/bad/*.ore")):
         want = re.findall(r"^//! (.*)$", open(f).read(), re.M)
         if want and not want[0].startswith("E"): todo.append((os.path.basename(f)[:-4], f, {"says": want[0]}))
+    todo.append(("deadlines", root + "/tests/net/deadlines.ore", {"asks": True}))
     def random_(name, text, want=None): f = f"{src}/{name}.ore"; open(f, "w").write(text); todo.append((name, f, want))
     for i in range(seed, seed + 40): random_(f"loop{i}", fuzz_loops.form(fuzz_loops.G(i).program(), 1))
     for i in range(seed, seed + 20): random_(f"pair{i}", fuzz_pairs.Gen(i).program()); random_(f"round{i}", fuzz_rounds.Gen(i).program())
@@ -51,10 +52,45 @@ def able(target):
     if sys.platform == "darwin": return True
     return ("avx512f" if level == 41 else "avx2") in open("/proc/cpuinfo").read()
 
+def asks(cmd):
+    """web requests with the program tests/net/deadlines.ore: they must end after their limit, whatever the other side does"""
+    def head(c):
+        while b"\r\n\r\n" not in c.recv(65536): pass
+    def answers(c): head(c); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    def silent(c): time.sleep(9)
+    def slow_head(c): head(c); [(c.sendall(b"H"), time.sleep(.03)) for _ in range(300)]
+    def slow_body(c): head(c); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"); [(c.sendall(b"y"), time.sleep(.03)) for _ in range(300)]
+    def never_reads(c): time.sleep(9)
+    def ask(ms, port, *more):
+        r = subprocess.run([*cmd, str(ms), "127.0.0.1", str(port), *more], capture_output=True, text=True, timeout=60)
+        return [int(x) for x in r.stdout.split()] if re.fullmatch(r"(-?\d+ ){3}\d+\s*", r.stdout) else [r.stdout + r.stderr, r.returncode]
+    def serve(f, *more, ms=1000):
+        l = socket.create_server(("127.0.0.1", 0))
+        def one():
+            c = l.accept()[0]; l.close()
+            try: f(c)
+            except OSError: pass
+            c.close()
+        threading.Thread(target=one, daemon=True).start(); return ask(ms, l.getsockname()[1], *more)
+    def full_queue():                  # so many wait already that the next one gets no answer: the limit has to end the connecting
+        l = socket.socket(); l.bind(("127.0.0.1", 0)); l.listen(0); hold = []
+        for _ in range(3): c = socket.socket(); c.setblocking(False); c.connect_ex(l.getsockname()); hold.append(c)
+        time.sleep(.1); r = ask(700, l.getsockname()[1], "-"); [x.close() for x in hold + [l]]; return r
+    def name():
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 0)); r = ask(1000, u.getsockname()[1], "name"); u.close(); return r
+    cases = {"a whole answer": lambda: serve(answers, "-", ms=9000), "silence": lambda: serve(silent, "-"), "a slow head": lambda: serve(slow_head, "-"), "a slow body": lambda: serve(slow_body, "-"),
+             "a body that nobody reads": lambda: serve(never_reads, "-", "60000000"), "no answer to the connection": full_queue, "a silent name server": name}
+    wrong = []
+    for what, f in cases.items():
+        r = f(); ok = r[:3] == [0, 200, 2] if what == "a whole answer" else len(r) == 4 and r[0] == -11 and 690 <= r[3] < 3000
+        if not ok: wrong.append(f"{what}: {r}")
+    return "; ".join(wrong)
+
 def run(d, only=None, front=()):
     d = os.path.abspath(d); all_ = json.load(open(d + "/tests.json")); bad = 0; print(f"{platform.system()} on {platform.machine()}, {os.cpu_count()} cores: {platform.processor()}")
     def one(a):
         exe, want = a; p = f"{d}/{exe}"; os.chmod(p, 0o755)
+        if "asks" in want: return exe, asks([*front, p])
         for _ in range(want.get("times", 1)):
             try: r = subprocess.run([*front, p], stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
             except Exception as e: return exe, f"{type(e).__name__}: {e}"

@@ -135,5 +135,5 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 3. The Apple Silicon macOS target has files and TCP, but runs on one core (`parallel` items one after another), has no
    kernel permission sandbox, and its `web_time` answers -38, so HTTPS to any web server does not work. There is no
    target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
-   (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
+   (of the network only web requests; no files or measurements); RISC-V and the bootable images have only run in QEMU.
 4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.
