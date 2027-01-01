@@ -317,7 +317,7 @@ but the system does not enforce it. `use lock` adds
 | `fma(a, b, c)` | `(a * b) + c`, rounded once on every target; slow on `x86_sse2` and WebAssembly, which have no instruction for it. `(a * b) + c` itself is always rounded twice |
 | `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
 | `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |
-| `vaddi(a, b)` `vxor(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
+| `vaddi(a, b)` `vxor(a, b)` `vand(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
 
 Always present: `print(text)`, `print_int(i)`, `print_bool(b)`, `print_f64(x, places)`, `print_f32(x, places)`
 (exactly rounded for f64, a tie to the even digit), `add_f64(l, x, places)`, `log_int(i)`, `Option`.
