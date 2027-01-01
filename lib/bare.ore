@@ -391,12 +391,19 @@ fn bare_clock() -> i64 uses sys {
     if BARE_HZ == 0 {
       if ARCH == 1 { BARE_HZ = rt_machine(3); }
       if ARCH == 0 {
-        // measured for 5 ms against the timer that every PC has: 1193182 steps per second
+        // Measured against the timer that every PC has: 1193182 steps per second. A virtual machine can be paused at any
+        // moment, also between reading the one and the other. So two stretches of 2.5 ms in a row must agree, to 1 in 128
+        // at first and less exactly if that takes long.
         outb(0x43, 52); outb(0x40, 0); outb(0x40, 0);
-        let a: i64 = bare_pit(); let t: i64 = bare_ticks();
-        var steps: i64 = 0; var z: i64 = t;
-        while steps < 5966 { steps = (a - bare_pit()) & 65535; z = bare_ticks(); if (z - t) > 10000000000 { bare_stop("bare: no timer"); } }
-        BARE_HZ = ((z - t) * 1193182) / steps;
+        var a: i64 = bare_pit(); var t: i64 = bare_ticks();
+        var last: i64 = 0; var tries: i64 = 0;
+        while BARE_HZ == 0 {
+          var steps: i64 = 0; var z: i64 = t;
+          while steps < 2983 { steps = (a - bare_pit()) & 65535; z = bare_ticks(); if (z - t) > 10000000000 { bare_stop("bare: no timer"); } }
+          let hz: i64 = ((z - t) * 1193182) / steps;
+          if (min(hz, last) > 0) && (((max(hz, last) - min(hz, last)) * 128) <= (last * (1 + (tries / 16)))) { BARE_HZ = (hz + last) / 2; }
+          last = hz; a = a - steps; t = z; tries = tries + 1;
+        }
       }
       BARE_T0 = bare_ticks();
     }
