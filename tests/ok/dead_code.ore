@@ -1,0 +1,36 @@
+//@tests/ok/dead_code.ore
+// Code that no jump reaches once a constant has decided a test. It reads values that are set only in other dead code,
+// so it has to disappear altogether: what is left of it would use registers that were never given out.
+enum E { A(i64), B(i64), C(i64), D(i64), F }
+fn pick[T: type](c: bool, a: T, b: T) -> T { if c { return a; } return b; }
+fn inlined(v: f64) -> i64 {
+  var s: i64 = 0;
+  for i in 0..5 {
+    match E.D(i) {
+      A(x) { s = s + x; }
+      B(x) { s = s + x; }
+      C(x) { let y: f64 = (pick[f64](true, v, v) * (v * v)) * (pick[f64](true, 3.0, v) + v); s = s + i64(y + f64(x)); }
+      D(x) { s = s + (x * 10); }
+      F { s = s - 1; }
+    }
+  }
+  return s;
+}
+fn loops(n: i64) -> i64 {
+  var s: i64 = 0;
+  for i in 0..n {
+    match E.D(i) {
+      A(x) { let m: i64 = (x * n) + i; for j in 0..m { s = s + (j * m); } }
+      B(x) { s = s + x; }
+      C(x) { let m: i64 = x + n; var j: i64 = 0; while j < m { s = s + (j * m); j = j + 1; } }
+      D(x) { s = s + x; }
+      F { }
+    }
+  }
+  return s;
+}
+fn main() -> i64 uses write {
+  print_int(inlined(2.0)); print(" "); print_int(loops(6)); print("\n");
+  return 0;
+}
+//= 100 15

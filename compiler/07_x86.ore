@@ -424,6 +424,7 @@ fn bitsonly(p: i64, i: i64) -> bool {
   // is the result of p, a & b, only compared with 0 by the next instruction i?
   if (p < 0) || (i < 0) { return 1 == 0; }
   if (IO[p] != O_AND) || ((IX[p] != (0 - 2)) || (IX[i] != (0 - 2))) { return 1 == 0; }
+  if IK[p] != 0 { return 1 == 0; }          // b without a: "test" would compare a & b
   if (IO[i] != O_BRC) && (IO[i] != O_TRC) { return 1 == 0; }
   if (IA[i] != ID[p]) || (ID[i] > C_NE) { return 1 == 0; }
   if (IT[i] != Y_I64) || (VK[IB[i]] != 1) { return 1 == 0; }
