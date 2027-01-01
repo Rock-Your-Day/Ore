@@ -104,6 +104,8 @@ fn rt_rules(perms: i64) {
       rt_allow(rt_nr(263, 35));                                           // unlinkat
       rt_allow(rt_nr(258, 34));                                           // mkdirat
       rt_allow(rt_nr(316, 276));                                          // renameat2
+      rt_allow(rt_nr(217, 61));                                           // getdents64
+      rt_allow(rt_nr(262, 79));                                           // newfstatat: the kind of a name in a folder
     }
     rt_allow(444); rt_allow(445); rt_allow(446);                          // Landlock: gives up even more
     // threads: a stack that cannot hold code, its guard, and clone with exactly these flags

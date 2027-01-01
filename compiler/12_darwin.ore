@@ -4,7 +4,7 @@
 // gets the ASLR slide in x27; the code itself and the calls are PC-relative.
 // Names of segments and sections, and of the imported functions, in one blob.
 global MAC_SEGN: [u8: 77] = "__TEXT__DATA_CONST__DATA__PAYLOAD__LINKEDIT__PAGEZERO__text__const__data__bss";
-global MAC_NAMES: [u8: 240] = "_exit _read _write _close _clock_gettime _getentropy _sched_yield ___error _openat _fstat _lseek _fsync _fcntl _unlinkat _mkdirat _renameat _socket _connect _bind _listen _accept _sendto _shutdown _getsockname _setsockopt _getsockopt _poll ";
+global MAC_NAMES: [u8: 257] = "_exit _read _write _close _clock_gettime _getentropy _sched_yield ___error _openat _fstat _lseek _fsync _fcntl _unlinkat _mkdirat _renameat _socket _connect _bind _listen _accept _sendto _shutdown _getsockname _setsockopt _getsockopt _poll _getattrlistbulk ";
 global MAC_CLEN: i64;
 global MAC_DLEN: i64;
 global MAC_RO: i64;
@@ -41,6 +41,7 @@ fn mac_used(n: i64) -> bool {
   if (n == 3) || (n == 12) { return (p & 48) != 0; }  // close, fcntl: file and net
   if n == 4 { return (p & 4) != 0; }                  // clock
   if (n >= 8) && (n <= 15) { return (p & 16) != 0; }  // files
+  if n == 27 { return (p & 16) != 0; }                // files: the names in a folder
   if n >= 16 { return (p & 32) != 0; }                // network
   return 1 == 1;
 }

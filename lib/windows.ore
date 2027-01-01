@@ -134,7 +134,42 @@ fn win_open(path: i64, flags: i64) -> i64 uses sys {
         return e;
       }
       if ((flags & 3) != 0) && win_isdir(f) { let _: i64 = rt_machine(20, win(f, 0, 0, 0)); return -21; }
+      if ((flags & 65536) != 0) && !win_isdir(f) { let _: i64 = rt_machine(20, win(f, 0, 0, 0)); return -20; }       // O_DIRECTORY
       return win_low(f);
+    }
+  }
+}
+fn win_list(f: i64, to: i64, size: i64) -> i64 uses sys {
+  // getdents64 for the handle of a folder, which keeps its own place. Windows gives records of 68 bytes and the name in
+  // UTF-16; Linux's, with the name in UTF-8, are at most one and a half times as long, so half the room is asked for.
+  region r {
+    let info: [i64]@r = new(r, [i64], 2048);
+    raw {
+      let from: i64 = addr(info);
+      if win_low(rt_machine(45, win(f, 14, from, min(size / 2, 16384)))) == 0 {
+        let x: i64 = win_low(rt_machine(4, win(0, 0, 0, 0)));
+        if (x == 18) || (x == 2) { return 0; }             // no more files
+        return win_known(x);
+      }
+      var p: i64 = from; var o: i64 = 0;
+      while true {
+        let flags: i64 = peek(u32, p + 56);
+        var kind: i64 = 8;
+        if (flags & 16) != 0 { kind = 4; }
+        if (flags & 64) != 0 { kind = 12; }                // a device
+        if ((flags & 1024) != 0) && ((peek(u32, p + 64) & 536870912) != 0) { kind = 10; }       // a link or junction
+        let units: i64 = peek(u32, p + 60) / 2;
+        let m: i64 = win_low(rt_machine(8, win_more(win(65001, 0, p + 68, units), to + (o + 19), size - (o + 20), 0, 0)));
+        if m == 0 { return -22; }
+        let n: i64 = (m + 27) & -8;
+        poke(i64, to + o, 1); poke(i64, to + (o + 8), 0);
+        poke(u8, to + (o + 16), n & 255); poke(u8, to + (o + 17), n >> 8); poke(u8, to + (o + 18), kind);
+        poke(u8, to + ((o + 19) + m), 0);
+        o = o + n;
+        let next: i64 = peek(u32, p);
+        if next == 0 { return o; }
+        p = p + next;
+      }
     }
   }
 }
@@ -301,6 +336,7 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
     if n == 202 { if b == 129 { let _: i64 = rt_machine(17, win(a, 0, 0, 0)); return 0; } return win_wait(a, c, d); }
     if (PERMS & 24) != 0 {
       if n == 257 { return win_open(b, c); }
+      if n == 217 { return win_list(a, b, c); }
       if n == 263 { return win_move(24 + i64(c == 512), b, 0); }
       if n == 258 { return win_move(26, b, 0); }
       if n == 316 { return win_move(27, b, d); }

@@ -301,7 +301,8 @@ Before `main` starts, a program on Linux gives up every system call that the per
 need; the kernel ends it if it ever tries one. `main` with `sys` is not limited. A WebAssembly program does not even
 import what it may not use, so the host can see and refuse it. On Windows the list of imported functions shows the same,
 but the system does not enforce it. `use lock` adds
-`limit_files(readable, writable)` (directories separated by `:`), `limit_ports(listening, calling)`
+`limit_files(readable, writable)` (directories separated by `:`;
+files can be opened and folders listed only in these), `limit_ports(listening, calling)`
 (such as `"80:443"`), both 0 or an error, and `locked()`.
 
 ## Built-in functions
@@ -432,8 +433,31 @@ fn server() uses net, clock {
 | `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
 | `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory. Returns 0 or the error |
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
+| `list_dir(r, path)` | `Dir@r`: the names in a folder, see below |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
-
+`list_dir(r, path)` needs `file` and gives a `Dir@r` with `error` and `entries`. Each entry has a `name` and a `kind`, which is
+`FileKind.File`, `FileKind.Folder` or `FileKind.Other` (a link, a pipe, a device). `.` and `..` are left out. The entries are
+sorted by the bytes of their names, so every system gives the same order.
+```ore
+use io;
+fn count_folders[p](path: [u8]@p) -> i64 uses file {
+  var n: i64 = 0;
+  region r {
+    let d: Dir@r = list_dir(r, path);
+    for i in 0..len(d.entries) { if d.entries[i].kind == FileKind.Folder { n = n + 1; } }
+    if d.error < 0 { n = d.error; }
+  }
+  return n;
+}
+```
+- `error` is 0, or why there is no list, and then there are no entries: -2 not found, -20 not a folder, -13 not permitted,
+  -38 on bare machines, which have no folders.
+- A link in the folder is `Other`. A path that is a link to a folder lists that folder.
+- When others change a folder while it is listed, what stays in it is there once; what they add, rename or remove may or may not be.
+- Names are bytes, and on Linux need not be text. On Windows they are given in UTF-8; a name that is not valid UTF-16 comes
+  with U+FFFD in it and cannot be opened by that name.
+- WebAssembly: a folder whose names take more than about 8 MB is -22.
+- With `use lock`, `limit_files` also limits listing: only the folders named, and those in them, can be listed.
 | `use net` | TCP over IPv4 |
 |---|---|
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |

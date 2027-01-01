@@ -74,7 +74,28 @@ export function host({ args = ['program'], stdin = '', files = {}, write } = {})
         store(old, new Uint8Array(0));
       }
       let fd = 4; while (open.has(fd)) fd++;
-      open.set(fd, { file: old, at: 0, dir: folder, reads: (rights & 2n) !== 0n, writes, appends: (flags & 1) !== 0 }); mem().setUint32(result, fd, true); return 0;
+      open.set(fd, { file: old, path: name, at: 0, dir: folder, reads: (rights & 2n) !== 0n, writes, appends: (flags & 1) !== 0 }); mem().setUint32(result, fd, true); return 0;
+    },
+    // what is directly in a folder: names of files, and the folders that were made or that files are in
+    fd_readdir(fd, p, n, cookie, done) {
+      const f = open.get(fd); if (!f) return 8; if (!f.dir) return 54;
+      const prefix = f.path === '' ? '' : f.path + '/'; const found = new Map();
+      for (const k of [...keys(), ...dirs]) {
+        if (k === '' || !k.startsWith(prefix)) continue;
+        const rest = k.slice(prefix.length); const cut = rest.indexOf('/');
+        if (cut >= 0) found.set(rest.slice(0, cut), 3);
+        else if (!found.has(rest)) found.set(rest, dirs.has(k) ? 3 : 4);
+      }
+      // records of 24 bytes (next place, number, length of the name, kind) and the name; the last may be cut off
+      let used = 0; let next = 0;
+      for (const [name, kind] of found) {
+        if (++next <= Number(cookie)) continue;
+        const b = bytesOf(name); const one = new Uint8Array(24 + b.length); const v = new DataView(one.buffer);
+        v.setBigUint64(0, BigInt(next), true); v.setUint32(16, b.length, true); v.setUint8(20, kind); one.set(b, 24);
+        const fits = Math.min(one.length, (n >>> 0) - used); part(p + used, fits).set(one.subarray(0, fits)); used += fits;
+        if (fits < one.length) break;
+      }
+      mem().setUint32(done, used, true); return 0;
     },
     path_unlink_file(dir, p, n) { const k = path(p, n), file = get(k); if (!file) return isDir(k) ? 31 : 44; unlink(file); return 0; },
     path_remove_directory(dir, p, n) { const k = path(p, n); if (get(k) !== undefined) return 54; if (keys().some((f) => f.startsWith(k + '/')) || [...dirs].some((d) => d.startsWith(k + '/'))) return 55; return dirs.delete(k) ? 0 : 44; },

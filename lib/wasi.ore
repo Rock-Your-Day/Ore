@@ -27,7 +27,7 @@ fn wasi_error(n: i64) -> i64 uses sys {
       if n == 2 { e = rt_machine(2, p); } if n == 3 { e = rt_machine(3, p); } if n == 4 { e = rt_machine(4, p); }
       if n == 5 { e = rt_machine(5, p); } if n == 6 { e = rt_machine(6, p); } if n == 7 { e = rt_machine(7, p); }
       if n == 8 { e = rt_machine(8, p); } if n == 9 { e = rt_machine(9, p); } if n == 10 { e = rt_machine(10, p); }
-      if n == 17 { e = rt_machine(17, p); } if n == 18 { e = rt_machine(18, p); }
+      if n == 17 { e = rt_machine(17, p); } if n == 18 { e = rt_machine(18, p); } if n == 19 { e = rt_machine(19, p); }
     }
     if e == 0 { return 0; }
     for i in 0..17 { if WASI_ERR[i] == e { return 0 - WASI_LINUX[i]; } }
@@ -94,8 +94,10 @@ fn wasi_open(path: i64, flags: i64) -> i64 uses sys {
     var may: i64 = 2097204;                              // seek, tell, readable or writable at any time, size
     if how != 1 { may = may | 2; }
     if how != 0 { may = ((may | 65) | 256) | 4194304; }
+    let folder: bool = (flags & 65536) != 0;             // O_DIRECTORY
+    if folder { may = may | 16384; }                     // reading its names
     WASI_IN[0] = dir; WASI_IN[1] = 1; WASI_IN[2] = WASI_OUT[8]; WASI_IN[3] = WASI_OUT[9];
-    WASI_IN[4] = (i64((flags & 64) != 0) | (i64((flags & 128) != 0) << 2)) | (i64((flags & 512) != 0) << 3);
+    WASI_IN[4] = (i64((flags & 64) != 0) | (i64((flags & 128) != 0) << 2)) | ((i64((flags & 512) != 0) << 3) | (i64(folder) << 1));
     WASI_IN[5] = may; WASI_IN[6] = may; WASI_IN[7] = i64((flags & 1024) != 0); WASI_IN[8] = addr(WASI_OUT);
     let e: i64 = wasi_error(6);
     if e < 0 { return e; }
@@ -107,6 +109,39 @@ fn wasi_folder(f: i64, e: i64) -> i64 uses sys {
   raw {
     if (PERMS & 24) != 0 { if (wasi(5, f, addr(WASI_OUT) + 64, 0, 0) == 0) && (peek(u8, addr(WASI_OUT) + 80) == 3) { return -21; } }
     return e;
+  }
+}
+fn wasi_list(f: i64, to: i64, size: i64, from: i64) -> i64 uses sys {
+  // getdents64 with fd_readdir, whose records are 24 bytes (next place, number, length of the name, kind) and the name
+  // without an end. The whole folder is asked for at once: hosts such as Node open it again for every call, and would
+  // skip names if it has changed in between. -22 if it does not fit: then list_dir tries again with more room.
+  if from != 0 { return 0; }                             // everything has been given
+  region r {
+    let b: [u8]@r = new(r, [u8], size / 2);              // Linux's records are a little longer
+    raw {
+      let p: i64 = addr(b);
+      WASI_IN[0] = f; WASI_IN[1] = p; WASI_IN[2] = len(b); WASI_IN[3] = 0; WASI_IN[4] = addr(WASI_OUT);
+      WASI_OUT[0] = 0;
+      let e: i64 = wasi_error(19);
+      if e < 0 { return e; }
+      let got: i64 = peek(u32, addr(WASI_OUT));
+      if got >= len(b) { return -22; }
+      var at: i64 = 0; var o: i64 = 0;
+      while (at + 24) <= got {
+        let m: i64 = peek(u32, p + (at + 16));
+        if ((at + 24) + m) > got { break; }
+        let n: i64 = (m + 27) & -8;
+        var kind: i64 = 12;
+        if peek(u8, p + (at + 20)) == 4 { kind = 8; }
+        if peek(u8, p + (at + 20)) == 3 { kind = 4; }
+        poke(i64, to + o, 1); poke(i64, to + (o + 8), 1);
+        poke(u8, to + (o + 16), n & 255); poke(u8, to + (o + 17), n >> 8); poke(u8, to + (o + 18), kind);
+        for i in 0..m { poke(u8, to + ((o + 19) + i), peek(u8, p + ((at + 24) + i))); }
+        poke(u8, to + ((o + 19) + m), 0);
+        o = o + n; at = (at + 24) + m;
+      }
+      return o;
+    }
   }
 }
 fn wasi_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
@@ -126,6 +161,7 @@ fn wasi_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
     if (PERMS & 24) != 0 {
       if n == 56 { return wasi_open(b, c); }
       if n == 57 { return wasi(2, a, 0, 0, 0); }
+      if n == 61 { return wasi_list(a, b, c, d); }
       if n == 62 { let r: i64 = wasi(3, a, b, c, o); if r < 0 { return wasi_folder(a, r); } return WASI_OUT[0]; }
       if n == 82 { return wasi(4, a, 0, 0, 0); }
       if n == 80 { let r: i64 = wasi(5, a, o, 0, 0); poke(i64, b + 48, WASI_OUT[4]); return r; }

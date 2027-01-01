@@ -5,7 +5,8 @@
                                                   of this file. COMMAND goes in front of every program, such as an emulator
 The programs: tests/ok, those of tests/bad that must stop, random ones (loops, floats, parallel blocks), and the compiler
 itself, which must give the same bytes there. The answers to the random ones come from this machine, those of parallel
-blocks from the model in tests/fuzz_parallel.py."""
+blocks from the model in tests/fuzz_parallel.py. One program lists a folder that is made there, with a link of that
+system in it (a junction on Windows)."""
 import concurrent.futures as cf, glob, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 
@@ -25,6 +26,7 @@ def make(d, seed, targets):
     for i in range(seed, seed + 20): random_(f"pair{i}", fuzz_pairs.Gen(i).program()); random_(f"round{i}", fuzz_rounds.Gen(i).program())
     for i in range(seed, seed + 40):
         text, out, trap = fuzz_parallel.program(i); random_(f"parallel{i}", text, {"words": out, "says": fuzz_parallel.MSG[trap], "code": 0 if trap is None else None, "times": 5})
+    todo.append(("folder-there", root + "/tests/folders/list.ore", {"folder": True, "out": "0 4\nfolder d\nfile f\nother j\nfile \u00e9 \u65e5\n", "code": 0}))
     def one(a):
         name, f, want = a
         if want is None:
@@ -51,12 +53,20 @@ def able(target):
     if sys.platform == "darwin": return True
     return ("avx512f" if level == 41 else "avx2") in open("/proc/cpuinfo").read()
 
+def folder():
+    """a new folder with a file, a folder, a link to it and a name that is not English"""
+    d = tempfile.mkdtemp(); os.mkdir(d + "/d"); open(d + "/f", "w").close(); open(d + "/\u00e9 \u65e5", "w").close()
+    if os.name == "nt": import _winapi; _winapi.CreateJunction(d + "\\d", d + "\\j")
+    else: os.symlink("d", d + "/j")
+    return d
 def run(d, only=None, front=()):
     d = os.path.abspath(d); all_ = json.load(open(d + "/tests.json")); bad = 0; print(f"{platform.system()} on {platform.machine()}, {os.cpu_count()} cores: {platform.processor()}")
     def one(a):
         exe, want = a; p = f"{d}/{exe}"; os.chmod(p, 0o755)
+        if want.get("folder") and exe.endswith(".exe") and os.name != "nt": return exe, ""      # Wine has no junctions
+        more, there_ = (["."], folder()) if want.get("folder") else ([], None)
         for _ in range(want.get("times", 1)):
-            try: r = subprocess.run([*front, p], stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
+            try: r = subprocess.run([*front, p, *more], cwd=there_, stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
             except Exception as e: return exe, f"{type(e).__name__}: {e}"
             if "sha256" in want: res = "" if hashlib.sha256(r.stdout).hexdigest() == want["sha256"] and r.returncode == 0 else f"other bytes ({len(r.stdout)}), exit {r.returncode} {r.stderr[-200:]}"
             else:
