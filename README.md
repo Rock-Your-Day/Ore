@@ -365,7 +365,8 @@ Every pull request runs these; `tests/all.py` runs the same on your machine.
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/run.py` | output and exit status of test programs on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
 | `tests/wasm.py`, `tests/windows.py` | files, arguments and permissions of WebAssembly and Windows programs; what a program may not do it does not import |
 | `tests/ai/run.py` | scores programs written by an AI for 100 tasks |

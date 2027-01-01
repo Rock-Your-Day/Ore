@@ -16,8 +16,14 @@ def build(src, name=None):
 JS = """import { readFileSync } from 'node:fs'; import { createRequire } from 'node:module';
 const jobs = JSON.parse(readFileSync(process.argv[2])); const host = process.argv[3]; const where = process.argv[4];
 const one = async (url, job) => {
-  const { run } = await import(url); const bytes = Uint8Array.from(atob(job.wasm), (c) => c.charCodeAt(0)); const files = { ...job.files };
-  try { const r = await run(bytes, { args: ['program', ...(job.args || [])], stdin: job.stdin || '', files }); const text = {}; for (const k in files) text[k] = typeof files[k] === 'string' ? files[k] : files[k].length > 1000 ? files[k].length : new TextDecoder().decode(files[k]); return { ...r, files: text }; }
+  const { run } = await import(url); const bytes = Uint8Array.from(atob(job.wasm), (c) => c.charCodeAt(0));
+  const files = job.map ? new Map(Object.entries(job.files)) : { ...job.files };
+  try {
+    const r = await run(bytes, { args: ['program', ...(job.args || [])], stdin: job.stdin || '', files });
+    const text = {};
+    for (const [k, v] of job.map ? files : Object.entries(files)) text[k] = typeof v === 'string' ? v : v.length > 1000 ? v.length : new TextDecoder().decode(v);
+    return { ...r, files: text };
+  }
   catch (e) { return { code: -1, out: String(e), files: {} }; }
 };
 let answers = [];
@@ -37,9 +43,11 @@ def job(src, expect, **k): jobs.append(dict(wasm=src, **k)); want.append(expect)
 srcs = sorted(glob.glob(root + "/tests/ok/*.ore"))
 with cf.ThreadPoolExecutor(4) as ex: built = list(ex.map(build, srcs))
 for s, b in zip(srcs, built):
-    text = open(s).read(); job(b, (None, "\n".join(re.findall(r"^//= ?(.*)$", text, re.M)), os.path.basename(s)))
+    text = open(s).read(); job(b, (0, "\n".join(re.findall(r"^//= ?(.*)$", text, re.M)), os.path.basename(s)))
 sys.argv = [sys.argv[0]]; io = open(root + "/tests/io.py").read(); ns = {}; exec(io[io.index("FILES ="):io.index("def dns")], ns)
-job(build(root + "/tests/io/files.ore"), (0, ns["FILES"] + "error 0\nsize 0\nread -21\n" + ns["AFTER"], "files"), args=["one", "two words"], files={"other/x": "hidden"})
+files = build(root + "/tests/io/files.ore")
+for use_map in (False, True):
+    job(files, (0, ns["FILES"] + "error 0\nsize 0\nread -21\n" + ns["AFTER"], "files"), args=["one", "two words"], files={"other/x": "hidden"}, map=use_map)
 json.dump(jobs, open(tmp + "/jobs.json", "w"))
 env = dict(os.environ); env.setdefault("NODE_PATH", subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip())
 for where in ["node", "chromium"]:
@@ -50,7 +58,7 @@ for where in ["node", "chromium"]:
     bad = []
     for j, a, (c, o, n) in zip(jobs, json.loads(r.stdout), want):
         got = a["out"].replace("seek -21", "seek 2", 1) if n == "files" else a["out"]
-        if a["code"] < 0 or (c is not None and a["code"] != c) or got.strip() != o.strip(): bad.append(f"{n}: {a['code']} {got[:300]!r}\n   want {c} {o[:300]!r}")
+        if a["code"] != c or got.strip() != o.strip(): bad.append(f"{n}: {a['code']} {got[:300]!r}\n   want {c} {o[:300]!r}")
         if n == "files" and a["files"] != {"other/x": "hidden", "d/b.txt": "hello file\nmore\n"}: bad.append(f"files left: {a['files']}")
     ok(not bad, f"{len(jobs) - len(bad)} of {len(jobs)} programs right in {where}", "\n".join(bad[:8]))
 # a program can only import what its permissions need: without them there is nothing to call

@@ -60,7 +60,18 @@ mac=
 case $target in "arm64 macos") mac=1;; esac
 [ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first${host:+ with --hosts, on x86-64 Linux}"
 [ $# -gt 0 ] || die "no source file"
-[ -n "$out" ] || { out=a.out; [ "$cmd" = build ] || out=$(mktemp); }
+run_dir=
+if [ -z "$out" ]; then
+  out=a.out
+  if [ "$cmd" = run ]; then
+    run_dir=$(mktemp -d)
+    trap 'rm -rf "${run_dir:?}"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    out=$run_dir/program
+  fi
+fi
 tmp=$out.tmp$$; tail=; lock=$(dirname "$1")/ore.lock; packages=; seen=" rt bare wasi windows darwin fmt "
 file() { echo "//@+$1"; cat "$1"; echo; }
 uses() { sed -n 's/^use \([a-z0-9_, ]*\);.*$/\1/p' "$1" | tr ',' ' '; }
@@ -126,5 +137,10 @@ fi
 # sections of Windows programs are multiples of 512 bytes
 [ -z "$payload" ] || case $target in *windows) head -c $(((512 - have % 512) % 512)) /dev/zero >> "$tmp";; esac
 chmod +x "$tmp"; mv "$tmp" "$out"
-[ "$cmd" != run ] || [ "$target" != "wasm wasi" ] || exec node "$root/tools/wasm.mjs" "$out" "$@"
-[ "$cmd" != run ] || { case $out in /*) exec "$out" "$@";; *) exec "./$out" "$@";; esac; }
+if [ "$cmd" = run ]; then
+  if [ "$target" = "wasm wasi" ]; then set -- node "$root/tools/wasm.mjs" "$out" "$@"
+  else case $out in /*) set -- "$out" "$@";; *) set -- "./$out" "$@";; esac; fi
+  # Keep the shell for its exit trap only when it owns the executable.
+  if [ -z "$run_dir" ]; then exec "$@"; fi
+  "$@"
+fi

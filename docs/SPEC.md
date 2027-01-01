@@ -40,7 +40,9 @@ fn main() -> i64 uses read, write {       // the entry; its result is the exit c
 }
 ```
 
-Run: `tools/ore run FILE...`; build: `tools/ore build -o OUT FILE...`; arguments go after `--`.
+Use `tools/ore run FILE...` to compile and run a program. Arguments go after `--`. The command returns
+the program's exit status and removes its temporary executable. Give `run` an explicit `-o OUT` to keep
+the executable, or use `tools/ore build -o OUT FILE...` to build it without running it.
 
 ## Declarations
 
@@ -114,6 +116,7 @@ fn double(x: i64) -> i64 { return x * 2; }
 
 - Blocks always need braces. There is no `+=`, no `++`, no `?:` and no `if` as a value.
 - Parameters and loop variables cannot be changed: copy them into a `var`.
+- A `for` loop stops when the next step would reach or pass the end, even if that step would overflow `i64`.
 - A name cannot be declared again while the first one is in scope, not even in an inner block. A local
   may have the name of a function; `name(` still calls the function.
 - Code that can never run is an error, and so is a path that ends without the promised `return`.
@@ -427,7 +430,7 @@ fn server() uses net, clock {
 | `recv(s, buf)` `send(s, data)` | some bytes; returns how many |
 | `recv_all(s, buf)` `send_all(s, data)` | until full or the end, returns how many; everything, returns 0 or the error |
 | `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
-| `save_file(path, data)` | replaces a file in one step |
+| `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory. Returns 0 or the error |
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
 

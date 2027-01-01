@@ -1,0 +1,8 @@
+// Equal as f32, distinct as f64. Cover both operands of a reused instruction.
+//= 1.0 -1.0
+fn main() -> i64 uses write {
+  let a: f64 = (100000001.0 + 1.0) - (100000000.0 + 1.0);
+  let b: f64 = (1.0 + 100000000.0) - (1.0 + 100000001.0);
+  print_f64(a, 1); print(" "); print_f64(b, 1); print("\n");
+  return 0;
+}

@@ -28,7 +28,9 @@ def job(a):
     so = r.stdout.decode(errors="replace").replace("\r", ""); se = r.stderr.decode(errors="replace")
     os.remove(out)
     if bad: return bad[0] in se + so, src, target, so + se
-    return so == exp, src, target, f"--- got\n{so}{se}--- want\n{exp}"
+    # QEMU's isa-debug-exit returns (value << 1) | 1. rt_poweroff writes zero.
+    success = 1 if target == "x86_avx2 bare" else 0
+    return so == exp and r.returncode == success, src, target, f"--- got (exit {r.returncode})\n{so}{se}--- want (exit {success})\n{exp}"
 jobs = [(s, t) for t in want for s in sorted(glob.glob(root + "/tests/ok/*.ore"))]
 jobs += [(s, t) for t in want if "bare" in t for s in sorted(glob.glob(root + "/tests/bare/*.ore"))]
 jobs += [(s, want[0]) for s in sorted(glob.glob(root + "/tests/bad/*.ore"))]
