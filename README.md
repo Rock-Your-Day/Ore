@@ -22,7 +22,7 @@
 [![download: Linux ARM64](https://img.shields.io/badge/download-Linux_ARM64-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-arm64.tar.gz)
 [![download: macOS Apple Silicon](https://img.shields.io/badge/download-macOS_Apple_Silicon-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-macos-arm64.tar.gz)
 
-[**Install**](#install) · [**Quick start**](#quick-start) · [**The language**](docs/SPEC.md) · [**Examples**](examples/README.md) · [**Benchmarks**](bench/README.md) · [**Limits**](#what-it-does-not-do-yet)
+[**Download and install**](#install) · [**Quick start**](#quick-start) · [**The language**](docs/SPEC.md) · [**Examples**](examples/README.md) · [**Benchmarks**](bench/README.md) · [**Limits**](#what-it-does-not-do-yet)
 
 </div>
 
@@ -69,26 +69,83 @@ a second.
 
 ## Install
 
-Ready-built packages for Linux (x86-64 and ARM64) and Apple Silicon Macs, each with the compiler, the libraries and the examples:
+You can run Ore without building it from source. The [latest release](https://github.com/Rock-Your-Day/Ore/releases/latest)
+includes the compiler, the `ore` command, standard libraries, examples and the language specification.
+For changes since the last release, [try a development build](#try-a-development-build).
 
-```
+### Install or update
+
+On Linux (x86-64 or ARM64) or an Apple Silicon Mac, run these commands in a terminal.
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/Rock-Your-Day/Ore/main/install.sh | sh
+export PATH="$HOME/.ore/tools:$PATH"
+ore version
+ore run "$HOME/.ore/examples/hello.ore"
 ```
 
-It installs into `~/.ore`, after checking the package against the release's SHA-256, and says what to add to `PATH`. Then
-`ore run ~/.ore/examples/hello.ore`. Releases are named after the day they were made. To choose one, put `ORE_VERSION=v2027.01.31` before `sh`; you can also take a package from
-[Releases](https://github.com/Rock-Your-Day/Ore/releases) and unpack it anywhere.
+The last command prints `hello from ore`. Add the `export` line to your shell profile to use `ore` in new terminals.
+The installer selects the package for your machine, checks its SHA-256 and runs the hello example before
+installing into `~/.ore`. Run the first line again to update.
 
-You do not have to trust the download. Each release is made from a tag, and its compilers are, byte for byte, what
-`./bootstrap.sh --hosts` builds from that tag; their checksums are in the release. `gh attestation verify ore-linux-x86_64.tar.gz
---repo Rock-Your-Day/Ore` also shows that GitHub's workflow built the file.
+[Releases](https://github.com/Rock-Your-Day/Ore/releases) use date tags. To install a specific version, replace
+`| sh` with `| ORE_VERSION=v2027.01.01 sh`, using the tag you want.
 
-On a Mac, programs built **for** the Mac can use files and the network. They run on one core, there is no kernel permission
-sandbox, and HTTPS to any web server does not work there yet. For those, build for Linux: `ore build -t "arm64 linux" ...`.
+### Download and unpack manually
+
+Under **Assets** on a release, choose the `ore-*.tar.gz` file for the machine **where you run the compiler**.
+Each package can build for [all targets](docs/SPEC.md#targets-vectors-and-program-data).
+For example, the Mac package can produce a Windows executable or an ARM64 Linux program.
+
+| Your machine | Latest release download |
+|---|---|
+| Linux on Intel or AMD (x86-64) | [ore-linux-x86_64.tar.gz](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-x86_64.tar.gz) |
+| Linux on ARM64 (aarch64) | [ore-linux-arm64.tar.gz](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-arm64.tar.gz) |
+| macOS on Apple Silicon | [ore-macos-arm64.tar.gz](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-macos-arm64.tar.gz) |
+
+<details>
+<summary>Verify the download before unpacking</summary>
+
+Compare the archive's SHA-256 with its entry in [SHA256SUMS](https://github.com/Rock-Your-Day/Ore/releases/latest/download/SHA256SUMS)
+from the same release. Use `sha256sum` on Linux or `shasum -a 256` on macOS. To verify which workflow built the
+archive, run this GitHub CLI command with your filename.
+
+```sh
+gh attestation verify ore-linux-x86_64.tar.gz --repo Rock-Your-Day/Ore
+```
+
+The [release workflow](https://github.com/Rock-Your-Day/Ore/actions/workflows/release.yml) downloads the packages from the draft release,
+compares them with a fresh build of the tagged source and tests installation on all three systems before publishing.
+The release also includes `compilers.sha256` for comparing the compiler binaries with a local `./bootstrap.sh --hosts` build.
+
+</details>
+
+From the directory containing the download, unpack it into a new folder. Replace the filename below with yours.
+
+```sh
+mkdir ore
+tar -xzf ore-linux-x86_64.tar.gz -C ore
+./ore/tools/ore version
+./ore/tools/ore run ore/examples/hello.ore
+```
+
+Check the bundled `docs/SPEC.md` for the features in your version. For example, macOS file and network support
+landed after `v2027.01.01`. On `main`, Mac programs run on one core and have no kernel permission sandbox.
+For HTTPS requests to arbitrary web servers, build for Linux with `ore build -t "arm64 linux" ...`.
+
+### Try a development build
+
+GitHub Actions builds packages for each push to `main` and each pull request. These downloads expire after
+**one day**. The installer uses the latest release by default.
+
+1. Sign in to GitHub and open a successful [checks run on main](https://github.com/Rock-Your-Day/Ore/actions/workflows/checks.yml?query=branch%3Amain).
+2. Under **Artifacts**, download the [workflow artifact](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) named **packages** and unzip it.
+3. Unpack the archive for your machine in a separate directory using the commands above. `ore version` prints `dev`.
 
 ## Quick start
 
-To build Ore from its seed instead: this first build needs **x86-64 Linux**, because the seed is x86-64 machine code, and a shell with basic file tools.
+The commands below use a source checkout. Building the compiler from its 226-byte seed requires **x86-64 Linux**
+and a shell with basic file tools. If you [installed a package](#install), you can skip this build.
 
 ```
 git clone https://github.com/Rock-Your-Day/Ore.git && cd Ore
