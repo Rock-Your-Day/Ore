@@ -34,4 +34,26 @@ Read these numbers with care:
 - The tasks are small (up to about 100 lines). They say nothing yet about large programs.
 - Python programs are about half the size. Ore spells out types, regions and permissions; that is a deliberate price.
 
-Run it: `tests/ai/run.py DIR ore|py|rs` scores a directory with `NAME.ore` files; the task texts are in `tasks.py`.
+## Running the scorer
+
+Use `python3 tests/ai/tasks.py` to list the task names and descriptions. Put each solution in a file named
+`NAME.ore`, `NAME.py` or `NAME.rs` in one directory. The scorer runs the submitted programs on your machine.
+
+```sh
+python3 tests/ai/run.py solutions ore                 # all 100 tasks
+python3 tests/ai/run.py solutions py sum_numbers      # only solutions/sum_numbers.py
+python3 tests/ai/run.py --json solutions rs sum_numbers min_max_avg
+```
+
+Each selected task counts once. The scorer ignores trailing spaces on lines and blank lines at the end.
+It reports failures and the total even when only some solutions pass.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Every selected solution passed every test. |
+| `1` | At least one solution was missing, failed to compile, timed out, exited unsuccessfully or gave the wrong output. |
+| `2` | Invalid arguments. A single unknown task name rejects the whole request before any solution runs. |
+
+`--json` writes one object to standard output with `language`, `passed`, `total`, `compile_failures` and `results`.
+Each result has a task `name`, a boolean `passed` and a `reason` that is empty on success.
+Invalid requests write a diagnostic to standard error and produce no score.

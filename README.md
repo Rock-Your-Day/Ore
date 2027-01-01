@@ -390,6 +390,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | `tests/tls/web.py` | TLS to web servers and the HTTPS client, `GET` and `POST`, against OpenSSL with certificates made for the test |
 | `tests/tls/constant.py` | the steps and addresses of secret operations do not depend on the secrets (Valgrind) |
 | `tests/docs.py` | compiles every example in the specification |
+| `tests/ai/check.py` | checks the AI scorer's task selection, exit codes and reports using small sample solutions |
 | `tests/repo.py` | documentation, tests and Kiro hooks still match the repository |
 
 **Every night**
@@ -412,7 +413,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 
 | Command | What it does |
 |---|---|
-| `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
+| `tests/ai/run.py` | scores AI-written programs on [all 100 tasks or a named subset](tests/ai/RESULTS.md#running-the-scorer) |
 | `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
 | `llm/check_tokens.py` | the tokenizer of the model server against another one |
 
