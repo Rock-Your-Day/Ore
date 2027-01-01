@@ -1,0 +1,484 @@
+// query, part 4: runs the steps of a query. Each step is a function from a set of rows to another one. Rows are only
+// numbers of rows in the tables; values are looked up when an expression needs them, 1024 rows at a time.
+// Cores get fixed parts of the rows and results are put together in order, so the answer does not depend on how many
+// cores there are, not even in the last digit of a sum.
+// What cores write is in a region of the function that starts them: nothing else can lead to it, which the compiler checks.
+const BATCH: i64 = 1024;
+const SHARE: i64 = 8192;                // rows that one core handles at a time
+const ROUND: i64 = 64;                  // shares whose groups are then put together
+
+struct Env@r { pool: [u8]@r, nodes: [Node@r]@r, tables: [Table@r]@r, groups: [i64]@r, wide: i64 }
+// at[t][i] is the row of table t in row i; an empty at[t] means row i itself
+struct Rows@r { at: [[i64]@r]@r, count: i64 }
+
+// The row numbers of n rows from 'from' on.
+fn batch_of[a](w: region, s: Rows@a, from: i64, n: i64) -> [[i64]@w]@w {
+  let b: [[i64]@w]@w = new(w, [[i64]@w], len(s.at));
+  for t in 0..len(s.at) {
+    b[t] = new(w, [i64], n);
+    if len(s.at[t]) == 0 { let to: [i64]@w = b[t]; for i in 0..n { to[i] = from + i; } } else { copy(b[t], sub(s.at[t], from, n)); }
+  }
+  return b;
+}
+
+// ---- expressions ----
+fn fits_sum(a: i64, b: i64, s: i64) -> bool { return ((a ^ s) & (b ^ s)) >= 0; }
+fn whole(op: Op, a: i64, b: i64) -> i64 {
+  if (a == NONE) || (b == NONE) { return NONE; }
+  match op {
+    Add { let s: i64 = a + b; if fits_sum(a, b, s) { return s; } return NONE; }
+    Subtract { let s: i64 = a - b; if ((a ^ b) & (a ^ s)) >= 0 { return s; } return NONE; }
+    Multiply {
+      let s: i64 = a * b;
+      if ((abs(a) | abs(b)) < 2147483648) || (a == 0) { return s; }
+      if (s / a) == b { return s; }
+      return NONE;
+    }
+    Divide { if b == 0 { return NONE; } return a / b; }
+    else { if b == 0 { return NONE; } return a % b; }
+  }
+}
+fn real(op: Op, a: f64, b: f64) -> f64 {
+  match op {
+    Add { return a + b; }
+    Subtract { return a - b; }
+    Multiply { return a * b; }
+    else { if b == 0.0 { return from_bits64(real_none()); } return a / b; }
+  }
+}
+// -1, 0 or 1; neither is NULL
+fn order_of[p](pool: [u8]@p, type: i64, a: i64, b: i64) -> i64 {
+  if type == TEXT { return compare(text_at(pool, a), text_at(pool, b)); }
+  if type == REAL { let x: f64 = from_bits64(a); let y: f64 = from_bits64(b); return i64(x > y) - i64(x < y); }
+  return i64(a > b) - i64(a < b);
+}
+fn judged(op: Op, o: i64) -> i64 {
+  match op { Equal { return i64(o == 0); } Unequal { return i64(o != 0); } Less { return i64(o < 0); } else { return i64(o <= 0); } }
+}
+fn known(a: i64, b: i64, then: i64) -> i64 { if (a == NONE) || (b == NONE) { return NONE; } return then; }
+// % in a pattern is any text, _ one character; small and capital letters of ASCII are the same
+fn like[t, p](t: [u8]@t, p: [u8]@p) -> bool {
+  var i: i64 = 0; var j: i64 = 0;
+  var back: i64 = -1; var tried: i64 = 0;             // where to go on after the last %
+  while i < len(t) {
+    if (j < len(p)) && (p[j] == '%') { back = j; tried = i; j = j + 1; continue; }
+    if (j < len(p)) && (p[j] == '_') { i = next_character(t, i); j = j + 1; continue; }
+    if (j < len(p)) && (lower(p[j]) == lower(t[i])) { i = i + 1; j = j + 1; continue; }
+    if back < 0 { return false; }
+    tried = next_character(t, tried); i = tried; j = back + 1;
+  }
+  while (j < len(p)) && (p[j] == '%') { j = j + 1; }
+  return j == len(p);
+}
+fn next_character[t](t: [u8]@t, i: i64) -> i64 { var k: i64 = i + 1; while (k < len(t)) && ((t[k] & 0xc0) == 0x80) { k = k + 1; } return k; }
+fn characters[t](t: [u8]@t) -> i64 { var n: i64 = 0; for i in 0..len(t) { if (t[i] & 0xc0) != 0x80 { n = n + 1; } } return n; }
+// 'size' characters from character 'from' on, which counts from 1
+fn part_of[p](pool: [u8]@p, v: i64, from: i64, size: i64) -> i64 {
+  let t: [u8]@p = text_at(pool, v);
+  var a: i64 = 0; var n: i64 = 1;
+  while (a < len(t)) && (n < from) { a = next_character(t, a); n = n + 1; }
+  var b: i64 = a; n = 0;
+  while (b < len(t)) && (n < size) { b = next_character(t, b); n = n + 1; }
+  return text_ref((v >> 25) + a, b - a, false);
+}
+// Halves go away from zero, as people round: 2.5 is 3.
+fn rounded(x: f64, places: i64) -> f64 {
+  let n: i64 = max(min(places, 15), 0);
+  let big: f64 = abs(x) * ten(n);
+  if !(big < 4503599627370496.0) { return x; }        // has no digits behind the point that far; also NULL
+  var y: f64 = floor(big);
+  if (big - y) >= 0.5 { y = y + 1.0; }
+  y = y / ten(n);
+  if x < 0.0 { return -y; }
+  return y;
+}
+
+// The values of node i for n rows.
+fn values_of[a](w: region, e: Env@a, rows: [[i64]@w]@w, n: i64, i: i64) -> [i64]@w {
+  let q: Node@a = e.nodes[i];
+  let out: [i64]@w = new(w, [i64], n);
+  if q.op == Op.Column {
+    let t: Table@a = e.tables[q.a];
+    let piece: i64 = PIECE * len(t.columns); let start: i64 = PIECE * q.v; let at: [i64]@w = rows[q.a];
+    for k in 0..n { out[k] = t.cells[((at[k] >> 12) * piece) + start + (at[k] & (PIECE - 1))]; }
+    return out;
+  }
+  if q.op == Op.Key { let at: [i64]@w = rows[0]; for k in 0..n { out[k] = e.groups[(at[k] * e.wide) + q.v]; } return out; }
+  if q.op == Op.Value { for k in 0..n { out[k] = q.v; } return out; }
+  if q.op == Op.Null { for k in 0..n { out[k] = none_of(q.type); } return out; }
+  if q.op == Op.Case {
+    let last: i64 = len(q.more) - 1;
+    copy(out, values_of(w, e, rows, n, q.more[last]));
+    var c: i64 = last - 2;
+    while c >= 0 {                        // from the last condition to the first, which wins
+      let when: [i64]@w = values_of(w, e, rows, n, q.more[c]);
+      let then: [i64]@w = values_of(w, e, rows, n, q.more[c + 1]);
+      for k in 0..n { if when[k] == 1 { out[k] = then[k]; } }
+      c = c - 2;
+    }
+    return out;
+  }
+  let x: [i64]@w = values_of(w, e, rows, n, q.a);
+  let of: i64 = e.nodes[q.a].type;
+  if is_arithmetic(q.op) {
+    let y: [i64]@w = values_of(w, e, rows, n, q.b);
+    if q.type == REAL { for k in 0..n { out[k] = bits(real(q.op, from_bits64(x[k]), from_bits64(y[k]))); } }
+    else { for k in 0..n { out[k] = whole(q.op, x[k], y[k]); } }
+    return out;
+  }
+  if is_comparison(q.op) {
+    let y: [i64]@w = values_of(w, e, rows, n, q.b);
+    for k in 0..n { if is_none(of, x[k]) || is_none(of, y[k]) { out[k] = NONE; } else { out[k] = judged(q.op, order_of(e.pool, of, x[k], y[k])); } }
+    return out;
+  }
+  match q.op {
+    And { let y: [i64]@w = values_of(w, e, rows, n, q.b); for k in 0..n { if (x[k] == 0) || (y[k] == 0) { out[k] = 0; } else { out[k] = known(x[k], y[k], 1); } } }
+    Or { let y: [i64]@w = values_of(w, e, rows, n, q.b); for k in 0..n { if (x[k] == 1) || (y[k] == 1) { out[k] = 1; } else { out[k] = known(x[k], y[k], 0); } } }
+    Not { for k in 0..n { if x[k] == NONE { out[k] = NONE; } else { out[k] = 1 - x[k]; } } }
+    IsNull { for k in 0..n { out[k] = i64(is_none(of, x[k])); } }
+    Like {
+      let y: [i64]@w = values_of(w, e, rows, n, q.b);
+      for k in 0..n { if (x[k] == NONE) || (y[k] == NONE) { out[k] = NONE; } else { out[k] = i64(like(text_at(e.pool, x[k]), text_at(e.pool, y[k]))); } }
+    }
+    In {
+      for m in 0..len(q.more) {
+        let y: [i64]@w = values_of(w, e, rows, n, q.more[m]);
+        for k in 0..n {
+          if out[k] == 1 { continue; }
+          if is_none(of, x[k]) || is_none(of, y[k]) { out[k] = NONE; } else if order_of(e.pool, of, x[k], y[k]) == 0 { out[k] = 1; }
+        }
+      }
+    }
+    First {
+      copy(out, x);
+      for m in 1..len(q.more) { let y: [i64]@w = values_of(w, e, rows, n, q.more[m]); for k in 0..n { if is_none(q.type, out[k]) { out[k] = y[k]; } } }
+    }
+    ToReal { for k in 0..n { if x[k] == NONE { out[k] = real_none(); } else { out[k] = bits(f64(x[k])); } } }
+    Negative { for k in 0..n { if q.type == REAL { out[k] = bits(-from_bits64(x[k])); } else { out[k] = -x[k]; } } }
+    Abs { for k in 0..n { if q.type == REAL { out[k] = bits(abs(from_bits64(x[k]))); } else { out[k] = abs(x[k]); } } }
+    Length { for k in 0..n { if x[k] == NONE { out[k] = NONE; } else { out[k] = characters(text_at(e.pool, x[k])); } } }
+    Round {
+      var places: [i64]@w = out;          // zeros
+      if q.b >= 0 { places = values_of(w, e, rows, n, q.b); }
+      for k in 0..n { let p: i64 = places[k]; if p == NONE { out[k] = real_none(); } else { out[k] = bits(rounded(from_bits64(x[k]), p)); } }
+    }
+    Part {
+      let from: [i64]@w = values_of(w, e, rows, n, q.more[1]); let size: [i64]@w = values_of(w, e, rows, n, q.more[2]);
+      for k in 0..n { if (x[k] == NONE) || ((from[k] == NONE) || (size[k] == NONE)) { out[k] = NONE; } else { out[k] = part_of(e.pool, x[k], from[k], size[k]); } }
+    }
+    else { }
+  }
+  return out;
+}
+// The values of a node for all rows.
+fn all_values(r: region, e: Env@r, s: Rows@r, i: i64) -> [i64]@r {
+  let out: [i64]@r = new(r, [i64], s.count);
+  region o {
+    let all: [i64]@o = new(o, [i64], s.count);
+    parallel p in 0..((s.count + (SHARE - 1)) / SHARE) split mine: [i64]@m = all step SHARE {
+      var k: i64 = 0;
+      while k < len(mine) {
+        region w {
+          let n: i64 = min(BATCH, len(mine) - k);
+          copy(sub(mine, k, n), values_of(w, e, batch_of(w, s, (p * SHARE) + k, n), n, i));
+          k = k + n;
+        }
+      }
+    }
+    copy(out, all);
+  }
+  return out;
+}
+
+// ---- WHERE and HAVING ----
+// The rows for which every condition is true. Each condition only looks at what the ones before it left.
+fn rows_where[c](r: region, e: Env@r, s: Rows@r, conditions: [i64]@c) -> Rows@r {
+  if (len(conditions) == 0) || (s.count == 0) { return s; }
+  region o {
+    let shares: i64 = (s.count + (SHARE - 1)) / SHARE;
+    let kept: [i64]@o = new(o, [i64], s.count);
+    let counts: [i64]@o = new(o, [i64], shares);
+    parallel p in 0..shares split mine: [i64]@m = kept step SHARE split count: [i64]@u = counts step 1 {
+      var from: i64 = 0; var k: i64 = 0;
+      while from < len(mine) {
+        region w {
+          let n: i64 = min(BATCH, len(mine) - from);
+          let rows: [[i64]@w]@w = batch_of(w, s, (p * SHARE) + from, n);
+          let which: [i64]@w = new(w, [i64], n);
+          for i in 0..n { which[i] = (p * SHARE) + from + i; }
+          var left: i64 = n;
+          for c in 0..len(conditions) {
+            let good: [i64]@w = values_of(w, e, rows, left, conditions[c]);
+            var to: i64 = 0;
+            for i in 0..left { which[to] = which[i]; to = to + i64(good[i] == 1); if to == (i + 1) { continue; } }
+            for t in 0..len(rows) { let x: [i64]@w = rows[t]; var j: i64 = 0; for i in 0..left { x[j] = x[i]; j = j + i64(good[i] == 1); } }
+            left = to;
+          }
+          copy(sub(mine, k, left), sub(which, 0, left));
+          k = k + left; from = from + n;
+        }
+      }
+      count[0] = k;
+    }
+    var total: i64 = 0;
+    for p in 0..shares { total = total + counts[p]; }
+    let which: [i64]@r = new(r, [i64], total);
+    var k: i64 = 0;
+    for p in 0..shares { copy(sub(which, k, counts[p]), sub(kept, p * SHARE, counts[p])); k = k + counts[p]; }
+    return picked(r, s, which);
+  }
+}
+// The rows with these numbers, in this order.
+fn picked(r: region, s: Rows@r, which: [i64]@r) -> Rows@r {
+  let at: [[i64]@r]@r = new(r, [[i64]@r], len(s.at));
+  for t in 0..len(at) {
+    if len(s.at[t]) == 0 { at[t] = which; continue; }
+    let to: [i64]@r = new(r, [i64], len(which)); let from: [i64]@r = s.at[t];
+    for i in 0..len(which) { to[i] = from[which[i]]; }
+    at[t] = to;
+  }
+  return Rows(at, len(which));
+}
+
+// ---- JOIN and GROUP BY: finding equal values ----
+// one way to write each number, so that equal ones have equal bits
+fn plain(type: i64, v: i64) -> i64 {
+  if type != REAL { return v; }
+  let x: f64 = from_bits64(v);
+  if x == 0.0 { return 0; }
+  if x != x { return real_none(); }
+  return v;
+}
+fn mixed[p](pool: [u8]@p, type: i64, v: i64) -> i64 { if (type == TEXT) && (v != NONE) { return hash(text_at(pool, v)); } return hash(v); }
+fn alike[p](pool: [u8]@p, type: i64, a: i64, b: i64) -> bool {
+  if a == b { return true; }
+  if ((type != TEXT) || (a == NONE)) || (b == NONE) { return false; }
+  return equal(text_at(pool, a), text_at(pool, b));
+}
+// Every row of s with every row of table t whose value 'right' is equal to 'left'. The result has the order of s.
+fn joined(r: region, e: Env@r, s: Rows@r, t: i64, other: Rows@r, left: i64, right: i64) -> Rows@r {
+  let type: i64 = e.nodes[left].type;
+  let x: [i64]@r = all_values(r, e, s, left);
+  let y: [i64]@r = all_values(r, e, other, right);
+  var slots: i64 = 16; while slots < (len(y) * 2) { slots = slots * 2; }
+  let table: [i64]@r = new(r, [i64], slots);          // the first row with a value, plus 1
+  let next: [i64]@r = new(r, [i64], len(y));          // the next row with the same value, plus 1
+  let last: [i64]@r = new(r, [i64], len(y));
+  for i in 0..len(y) {
+    if is_none(type, y[i]) { continue; }
+    y[i] = plain(type, y[i]);
+    var h: i64 = mixed(e.pool, type, y[i]) & (slots - 1);
+    while (table[h] != 0) && !alike(e.pool, type, y[table[h] - 1], y[i]) { h = (h + 1) & (slots - 1); }
+    if table[h] == 0 { table[h] = i + 1; last[i] = i; } else { let f: i64 = table[h] - 1; next[last[f]] = i + 1; last[f] = i; }
+  }
+  region o {
+    let first: [i64]@o = new(o, [i64], len(x));
+    let shares: i64 = (len(x) + (SHARE - 1)) / SHARE;
+    let counts: [i64]@o = new(o, [i64], shares);
+    parallel p in 0..shares split mine: [i64]@m = first step SHARE split count: [i64]@u = counts step 1 {
+      for i in 0..len(mine) {
+        let v: i64 = plain(type, x[(p * SHARE) + i]);
+        if is_none(type, v) { continue; }
+        var h: i64 = mixed(e.pool, type, v) & (slots - 1);
+        while (table[h] != 0) && !alike(e.pool, type, y[table[h] - 1], v) { h = (h + 1) & (slots - 1); }
+        mine[i] = table[h];
+        var j: i64 = table[h];
+        while j != 0 { count[0] = count[0] + 1; j = next[j - 1]; }
+      }
+    }
+    var total: i64 = 0;
+    for p in 0..shares { total = total + counts[p]; }
+    let which: [i64]@r = new(r, [i64], total); let found: [i64]@r = new(r, [i64], total);
+    var k: i64 = 0;
+    for i in 0..len(first) { var j: i64 = first[i]; while j != 0 { which[k] = i; found[k] = j - 1; k = k + 1; j = next[j - 1]; } }
+    let all: Rows@r = picked(r, s, which);
+    all.at[t] = found;
+    if len(other.at[t]) > 0 { all.at[t] = picked(r, other, found).at[t]; }
+    return all;
+  }
+}
+
+// An aggregate while it is counted is STATE numbers: how many values, their sum or the smallest or largest, and for real
+// numbers what rounding took away from the sum so far (Neumaier's method): 0.1 added ten times is 1. A whole sum that
+// does not fit gets a count far below zero, and is NULL in the end.
+const STATE: i64 = 3;
+fn put_in[p, s](pool: [u8]@p, op: Op, type: i64, state: [i64]@s, at: i64, count: i64, v: i64, lost: i64) {
+  let had: i64 = state[at];
+  state[at] = had + count;
+  match op {
+    Sum {
+      if type == REAL { add_real(state, at + 1, v, lost); return; }
+      let s: i64 = state[at + 1] + v;
+      if !fits_sum(state[at + 1], v, s) { state[at] = NONE >> 1; }
+      state[at + 1] = s;
+    }
+    Average { add_real(state, at + 1, v, lost); }
+    Smallest { if had == 0 { state[at + 1] = v; } else if order_of(pool, type, v, state[at + 1]) < 0 { state[at + 1] = v; } }
+    Largest { if had == 0 { state[at + 1] = v; } else if order_of(pool, type, v, state[at + 1]) > 0 { state[at + 1] = v; } }
+    else { }
+  }
+}
+fn add_real[s](state: [i64]@s, at: i64, v: i64, lost: i64) {
+  let a: f64 = from_bits64(state[at]); let b: f64 = from_bits64(v);
+  let t: f64 = a + b;
+  var c: f64 = from_bits64(state[at + 1]) + from_bits64(lost);
+  if abs(a) >= abs(b) { c = c + ((a - t) + b); } else { c = c + ((b - t) + a); }
+  state[at] = bits(t); state[at + 1] = bits(c);
+}
+fn result_of[s](op: Op, type: i64, state: [i64]@s, at: i64) -> i64 {
+  if (op == Op.CountAll) || (op == Op.Count) { return state[at]; }
+  if state[at] <= 0 { return none_of(type); }
+  if (type == REAL) && ((op == Op.Sum) || (op == Op.Average)) {
+    var x: f64 = from_bits64(state[at + 1]); let c: f64 = from_bits64(state[at + 2]);
+    if (c - c) == 0.0 { x = x + c; }                    // not if the sum is beyond all numbers
+    if op == Op.Average { x = x / f64(state[at]); }
+    return bits(x);
+  }
+  return state[at + 1];
+}
+// A group for every different list of 'keys' among the rows, in the order in which they first appear: the keys, then
+// the results of 'sums'. Each core groups its share of the rows, then the groups of all shares are put together.
+fn grouped(r: region, e: Env@r, s: Rows@r, keys: [i64]@r, sums: [i64]@r) -> Env@r {
+  let wide: i64 = len(keys) + len(sums);
+  let full: i64 = len(keys) + 1 + (STATE * len(sums));       // of a group while it is counted: keys, their hash, and states
+  let all: list [i64]@r = new(r, list [i64]);
+  var table: [i64]@r = new(r, [i64], 1024);              // number of a group plus 1
+  var groups: i64 = 0;
+  let shares: i64 = (s.count + (SHARE - 1)) / SHARE;
+  region o {
+    let found: [i64]@o = new(o, [i64], (min(shares, ROUND) * SHARE) * full);
+    let counts: [i64]@o = new(o, [i64], min(shares, ROUND));
+    var start: i64 = 0;
+    while start < shares {
+      let now: i64 = min(ROUND, shares - start); let first: i64 = start;
+      parallel p in 0..now split mine: [i64]@m = sub(found, 0, (now * SHARE) * full) step SHARE * full split count: [i64]@u = sub(counts, 0, now) step 1 {
+        let from: i64 = (first + p) * SHARE;
+        count[0] = group_share(e, s, from, min(SHARE, s.count - from), keys, sums, mine);
+      }
+      for p in 0..now {
+        for g in 0..counts[p] {
+          let one: [i64]@o = sub(found, ((p * SHARE) + g) * full, full);
+          let h0: i64 = one[len(keys)];
+          var h: i64 = h0 & (len(table) - 1);
+          while (table[h] != 0) && !same_group(e, keys, sub(flat(all), (table[h] - 1) * full, full), one) { h = (h + 1) & (len(table) - 1); }
+          if table[h] == 0 {
+            append(all, one);
+            groups = groups + 1; table[h] = groups;
+            if (groups * 2) > len(table) {
+              table = new(r, [i64], len(table) * 4);
+              for k in 0..groups {
+                var j: i64 = all[(k * full) + len(keys)] & (len(table) - 1);
+                while table[j] != 0 { j = (j + 1) & (len(table) - 1); }
+                table[j] = k + 1;
+              }
+            }
+            continue;
+          }
+          let into: [i64]@r = sub(flat(all), (table[h] - 1) * full, full);
+          for a in 0..len(sums) {
+            let at: i64 = len(keys) + 1 + (STATE * a); let n: Node@r = e.nodes[sums[a]];
+            if one[at] != 0 { put_in(e.pool, n.op, n.type, into, at, one[at], one[at + 1], one[at + 2]); }
+          }
+        }
+      }
+      start = start + now;
+    }
+  }
+  if (groups == 0) && (len(keys) == 0) { resize(all, full); groups = 1; }       // without GROUP BY all rows are one group, also no rows
+  let values: [i64]@r = new(r, [i64], groups * wide);
+  for g in 0..groups {
+    for k in 0..len(keys) { values[(g * wide) + k] = all[(g * full) + k]; }
+    for a in 0..len(sums) { let n: Node@r = e.nodes[sums[a]]; values[(g * wide) + len(keys) + a] = result_of(n.op, n.type, flat(all), (g * full) + len(keys) + 1 + (STATE * a)); }
+  }
+  return Env(e.pool, e.nodes, e.tables, values, wide);
+}
+fn same_group[a, k, x, y](e: Env@a, keys: [i64]@k, one: [i64]@x, other: [i64]@y) -> bool {
+  if one[len(keys)] != other[len(keys)] { return false; }
+  for k in 0..len(keys) { if !alike(e.pool, e.nodes[keys[k]].type, one[k], other[k]) { return false; } }
+  return true;
+}
+// Groups n rows into 'found' and returns how many groups there are.
+fn group_share[a, k, s, m](e: Env@a, s: Rows@a, start: i64, n: i64, keys: [i64]@k, sums: [i64]@s, found: [i64]@m) -> i64 {
+  let full: i64 = len(keys) + 1 + (STATE * len(sums));
+  var groups: i64 = 0;
+  region r {
+    let table: [i64]@r = new(r, [i64], SHARE * 2);
+    var from: i64 = 0;
+    while from < n {
+      region w {
+        let m: i64 = min(BATCH, n - from);
+        let rows: [[i64]@w]@w = batch_of(w, s, start + from, m);
+        let hashes: [i64]@w = new(w, [i64], m);
+        let key: [[i64]@w]@w = new(w, [[i64]@w], len(keys));
+        for k in 0..len(keys) {
+          let type: i64 = e.nodes[keys[k]].type;
+          let v: [i64]@w = values_of(w, e, rows, m, keys[k]);
+          for i in 0..m { v[i] = plain(type, v[i]); hashes[i] = hash((hashes[i] * 31) + mixed(e.pool, type, v[i])); }
+          key[k] = v;
+        }
+        let group: [i64]@w = new(w, [i64], m);            // where the group of each row is in 'found'
+        for i in 0..m {
+          var h: i64 = hashes[i] & ((SHARE * 2) - 1);
+          while true {
+            let g: i64 = table[h] - 1;
+            if g < 0 {
+              group[i] = groups * full;
+              for k in 0..len(keys) { found[group[i] + k] = key[k][i]; }
+              found[group[i] + len(keys)] = hashes[i];
+              for j in 1..full - len(keys) { found[group[i] + len(keys) + j] = 0; }
+              groups = groups + 1; table[h] = groups;
+              break;
+            }
+            group[i] = g * full;
+            var same: bool = found[group[i] + len(keys)] == hashes[i];
+            for k in 0..len(keys) { same = same && alike(e.pool, e.nodes[keys[k]].type, found[group[i] + k], key[k][i]); }
+            if same { break; }
+            h = (h + 1) & ((SHARE * 2) - 1);
+          }
+        }
+        for a in 0..len(sums) {
+          let q: Node@a = e.nodes[sums[a]]; let at: i64 = len(keys) + 1 + (STATE * a);
+          if q.op == Op.CountAll { for i in 0..m { found[group[i] + at] = found[group[i] + at] + 1; } continue; }
+          let v: [i64]@w = values_of(w, e, rows, m, q.a); let type: i64 = e.nodes[q.a].type;
+          for i in 0..m { if !is_none(type, v[i]) { put_in(e.pool, q.op, type, found, group[i] + at, 1, v[i], 0); } }
+        }
+        from = from + m;
+      }
+    }
+  }
+  return groups;
+}
+
+// ---- ORDER BY ----
+struct Order@r { keys: [[i64]@r]@r, types: [i64]@r, down: [bool]@r, pool: [u8]@r }
+struct Line@r { row: i64, by: [Order@r]@r }
+fn line_before[a, b](x: Line@a, y: Line@b) -> bool {
+  let o: Order@a = x.by[0];
+  for k in 0..len(o.keys) {
+    let a: i64 = o.keys[k][x.row]; let b: i64 = o.keys[k][y.row]; let type: i64 = o.types[k];
+    var c: i64 = i64(is_none(type, b)) - i64(is_none(type, a));          // NULL comes before everything
+    if c == 0 { if is_none(type, a) { continue; } c = order_of(o.pool, type, a, b); }
+    if c != 0 { return (c < 0) != o.down[k]; }
+  }
+  return x.row < y.row;
+}
+fn line_after[a, b](x: Line@a, y: Line@b) -> bool { return line_before(y, x); }
+// The numbers of the first 'most' rows in the order of the query.
+fn in_order(r: region, e: Env@r, s: Rows@r, nodes: [i64]@r, down: [bool]@r, most: i64) -> [i64]@r {
+  let keys: [[i64]@r]@r = new(r, [[i64]@r], len(nodes)); let types: [i64]@r = new(r, [i64], len(nodes));
+  for k in 0..len(nodes) { keys[k] = all_values(r, e, s, nodes[k]); types[k] = e.nodes[nodes[k]].type; }
+  let by: [Order@r]@r = new(r, [Order@r], 1);
+  by[0] = Order(keys, types, down, e.pool);
+  let lines: list [Line@r]@r = new(r, list [Line@r]);
+  if most <= 1000 {
+    for i in 0..s.count {                 // only the best so far are kept, the worst of them on top
+      let l: Line@r = Line(i, by);
+      if len(lines) == most { if most == 0 { break; } if !line_before(l, lines[0]) { continue; } let _: Line@r = heap_pop(lines, line_after); }
+      heap_push(lines, l, line_after);
+    }
+  } else { resize(lines, s.count); for i in 0..s.count { lines[i] = Line(i, by); } }
+  sort(lines, line_before);
+  let which: [i64]@r = new(r, [i64], min(most, len(lines)));
+  for i in 0..len(which) { which[i] = lines[i].row; }
+  return which;
+}

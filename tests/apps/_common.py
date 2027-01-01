@@ -1,6 +1,6 @@
 """What the tests of the programs in examples/ share: building them, certificates of an authority made for the test,
 and HTTPS servers with a handler of Python."""
-import http.server, os, shutil, ssl, subprocess, sys, tempfile, threading
+import glob, http.server, os, shutil, ssl, subprocess, sys, tempfile, threading
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 T = tempfile.mkdtemp(); bad = 0; n = 0
 if not shutil.which("openssl"): sys.exit("openssl is needed")
@@ -8,9 +8,10 @@ def check(name, ok, info=""):
     global bad, n; n += 1; bad += not ok; print("ok  " if ok else "FAIL", name, "" if ok else str(info)[:800], flush=True)
 def done():
     print(f"{n} checks, {bad} failures"); sys.exit(bad > 0)
-def build(name, target=None):
-    out = f"{T}/{name}"
-    subprocess.run([root + "/tools/ore", "build", *(["-t", target] if target else []), "-o", out, f"{root}/examples/{name}.ore"], check=True)
+def build(name, target=None, *options):
+    """examples/NAME.ore, or all files of examples/NAME/ as one program"""
+    out = f"{T}/{name}"; files = sorted(glob.glob(f"{root}/examples/{name}/*.ore")) or [f"{root}/examples/{name}.ore"]
+    subprocess.run([root + "/tools/ore", "build", *(["-t", target] if target else []), *options, "-o", out, *files], check=True)
     return out
 def sslc(*a): subprocess.run(["openssl", *a], check=True, capture_output=True)
 serial = 0

@@ -1,0 +1,218 @@
+// query, part 5: runs SQL queries on CSV files.
+//   tools/ore build -H 8000000000 -o query examples/query/*.ore       (8 GB of memory at most; a file takes about three times its size)
+//   ./query "SELECT city, count(*) AS n, round(avg(price), 2) AS mean FROM 'sales.csv' GROUP BY city ORDER BY n DESC LIMIT 10"
+// -csv or -json before the query chooses another form of output; - as the query reads it from standard input.
+// Exit code 0, or 1 with a message if the query or a file cannot be used, 2 for a wrong call.
+use io, text, sort, math, json, lock;
+
+// Opens the files of the query and puts them into the pool, behind the texts of the query itself.
+fn load(r: region, p: Parser@r, q: Query@r) -> Env@r uses file {
+  let none: Env@r = Env("", sub(flat(p.nodes), 0, 0), new(r, [Table@r], 0), new(r, [i64], 0), 1);
+  let n: i64 = len(q.files);
+  let starts: [i64]@r = new(r, [i64], n + 1);
+  starts[0] = len(p.own);
+  var pool: [u8]@r = p.own;
+  for pass in 0..2 {                      // first how large they are, then what is in them
+    for i in 0..n {
+      let f: own stream = open_read(q.files[i]);
+      borrow s: stream@b = f {
+        var size: i64 = stream_error(s);
+        if size == 0 { size = file_size(s); }
+        if pass == 1 { let got: i64 = recv_all(s, sub(pool, starts[i], starts[i + 1] - starts[i])); if got != (starts[i + 1] - starts[i]) { size = min(got, -5); } }
+        if (size < 0) && (len(p.bad) == 0) { say(p, "cannot read "); say(p, q.files[i]); if size == -2 { say(p, ": there is no such file"); } else { say(p, ": error "); add_int(p.bad, size); } }
+        if pass == 0 { starts[i + 1] = starts[i] + max(size, 0); }
+      }
+      drop(f);
+    }
+    if len(p.bad) > 0 { return none; }
+    if pass == 0 { pool = new(r, [u8], starts[n]); copy(sub(pool, 0, len(p.own)), p.own); }
+  }
+  let tables: [Table@r]@r = new(r, [Table@r], n);
+  let used: list [[u8]@r]@r = new(r, list [[u8]@r]);      // the names in the query
+  for i in 0..len(p.nodes) { if p.nodes[i].op == Op.Name { push(used, p.nodes[i].name); } if p.nodes[i].op == Op.Star { push(used, "*"); } }
+  for i in 0..n {
+    var twin: i64 = -1;
+    for j in 0..i { if equal(q.files[j], q.files[i]) { twin = j; } }
+    if twin >= 0 { tables[i] = tables[twin]; tables[i].name = q.aliases[i]; continue; }          // a file that is joined with itself
+    tables[i] = read_table(r, q.aliases[i], q.files[i], pool, starts[i], starts[i + 1], flat(used), p.bad);
+    if len(p.bad) > 0 { return none; }
+  }
+  return Env(pool, flat(p.nodes), tables, new(r, [i64], 0), 1);
+}
+
+// Tables one after another: conditions on one table alone come first, then it is joined to those before it, and every
+// other condition is used as soon as its tables are there.
+fn rows_of(r: region, p: Parser@r, q: Query@r, e: Env@r) -> Rows@r {
+  let n: i64 = len(e.tables);
+  let all: list [i64]@r = new(r, list [i64]);
+  conditions(p, q.where, all);
+  let left: [i64]@r = new(r, [i64], n); let right: [i64]@r = new(r, [i64], n);
+  for t in 1..n {
+    let on: list [i64]@r = new(r, list [i64]);
+    conditions(p, q.joins[t - 1], on);
+    left[t] = -1;
+    for i in 0..len(on) {
+      let c: Node@r = p.nodes[on[i]];
+      if (left[t] < 0) && (c.op == Op.Equal) {
+        let a: i64 = tables_of(p, c.a); let b: i64 = tables_of(p, c.b); let before: i64 = (1 << t) - 1;
+        if ((a != 0) && ((a & before) == a)) && (b == (1 << t)) { left[t] = c.a; right[t] = c.b; continue; }
+        if ((b != 0) && ((b & before) == b)) && (a == (1 << t)) { left[t] = c.b; right[t] = c.a; continue; }
+      }
+      if tables_of(p, on[i]) >= (2 << t) { wrong(p, "ON uses table ", e.tables[t + 1].name, ", which is joined later"); }
+      push(all, on[i]);
+    }
+    if left[t] < 0 { wrong(p, "after ON must come an equation between a column of an earlier table and one of ", e.tables[t].name, ""); }
+  }
+  var rows: Rows@r = Rows(new(r, [[i64]@r], n), 0);
+  if len(p.bad) > 0 { return rows; }
+  let used: [bool]@r = new(r, [bool], len(all));
+  for t in 0..n {
+    let own: list [i64]@r = new(r, list [i64]); let later: list [i64]@r = new(r, list [i64]);
+    for i in 0..len(all) {
+      let needs: i64 = tables_of(p, all[i]);
+      if used[i] || (needs >= (2 << t)) { continue; }
+      used[i] = true;
+      if (needs == (1 << t)) || (needs == 0) { push(own, all[i]); } else { push(later, all[i]); }
+    }
+    let one: Rows@r = rows_where(r, e, Rows(new(r, [[i64]@r], n), e.tables[t].rows), flat(own));
+    if t == 0 { rows = one; } else { rows = rows_where(r, e, joined(r, e, rows, t, one, left[t], right[t]), flat(later)); }
+  }
+  return rows;
+}
+
+// ---- output ----
+const FORM_TABLE: i64 = 0; const FORM_CSV: i64 = 1; const FORM_JSON: i64 = 2;
+fn add_value[l, p](out: list [u8]@l, pool: [u8]@p, type: i64, v: i64, form: i64) {
+  if is_none(type, v) { if form != FORM_CSV { append(out, "null"); } return; }
+  match type {
+    INT { add_int(out, v); }
+    REAL { let x: f64 = from_bits64(v); if (form == FORM_JSON) && ((x - x) != 0.0) { append(out, "null"); } else { add_number(out, x); } }
+    TRUTH { if v == 1 { append(out, "true"); } else { append(out, "false"); } }
+    else {
+      let t: [u8]@p = text_at(pool, v);
+      if form == FORM_JSON { add_quoted(out, t); } else if form == FORM_CSV { add_cell(out, t); } else { add_plain(out, t); }
+    }
+  }
+}
+fn add_cell[l, t](out: list [u8]@l, t: [u8]@t) {
+  var quote: bool = len(t) == 0;                          // so that an empty text is not read back as NULL
+  for i in 0..len(t) { let c: i64 = t[i]; if ((c == ',') || (c == '"')) || ((c == '\n') || (c == '\r')) { quote = true; } }
+  if !quote { append(out, t); return; }
+  push(out, '"');
+  for i in 0..len(t) { if t[i] == '"' { push(out, '"'); } push(out, t[i]); }
+  push(out, '"');
+}
+// for people: a text from a file cannot start a new line or control the terminal
+fn add_plain[l, t](out: list [u8]@l, t: [u8]@t) { for i in 0..len(t) { if (t[i] < 32) || (t[i] == 127) { push(out, ' '); } else { push(out, t[i]); } } }
+fn show(r: region, e: Env@r, q: Query@r, rows: Rows@r, form: i64) uses write {
+  let wide: i64 = len(q.out);
+  let out: list [u8]@r = new(r, list [u8]);
+  let ends_: list [i64]@r = new(r, list [i64]);           // for the table: where each of its cells ends in 'out'
+  if form == FORM_JSON { append(out, "["); }
+  for c in 0..wide {
+    if form == FORM_CSV { if c > 0 { push(out, ','); } add_cell(out, q.names[c]); }
+    if form == FORM_TABLE { add_plain(out, q.names[c]); push(ends_, len(out)); }
+  }
+  if form == FORM_CSV { push(out, '\n'); }
+  var from: i64 = 0;
+  while from < rows.count {
+    region w {
+      let n: i64 = min(BATCH, rows.count - from);
+      let batch: [[i64]@w]@w = batch_of(w, rows, from, n);
+      let v: [[i64]@w]@w = new(w, [[i64]@w], wide);
+      for c in 0..wide { v[c] = values_of(w, e, batch, n, q.out[c]); }
+      for i in 0..n {
+        if form == FORM_JSON { if (from + i) > 0 { push(out, ','); } append(out, "\n{"); }
+        for c in 0..wide {
+          if form == FORM_JSON { if c > 0 { push(out, ','); } add_quoted(out, q.names[c]); push(out, ':'); }
+          if (form == FORM_CSV) && (c > 0) { push(out, ','); }
+          add_value(out, e.pool, e.nodes[q.out[c]].type, v[c][i], form);
+          if form == FORM_TABLE { push(ends_, len(out)); }
+        }
+        if form == FORM_JSON { push(out, '}'); }
+        if form == FORM_CSV { push(out, '\n'); }
+      }
+      from = from + n;
+    }
+    if (form != FORM_TABLE) && (len(out) > 1048576) { print(out); resize(out, 0); }
+  }
+  if form == FORM_JSON { append(out, "\n]\n"); }
+  if form != FORM_TABLE { print(out); return; }
+  // columns as wide as their widest cell; numbers stand on the right
+  let widths: [i64]@r = new(r, [i64], wide);
+  let text: list [u8]@r = new(r, list [u8]);
+  for pass in 0..2 {
+    var start: i64 = 0;
+    for i in 0..len(ends_) {
+      let c: i64 = i % wide; let t: [u8]@r = part(flat(out), start, ends_[i]); let size: i64 = characters(t);
+      start = ends_[i];
+      if pass == 0 { widths[c] = max(widths[c], size); continue; }
+      let type: i64 = e.nodes[q.out[c]].type; let right: bool = (type == INT) || (type == REAL);
+      if c > 0 { append(text, "  "); }
+      if right { for k in 0..widths[c] - size { push(text, ' '); } }
+      append(text, t);
+      if c == (wide - 1) { push(text, '\n'); } else if !right { for k in 0..widths[c] - size { push(text, ' '); } }
+      if i == (wide - 1) { for k in 0..wide { if k > 0 { append(text, "  "); } for j in 0..widths[k] { push(text, '-'); } } push(text, '\n'); }
+    }
+  }
+  print(text);
+}
+
+fn run(r: region, sql: [u8]@r, form: i64) -> i64 uses write, file {
+  let p: Parser@r = tokens_of(r, sql, copied(r, sql));
+  let asked: Query@r = parse_query(r, p);
+  var e: Env@r = Env("", sub(flat(p.nodes), 0, 0), new(r, [Table@r], 0), new(r, [i64], 0), 1);
+  if len(p.bad) == 0 { e = load(r, p, asked); }
+  var q: Query@r = asked;
+  let sums: list [i64]@r = new(r, list [i64]);
+  let keys: list [i64]@r = new(r, list [i64]);
+  var groups: bool = len(q.group) > 0;
+  if len(p.bad) == 0 {
+    let _: i64 = limit_files("", "");                     // everything is in memory: no file can be opened any more
+    q = plan(r, p, asked, e.tables);
+    for i in 0..len(q.out) { groups = groups || aggregates(p, q.out[i]); }
+    for i in 0..len(q.order) { groups = groups || aggregates(p, q.order[i]); }
+    groups = groups || (q.having >= 0);
+  }
+  if (len(p.bad) == 0) && groups {
+    for i in 0..len(q.out) { q.out[i] = over_groups(r, p, flat(q.group), sums, q.out[i]); }
+    for i in 0..len(q.order) { q.order[i] = over_groups(r, p, flat(q.group), sums, q.order[i]); }
+    q.having = over_groups(r, p, flat(q.group), sums, q.having);
+  }
+  if (len(p.bad) == 0) && q.distinct {                    // a group for every different row of the result
+    append(keys, q.out);
+    for i in 0..len(q.out) { q.out[i] = over_groups(r, p, flat(keys), sums, keys[i]); }
+    for i in 0..len(q.order) { q.order[i] = over_groups(r, p, flat(keys), sums, q.order[i]); }
+    if len(p.bad) > 0 { say(p, "; with DISTINCT, ORDER BY can only use what is selected"); }
+  }
+  e.nodes = flat(p.nodes);
+  var rows: Rows@r = Rows(new(r, [[i64]@r], 1), 0);
+  if len(p.bad) == 0 { rows = rows_of(r, p, q, e); }
+  if len(p.bad) > 0 { log("query: "); log(p.bad); log("\n"); return 1; }
+  if groups {
+    e = grouped(r, e, rows, flat(q.group), flat(sums));
+    rows = Rows(new(r, [[i64]@r], 1), len(e.groups) / max(e.wide, 1));
+    let having: list [i64]@r = new(r, list [i64]);
+    conditions(p, q.having, having);
+    rows = rows_where(r, e, rows, flat(having));
+  }
+  if q.distinct { e = grouped(r, e, rows, flat(keys), new(r, [i64], 0)); rows = Rows(new(r, [[i64]@r], 1), len(e.groups) / max(e.wide, 1)); }
+  var most: i64 = rows.count;
+  if q.limit >= 0 { most = min(rows.count, min(q.limit, rows.count) + min(q.offset, rows.count)); }
+  var which: [i64]@r = new(r, [i64], 0);
+  if len(q.order) > 0 { which = in_order(r, e, rows, flat(q.order), flat(q.down), most); }
+  else { which = new(r, [i64], most); for i in 0..most { which[i] = i; } }
+  show(r, e, q, picked(r, rows, part_of_rows(which, q.offset)), form);
+  return 0;
+}
+fn part_of_rows[w](which: [i64]@w, from: i64) -> [i64]@w { let a: i64 = min(from, len(which)); return sub(which, a, len(which) - a); }
+fn main() -> i64 uses read, write, file {
+  region r {
+    var form: i64 = FORM_TABLE; var i: i64 = 1;
+    if arg_count() == 3 { let a: [u8]@r = arg(r, 1); i = 2; if equal(a, "-csv") { form = FORM_CSV; } else if equal(a, "-json") { form = FORM_JSON; } else { i = 9; } }
+    if (i + 1) != arg_count() { log("usage: query [-csv | -json] \"SELECT ... FROM 'file.csv' ...\"\n"); return 2; }
+    var sql: [u8]@r = arg(r, i);
+    if equal(sql, "-") { sql = read_all(r); }
+    return run(r, sql, form);
+  }
+}
