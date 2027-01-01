@@ -486,15 +486,34 @@ fn start(r: region) -> bool uses file {
 }
 ```
 
-- **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256, certificates with P-256 keys (ECDSA). The PEM file holds
+**Calling any web server.** `use webtls` checks the server's certificates against trusted authorities instead of a pin:
+
+```ore
+use webtls;
+fn ask_web[s](to: stream@s) -> i64 uses file, net, clock {
+  region r {
+    let trust: Trust@r = trust_system(r);          // or trust_file(r, path), trust_pem(r, text)
+    return secure_web(to, "example.org", trust, 10000);
+  }
+}
+```
+
+The certificates must lead to one of the authorities, name the host and be within their time; see `use x509` below for
+what is checked. **Revocation is not checked.** It needs Linux (for the date and the list of authorities; elsewhere
+it returns -38 or finds none). `https_get(r, host, 443, path, trust, ms, limit)` in `use http_client` is one request
+with it, and `examples/get.ore` a small program. A server can be reached only if it offers TLS 1.3 with X25519 and
+ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one) refuse.
+
+- **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256; an Ore server needs a P-256 key (ECDSA). The PEM file holds
   the key (`EC PRIVATE KEY` or `PRIVATE KEY`) and the certificates, the server's own first. Current browsers, curl,
   OpenSSL, Go, Node and Python can all connect.
-- **A caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same that
-  `curl --pinnedpubkey sha256//PIN` takes. There is no list of certificate authorities, so names, dates and issuers of certificates are not checked: `secure_to` cannot
-  be used for arbitrary web sites. `https_get_pinned` in `use http_client` makes one pinned HTTPS request, with the same limit.
-- **Not supported:** client certificates, resumption and early data, other ciphers, RSA certificates.
+- **With `secure_to` a caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same
+  that `curl --pinnedpubkey sha256//PIN` takes. Names, dates and issuers of certificates are then not looked at.
+  `https_get_pinned` in `use http_client` makes one such request.
+- **Not supported:** client certificates, resumption and early data, other ciphers; RSA keys for an Ore server.
 - **Errors:** below -1000 the number is -1000 minus the TLS alert: -1042 wrong key or pin, -1070 the other side has no TLS 1.3,
-  -1040 nothing in common. Others are the numbers of the system, such as -11 for the time limit; -38 means that
+  -1040 nothing in common; from `secure_web` also -1048 no trusted authority, -1045 a certificate out of its time, -1043 a
+  certificate that cannot be used. Others are the numbers of the system, such as -11 for the time limit; -38 means that
   this machine has no source of random numbers, without which nothing is encrypted.
 - A connection takes 32 KB of memory more. A core that serves one connection waits for it, as without encryption.
 
@@ -504,8 +523,7 @@ cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `ra
 
 `use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)`, `rsa_pkcs1_sha384` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
 verify RSA signatures with big-endian modulus and signature and an odd exponent from 3 to 2^31-1. The caller
-chooses the accepted modulus sizes; use at least 2048 bits for new systems. This is a verification primitive, not yet a
-way to make `tls` trust a certificate or an arbitrary web site.
+chooses the accepted modulus sizes; use at least 2048 bits for new systems.
 
 `use sha384`: `sha384(data, out)`, 48 bytes. `use p384`: `p384_verify(public, hash, signature)` checks an ECDSA signature
 on the curve P-384 (key of 97 bytes, hash of 32 or 48, signature r and s of 48 each). It only verifies: its time depends

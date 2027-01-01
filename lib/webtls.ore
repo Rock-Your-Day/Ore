@@ -1,0 +1,134 @@
+//@lib/webtls.ore
+use io, net, text, crypto, sha384, rsa, p384, x509, tls;
+// TLS to any web server: its certificates must lead to a trusted authority, name the host, and be within their
+// time. Linux only: it needs the date and a file with the trusted certificates.
+//
+//   let trust: Trust@r = trust_system(r);                       // the authorities this machine trusts
+//   let e: i64 = secure_web(s, "example.org", trust, 10000);   // then recv, send, finish as before
+//
+// What is checked and what is not: see lib/x509.ore and docs/SPEC.md. Revocation is not checked. Only
+// TLS 1.3 with X25519 and ChaCha20-Poly1305: a server without those cannot be reached.
+struct Trust@r { certs: [u8]@r, count: i64 }
+// The certificates of a PEM text as trusted authorities.
+fn trust_pem[p](r: region, pem: [u8]@p) -> Trust@r {
+  let l: list [u8]@r = new(r, list [u8]);
+  let n: i64 = x509_add_pem(l, pem);
+  return Trust(flat(l), n);
+}
+// The same from a file; count is 0 if it cannot be read or holds none.
+fn trust_file[p](r: region, path: [u8]@p) -> Trust@r uses file {
+  let l: list [u8]@r = new(r, list [u8]);
+  var n: i64 = 0;
+  region q {
+    let pem: [u8]@q = new(q, [u8], 2000000);
+    let f: own stream = open_read(path);
+    var got: i64 = 0;
+    borrow s: stream@b = f { got = recv_all(s, pem); }
+    drop(f);
+    if (got > 0) && (got < len(pem)) { n = x509_add_pem(l, sub(pem, 0, got)); }
+  }
+  return Trust(flat(l), n);
+}
+// The authorities of this Linux system, where its distribution keeps them.
+fn trust_system(r: region) -> Trust@r uses file {
+  var t: Trust@r = trust_file(r, "/etc/ssl/certs/ca-certificates.crt");       // Debian, Ubuntu, Alpine, Arch
+  if t.count == 0 { t = trust_file(r, "/etc/pki/tls/certs/ca-bundle.crt"); }  // Fedora, Red Hat
+  if t.count == 0 { t = trust_file(r, "/etc/ssl/cert.pem"); }
+  return t;
+}
+// Seconds since 1970, or -38 where this is not known. (A system call needs file, net or sys besides.)
+fn web_time() -> i64 uses net, clock {
+  if OS != 0 { return -38; }
+  region r {
+    let t: [i64]@r = new(r, [i64], 2);
+    raw { if syscall(rt_nr(228, 113), 0, addr(t)) != 0 { return -38; } }
+    return t[0];
+  }
+}
+
+// ---- the checks that the handshake asks for ----
+global WEB_OFFER: [u8: 26] = [
+  0, 13, 0, 8, 0, 6, 8, 4, 4, 3, 5, 3,                        // for the handshake: RSA-PSS, ECDSA P-256 and P-384
+  0, 50, 0, 10, 0, 8, 4, 1, 5, 1, 4, 3, 5, 3];                // in certificates also RSA PKCS #1
+fn web_alert(e: i64) -> i64 {
+  if e == X509_UNKNOWN_ISSUER { return -1048; }
+  if (e == X509_EXPIRED) || (e == X509_NOT_YET) { return -1045; }
+  if e == X509_NAME { return -1042; }
+  return -1043;
+}
+// data: the time in 8 bytes, then the trusted certificates.
+fn web_judge[c, n, d](r: region, c: [u8]@c, name: [u8]@n, data: [u8]@d) -> Peer@r {
+  var now: i64 = 0;
+  for i in 0..8 { now = (now << 8) | data[i]; }
+  region q {
+    let chain: list [u8]@q = new(q, list [u8]);
+    var at: i64 = 8;
+    while at < len(c) {
+      let end: i64 = part_end(c, at, 3);
+      let next: i64 = part_end(c, end, 2);
+      if ((end < 0) || (next < 0)) || (end == (at + 3)) { return Peer(TLS_DECODE, 0, "", 0); }
+      x509_add(chain, sub(c, at + 3, end - (at + 3)));
+      at = next;
+    }
+    let e: i64 = x509_check(flat(chain), sub(data, 8, len(data) - 8), name, now);
+    if e != 0 { return Peer(web_alert(e), 0, "", 0); }
+    let leaf: Cert@q = x509_parse(x509_next(flat(chain), 0));
+    let key: [u8]@r = new(r, [u8], len(leaf.key));
+    copy(key, leaf.key);
+    return Peer(0, leaf.key_alg, key, leaf.e);
+  }
+}
+fn web_proves[k, c, s](peer: Peer@k, scheme: i64, content: [u8]@c, sign: [u8]@s) -> bool {
+  if scheme == 0x804 { return (peer.kind == X_RSA) && rsa_pss_sha256(peer.key, peer.e, sign, content, 32); }
+  region r {
+    if (scheme == 0x403) && (peer.kind == X_P256) {
+      let rs: [u8]@r = new(r, [u8], 64); let hash: [u8]@r = new(r, [u8], 32);
+      if !x_ecdsa(sign, 32, rs) { return false; }
+      sha256(content, hash);
+      return p256_verify(peer.key, hash, rs);
+    }
+    if (scheme == 0x503) && (peer.kind == X_P384) {
+      let rs: [u8]@r = new(r, [u8], 96); let hash: [u8]@r = new(r, [u8], 48);
+      if !x_ecdsa(sign, 48, rs) { return false; }
+      sha384(content, hash);
+      return p384_verify(peer.key, hash, rs);
+    }
+    return false;
+  }
+}
+
+// ---- the call ----
+fn web_start(c: i64, step: i64) uses sys, net, clock {
+  // like tls_start: 1 is the handshake of a caller, 4 makes the state
+  raw {
+    let w: [i64]@static = forge([i64]@static, c, 7);
+    if step == 4 { w[6] = tls_open(w[0], w[1], 1); return; }
+    let name: [u8]@static = forge([u8]@static, w[2], w[3]); let data: [u8]@static = forge([u8]@static, w[4], w[5]);
+    let e: i64 = tls_client(tls_link(w[6]), name, data, flat(WEB_OFFER), web_judge, web_proves);
+    w[6] = tls_ready(w[6], e);
+  }
+}
+// Makes a connection encrypted with the server 'name', which it must prove to be with certificates that lead to
+// 'trust'. 0, or an error; after an error the stream can only be dropped. -1048 no trusted authority, -1045 a
+// certificate out of its time, -1042 another host's certificate, -1043 a certificate that cannot be used, and
+// others as for secure_to; -2 if 'trust' is empty, -38 where there is no date.
+fn secure_web[s, n, t](s: stream@s, name: [u8]@n, trust: Trust@t, ms: i64) -> i64 uses net, clock
+  requires ((len(name) > 0) && (len(name) < 256))
+{
+  if trust.count == 0 { return -2; }
+  let now: i64 = web_time();
+  if now < 0 { return now; }
+  region r {
+    let data: [u8]@r = new(r, [u8], 8 + len(trust.certs));
+    put_be(data, 0, now, 8);
+    copy(sub(data, 8, len(trust.certs)), trust.certs);
+    let w: [i64]@r = new(r, [i64], 7);
+    raw {
+      w[0] = stream_id(s); w[1] = ms; w[2] = addr_ro(name); w[3] = len(name); w[4] = addr(data); w[5] = len(data);
+      invoke(entry(web_start), addr(w), 4);
+    }
+    if w[6] < 0 { return w[6]; }
+    raw { invoke(entry(web_start), addr(w), 1); }
+    return w[6];
+  }
+}

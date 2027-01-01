@@ -15,7 +15,7 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_para
 open(T + "/pem", "wb").write(open(T + "/key", "rb").read() + open(T + "/crt", "rb").read())
 key = serialization.load_pem_private_key(open(T + "/key", "rb").read(), None); der = ssl.PEM_cert_to_DER_cert(open(T + "/crt").read())
 pin = base64.b64encode(hashlib.sha256(key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).digest()).decode()
-for a, b in (("echo", "tests/tls/echo.ore"), ("fetch", "examples/fetch.ore")): subprocess.run([root + "/tools/ore", "build", "-o", f"{T}/{a}", f"{root}/{b}"], check=True)
+for a, b in (("echo", "tests/tls/echo.ore"), ("fetch", "examples/fetch.ore"), ("web", "tests/tls/web.ore")): subprocess.run([root + "/tools/ore", "build", "-o", f"{T}/{a}", f"{root}/{b}"], check=True)
 srv = subprocess.Popen([T + "/echo", "0", T + "/pem"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=die); port = int(srv.stdout.readline().split()[1])
 want = lambda k: bytes(((i * 7) + (i >> 8)) & 255 for i in range(k))
 
@@ -119,20 +119,22 @@ def server(sock, R, what):
     try: sock.recv(1000)
     except OSError: pass
 BODY = want(50000); good = {"nothing", "many pieces", "ticket"}
-def call(what, sd):
+def call(what, sd, web=False):
     R = random.Random(sd); l = socket.create_server(("127.0.0.1", 0)); l.settimeout(8)
     def go():
         try:
             c = l.accept()[0]
             with c: server(c, R, what)
         except Exception: pass
-    t = threading.Thread(target=go, daemon=True); t.start(); r = subprocess.run([T + "/fetch", "localhost", str(l.getsockname()[1]), "/", pin], capture_output=True, timeout=30, preexec_fn=die); l.close(); t.join(9); return r
+    t = threading.Thread(target=go, daemon=True); t.start(); at = str(l.getsockname()[1]); how = [T + "/web", "127.0.0.1", at, "localhost", T + "/crt"] if web else [T + "/fetch", "localhost", at, "/", pin]
+    r = subprocess.run(how, capture_output=True, timeout=30, preexec_fn=die); l.close(); t.join(9); return r
 reply = b"HTTP/1.1 200 OK\r\n\r\n" + BODY
 def caller():
-    for what in ("nothing", "many pieces", "ticket", "zero key", "version twice", "unknown extension", "no version", "no key", "retry", "other session", "other cipher", "hello with more", "wants a certificate", "no certificate", "empty list", "signed by another", "signed as client", "old signature", "signature with zeros", "other signature kind", "no signature", "wrong finish", "order", "more after finish", "data too early", "bad ticket", "certificate afterwards", "endless ticket", "cut off"):
-        r = call(what, 1)
-        if what in good: check("caller: " + what, r.returncode == 0 and r.stdout == reply, (r.returncode, r.stdout[:60], r.stderr))
-        else: check("caller: " + what + ": refused", r.returncode == 1 and (r.stdout == b"" or (what == "cut off" and reply.startswith(r.stdout))), (r.returncode, r.stdout[:60], r.stderr))
+    for web, who in ((False, "caller"), (True, "web caller")):
+        for what in ("nothing", "many pieces", "ticket", "zero key", "version twice", "unknown extension", "no version", "no key", "retry", "other session", "other cipher", "hello with more", "wants a certificate", "no certificate", "empty list", "signed by another", "signed as client", "old signature", "signature with zeros", "other signature kind", "no signature", "wrong finish", "order", "more after finish", "data too early", "bad ticket", "certificate afterwards", "endless ticket", "cut off"):
+            r = call(what, 1, web)
+            if what in good: check(who + ": " + what, r.returncode == 0 and r.stdout == reply, (r.returncode, r.stdout[:60], r.stderr))
+            else: check(who + ": " + what + ": refused", r.returncode == 1 and (r.stdout == b"" or (what == "cut off" and reply.startswith(r.stdout))), (r.returncode, r.stdout[:60], r.stderr))
     def one(i):
         w = ("hurt hello", "hurt 8", "hurt 11", "hurt 15", "hurt 20")[i % 5]; r = call(w, seed * 100000 + i); return None if r.returncode == 1 and r.stdout == b"" else (w, i, r.returncode, r.stdout[:50], r.stderr)
     with cf.ThreadPoolExecutor(8) as ex: res = [x for x in ex.map(one, range(rounds)) if x]
