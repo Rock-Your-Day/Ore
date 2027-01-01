@@ -457,7 +457,7 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   good; that still takes review.
 - **Networking is basic.** TCP over IPv4 only. A server answers one connection per core at a time. Idle and very busy ones give way
   when others wait, but a few slow clients can hold it up until their time limit. Keep it behind something hardened if strangers can reach it.
-- **The library is small on purpose:** text, sorting, maps, JSON, math, matrices, files, TCP, HTTP, TLS. No regular expressions, dates,
+- **The library is small on purpose:** text, sorting, maps, JSON, math, matrices, dates, files, TCP, HTTP, TLS. No regular expressions, time zones,
   databases or graphics.
 - **Large programs are untested ground.** The biggest one is the compiler. The AI writing test used programs of up to 100 lines.
 - **Small jobs stay on one core.** Starting a `parallel` block costs about a microsecond, so matrix
