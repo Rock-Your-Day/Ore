@@ -1,0 +1,29 @@
+//@examples/counter.ore
+// Count bottles as they pass a sensor. Each + counts one bottle, R resets the count and Q quits.
+//   printf '++R+Q\n' | tools/ore run examples/counter.ore
+// Print the count after each + or R. Ignore other bytes, including line endings.
+use text;
+fn main() -> i64 uses read, write {
+  region r {
+    let events: [u8]@r = new(r, [u8], 64);
+    let reply: list [u8]@r = new(r, list [u8]);
+    var count: i64 = 0;
+    while true {
+      let n: i64 = read(0, events);
+      if n < 0 { return 1; }
+      if n == 0 { return 0; }
+      for i in 0..n {
+        match events[i] {
+          '+' { count = count + 1; }
+          'R' { count = 0; }
+          'Q' { return 0; }
+          else { continue; }
+        }
+        resize(reply, 0);
+        add_int(reply, count);
+        push(reply, '\n');
+        if write(1, reply) != len(reply) { return 1; }
+      }
+    }
+  }
+}

@@ -15,6 +15,10 @@ def make(d, seed, targets):
     root = os.path.dirname(here); src = tempfile.mkdtemp(prefix="elsewhere."); os.makedirs(d); shutil.copy(__file__, d); todo = []; there = {}
     native = "arm64 macos" if sys.platform == "darwin" and os.uname().machine == "arm64" else next(t for t, how in RUN.items() if not how and "avx512" not in t)
     if native == "arm64 macos" and native not in RUN: RUN[native] = []
+    # Use the same sensor events and replies as tests/apps/counter.py.
+    shutil.copy(here + "/apps/counter.in", d)
+    with open(here + "/apps/counter.out") as replies:
+        todo.append(("counter", root + "/examples/counter.ore", {"in": "counter.in", "out": replies.read(), "err": "", "code": 0}))
     for f in sorted(glob.glob(root + "/tests/ok/*.ore")):
         todo.append((os.path.basename(f)[:-4], f, {"out": "".join(l[4:] + "\n" for l in open(f).read().splitlines() if l.startswith("//= ")), "code": 0}))
     for f in sorted(glob.glob(root + "/tests/bad/*.ore")):

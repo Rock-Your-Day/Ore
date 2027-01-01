@@ -5,6 +5,7 @@ Each file is one whole program. The first lines of each say how to call it.
 | Program | What it does | Tested by |
 |---|---|---|
 | [hello.ore](hello.ore) | prints one line | CI builds and runs the compiler on it (`bootstrap.sh`) |
+| [counter.ore](counter.ore) | counts bottles from a stream of sensor events | `tests/apps/counter.py`, `tests/elsewhere.py` |
 | [http.ore](http.ore) | a web server for the files of one directory, on every core; HTTPS with a PEM file | `tests/io.py`, `tests/tls/interop.py` |
 | [fetch.ore](fetch.ore) | fetches a page and prints the reply; HTTPS only from a server whose key you know | `tests/io.py`, `tests/tls/hostile.py` |
 | [get.ore](get.ore) | fetches a page from any web server over HTTPS | `tests/apps/get.py` (bad input); the HTTPS itself by `tests/tls/web.py` |
@@ -31,6 +32,51 @@ Each binary contains everything it needs: copy it to a Linux machine of the same
 - Certificate revocation is not checked.
 - TLS 1.3 with X25519 only, so servers that are older or insist on another key exchange cannot be reached.
 - The cryptography has had no review from outside the project. Do not rely on it for anything that matters yet.
+
+## Bottle counter
+
+Each `+` represents one bottle passing a sensor. `R` resets the count. The counter prints the new total after
+each of these events. `Q` stops immediately, even if more events follow it. Other bytes, including line endings,
+are ignored. Each run starts at zero and keeps its count in memory. The program exits successfully on
+`Q` or end of input and returns 1 if a read fails or it cannot write a complete reply.
+
+Run the same events on your machine and in WebAssembly with Node.
+
+```sh
+printf '++R+Q\n' | tools/ore run examples/counter.ore
+printf '++R+Q\n' | tools/ore run -t "wasm wasi" examples/counter.ore
+```
+
+Both runs print four lines.
+
+```text
+1
+2
+0
+1
+```
+
+To build a standalone executable, choose the system that will run it.
+
+```sh
+tools/ore build -t "arm64 macos" -o counter-mac examples/counter.ore
+tools/ore build -t "arm64 linux" -o counter-linux examples/counter.ore
+tools/ore build -t "x86_sse2 windows" -o counter.exe examples/counter.ore
+```
+
+The same source also boots directly in an ARM64 virtual machine. The serial port reads one line at a time,
+so send a newline after the events. The VM shuts down on `Q`. This image targets QEMU's `virt` machine.
+It cannot boot a physical Raspberry Pi.
+
+```sh
+tools/ore build -t "arm64 bare" -o counter.img examples/counter.ore
+printf '++R+Q\n' | qemu-system-aarch64 -M virt -cpu max -m 256 -smp 4 -nodefaults \
+  -no-user-config -display none -serial stdio -no-reboot -kernel counter.img
+```
+
+In a source checkout, run `python3 tests/apps/counter.py -v` to check the native executable, WebAssembly
+and the VM when QEMU is installed. ARM Linux and Windows tests use the same `tests/apps/counter.in` and
+`tests/apps/counter.out` files.
 
 ## Site checker
 
