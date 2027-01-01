@@ -1,0 +1,88 @@
+//@lib/http_client.ore
+use io, net, text, http, tls;
+// A caller for one HTTP request. https_get_pinned accepts only the server whose public key has the
+// given SHA-256 pin (base64, as for curl --pinnedpubkey). It does not yet check a certificate
+// authority, host name or dates, so it is for a server you know, not for arbitrary web sites.
+//
+//   let a: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/api", pin, 10000, 1048576);
+//   if a.error < 0 { ... } else { ... a.status, a.head, a.body ... }
+//
+// The limit is the largest body after chunk decoding. A request uses DNS, one TCP connection and
+// TLS, then closes; there is no redirect, proxy, cookie or connection reuse.
+fn http_client_valid[h, p](host: [u8]@h, port: i64, path: [u8]@p, limit: i64) -> bool {
+  if (len(host) < 1) || (len(host) > 253) { return false; }
+  if (port < 1) || (port > 65535) { return false; }
+  if (len(path) < 1) || (len(path) > 8192) { return false; }
+  if (limit < 0) || (limit > 268435456) { return false; }
+  for i in 0..len(host) {
+    let c: i64 = host[i];
+    if (c <= 32) || (c > 126) { return false; }
+    if find_byte("/\\@?#[]:", c, 0) >= 0 { return false; }
+  }
+  if path[0] != '/' { return false; }
+  for i in 0..len(path) { if (path[i] <= 32) || (path[i] > 126) { return false; } }
+  return true;
+}
+fn http_client_request[l, h, p](out: list [u8]@l, host: [u8]@h, port: i64, path: [u8]@p, secure: bool) {
+  append(out, "GET "); append(out, path); append(out, " HTTP/1.1\r\nHost: "); append(out, host);
+  if (secure && (port != 443)) || (!secure && (port != 80)) { push(out, ':'); add_int(out, port); }
+  append(out, "\r\nUser-Agent: ore\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+}
+fn http_client_get[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pin: [u8]@k, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  if !http_client_valid(host, port, path, limit) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+  if secure && (len(pin) == 0) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+  if ms < 0 { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+  let addr4: i64 = resolve(host);
+  if addr4 < 0 { return HttpResponse(addr4, 0, "", ""); }
+  var e: i64 = 0;
+  var answer: HttpResponse@r = HttpResponse(0, 0, "", "");
+  let c: own stream = connect(addr4, port, ms);
+  borrow s: stream@b = c {
+    e = stream_error(s);
+    if e == 0 {
+      if secure { e = secure_to(s, host, pin, ms); }
+    }
+    region q {
+      let out: list [u8]@q = new(q, list [u8]);
+      if e == 0 {
+        http_client_request(out, host, port, path, secure);
+        e = send_all(s, out);
+      }
+      let data: list [u8]@r = new(r, list [u8]);
+      resize(data, 16384);
+      var have: i64 = 0; var size: i64 = 0;
+      let cap: i64 = (limit * 6) + 65536;
+      while e == 0 {
+        size = http_response_size(sub(flat(data), 0, have), limit);
+        if size < 0 { e = size; }
+        if size > 0 { have = size; }
+        if (e == 0) && (size == 0) {
+          if have == len(data) {
+            if len(data) >= cap { e = HTTP_TOO_LARGE; }
+            else { resize(data, min(cap, max(16384, len(data) * 2))); }
+          }
+          if e == 0 {
+            let got: i64 = recv(s, sub(flat(data), have, len(data) - have));
+            if got > 0 { have = have + got; }
+            else if got == 0 { e = HTTP_TRUNCATED; }
+            else { e = got; }
+          }
+        }
+        if size > 0 { break; }
+      }
+      if e == 0 { answer = http_response(r, sub(flat(data), 0, have), limit); }
+    }
+  }
+  drop(c);
+  if e != 0 { return HttpResponse(e, 0, "", ""); }
+  return answer;
+}
+// Plain HTTP, for a server on a network you trust. It is named separately so that no caller can
+// mistake it for an encrypted request.
+fn http_get[h, p](r: region, host: [u8]@h, port: i64, path: [u8]@p, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  return http_client_get(r, host, port, path, "", false, ms, limit);
+}
+// HTTPS with a required SPKI SHA-256 pin, base64 text without "sha256//".
+fn https_get_pinned[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pin: [u8]@k, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  return http_client_get(r, host, port, path, pin, true, ms, limit);
+}

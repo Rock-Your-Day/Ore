@@ -444,6 +444,25 @@ fn server() uses net, clock {
 `fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; after 20 ms it ends one that is busy if others wait; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
+`use http_client` has the other direction, one request per call:
+
+```
+use http_client;
+fn fetch_example[p](r: region, pin: [u8]@p) uses file, net, clock {
+  let a: HttpResponse@r = http_get(r, "example.org", 80, "/data", 10000, 1048576);
+  let b: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/data", pin, 10000, 1048576);
+}
+```
+
+`http_get` is plain HTTP. `https_get_pinned` uses TLS and requires the base64 SHA-256 hash of the server's
+public key, the same text as for `curl --pinnedpubkey sha256//PIN`. Both take the host, port, path, time limit
+in milliseconds and a limit for the body after chunk decoding. `HttpResponse` has `error status head body`;
+`error == 0` means a complete answer, including an HTTP error status. `error` is a system or TLS error, or one of
+`HTTP_INVALID` (bad arguments), `HTTP_BAD_RESPONSE`, `HTTP_TOO_LARGE`, `HTTP_UNSUPPORTED` (no safe framing, such as
+a close-delimited body), `HTTP_TRUNCATED`. A response with both `Content-Length` and `Transfer-Encoding`, repeated
+lengths, or a body larger than the limit is refused. There are no redirects, cookies, proxies, authentication
+helpers or connection reuse.
+
 ## Encryption
 
 `use tls` adds TLS 1.3 to a connection. After `secure` returns 0, everything that is sent and received through the
@@ -472,7 +491,7 @@ fn start(r: region) -> bool uses file {
   OpenSSL, Go, Node and Python can all connect.
 - **A caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same that
   `curl --pinnedpubkey sha256//PIN` takes. There is no list of certificate authorities, so names, dates and issuers of certificates are not checked: `secure_to` cannot
-  be used for arbitrary web sites.
+  be used for arbitrary web sites. `https_get_pinned` in `use http_client` makes one pinned HTTPS request, with the same limit.
 - **Not supported:** client certificates, resumption and early data, other ciphers, RSA certificates.
 - **Errors:** below -1000 the number is -1000 minus the TLS alert: -1042 wrong key or pin, -1070 the other side has no TLS 1.3,
   -1040 nothing in common. Others are the numbers of the system, such as -11 for the time limit; -38 means that

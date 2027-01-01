@@ -67,7 +67,10 @@ def server():
 
 def caller():
     ore("fetch", "examples/fetch.ore")
+    ore("client", "tests/tls/client.ore")
+    ore("echo", "tests/tls/echo.ore")
     def fetch(port, name="a", host="localhost", t=20): return run([T + "/fetch", host, str(port).strip(), "/", pin(name)], t=t)
+    def client(port, name="a", path="/", host="localhost"): return run([T + "/client", host, str(port).strip(), path, pin(name)], t=20)
     def s_server(*a, crt="a", data=None):
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
         p = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", f"{T}/{crt}.crt", "-key", f"{T}/{crt}.key", *a], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=die)
@@ -104,6 +107,29 @@ def caller():
     else: print("skipped: no Go")
     if have("node"): p, port = start(["node", here + "/server.js", T + "/a.crt", T + "/a.key"]); r = fetch(port); check("Node", r[0] == 0 and r[1].count(b"node") == 50000, (r[0], r[1][:100], r[2])); p.kill()
     else: print("skipped: no Node")
+    # The HTTP client on top of the same pinned TLS: framing, several records and a wrong pin.
+    p, line = start([T + "/echo", "0", T + "/a.pem"]); port = line.split()[1]
+    r = client(port, path="/3000"); check("HTTP client: Content-Length", r[0] == 0 and r[1].startswith(b"0 200 3000\n") and r[1].endswith(want(3000)), (r[0], len(r[1]), r[2]))
+    r = client(port, name="b", path="/3000"); check("HTTP client: another pin refused", r[0] == 0 and r[1].startswith(b"-1042 ") and len(r[1]) < 30, (r[0], len(r[1]), r[2])); p.kill()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(T + "/a.crt", T + "/a.key")
+    def answer(parts):
+        l = socket.create_server(("127.0.0.1", 0))
+        def go():
+            c, _ = l.accept(); l.close()
+            try:
+                s = ctx.wrap_socket(c, server_side=True); q = b""
+                while b"\r\n\r\n" not in q: q += s.recv(4096)
+                for part in parts: s.sendall(part)
+                try: s.unwrap()
+                except OSError: pass
+                s.close()
+            except OSError: pass
+        threading.Thread(target=go, daemon=True).start()
+        return l.getsockname()[1]
+    port = answer([b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhe", b"llo"])
+    r = client(port); check("HTTP client: answer in pieces", r[0] == 0 and r[1] == b"0 200 5\nhello", (r[0], len(r[1]), r[2]))
+    chunked = [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWi", b"ki\r\n5;x=y\r\npedia\r\n0\r\nX-T: z\r\n\r\n"]
+    port = answer(chunked); r = client(port); check("HTTP client: chunked", r[0] == 0 and r[1] == b"0 200 9\nWikipedia", (r[0], len(r[1]), r[2]))
 if part in ("server", "all"): server()
 if part in ("caller", "all"): caller()
 print(f"{n} checks, {bad} failures"); sys.exit(bad > 0)
