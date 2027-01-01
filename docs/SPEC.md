@@ -511,6 +511,12 @@ way to make `tls` trust a certificate or an arbitrary web site.
 on the curve P-384 (key of 97 bytes, hash of 32 or 48, signature r and s of 48 each). It only verifies: its time depends
 on the numbers, which are public in a verification.
 
+`use x509` decides whether a server's certificates can be trusted: `x509_check(chain, roots, host, now)` is 0 or why not
+(`X509_UNREADABLE X509_EXPIRED X509_NOT_YET X509_NAME X509_UNKNOWN_ISSUER X509_USAGE X509_WEAK`). `chain` and `roots` are
+lists of certificates built with `x509_add(list, der)` or `x509_add_pem(list, pem_text)`, the server's own first in `chain`;
+`now` is seconds since 1970. RSA from 2048 bits, P-256 and P-384, with SHA-256 or SHA-384. Certificates with name
+constraints or unknown critical extensions are refused. **Revocation is not checked**, neither are certificate policies.
+
 **This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
 the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
 operations do not depend on the secrets on x86. That does not replace a review by people who do this for a living, and copies of

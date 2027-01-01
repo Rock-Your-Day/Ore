@@ -1,0 +1,472 @@
+//@lib/x509.ore
+use text, crypto, sha384, rsa, p384;
+// Certificates (X.509, RFC 5280): reading them, and deciding whether a server's chain leads to a trusted one and
+// names the host that was meant. Everything here comes from outside, so anything unclear is refused.
+//
+//   let e: i64 = x509_check(chain, roots, "example.org", now);       // 0: trust it
+//
+// 'chain' and 'roots' hold certificates one after the other, each behind its length in 3 bytes (x509_add,
+// x509_add_pem). The server's own certificate is first in 'chain'. 'now' is in seconds since 1970.
+//
+// Understood: RSA keys from 2048 bits, P-256 and P-384; signatures RSA PKCS #1 and ECDSA with SHA-256 or SHA-384.
+// Refused: any certificate with name constraints or with a critical extension that is not understood.
+// Not looked at: revocation (no CRL, no OCSP) and certificate policies. Nobody outside this project has reviewed it.
+const X509_UNREADABLE: i64 = -20001; const X509_EXPIRED: i64 = -20002; const X509_NOT_YET: i64 = -20003;
+const X509_NAME: i64 = -20004; const X509_UNKNOWN_ISSUER: i64 = -20005; const X509_USAGE: i64 = -20006;
+const X509_WEAK: i64 = -20007;
+
+// kinds of keys and signatures
+const X_RSA: i64 = 1; const X_P256: i64 = 2; const X_P384: i64 = 3;
+const X_RSA256: i64 = 1; const X_RSA384: i64 = 2; const X_EC256: i64 = 3; const X_EC384: i64 = 4;
+
+global X_OID_RSA: [u8: 9] = [42, 134, 72, 134, 247, 13, 1, 1, 1];
+global X_OID_EC: [u8: 7] = [42, 134, 72, 206, 61, 2, 1];
+global X_OID_P256: [u8: 8] = [42, 134, 72, 206, 61, 3, 1, 7];
+global X_OID_P384: [u8: 5] = [43, 129, 4, 0, 34];
+global X_OID_RSA256: [u8: 9] = [42, 134, 72, 134, 247, 13, 1, 1, 11];
+global X_OID_RSA384: [u8: 9] = [42, 134, 72, 134, 247, 13, 1, 1, 12];
+global X_OID_EC256: [u8: 8] = [42, 134, 72, 206, 61, 4, 3, 2];
+global X_OID_EC384: [u8: 8] = [42, 134, 72, 206, 61, 4, 3, 3];
+global X_OID_SAN: [u8: 3] = [85, 29, 17];
+global X_OID_BASIC: [u8: 3] = [85, 29, 19];
+global X_OID_USAGE: [u8: 3] = [85, 29, 15];
+global X_OID_EXT_USAGE: [u8: 3] = [85, 29, 37];
+global X_OID_ANY_USAGE: [u8: 4] = [85, 29, 37, 0];
+global X_OID_SERVER: [u8: 8] = [43, 6, 1, 5, 5, 7, 3, 1];
+global X_OID_NAMES: [u8: 3] = [85, 29, 30];
+
+// ---- DER ----
+struct XAt { tag: i64, from: i64, to: i64 }        // the contents of one value; tag -1: there is none
+// The value that starts at 'at' and ends at 'limit' or before. Only the one way of writing a length is accepted.
+fn x_read[d](d: [u8]@d, at: i64, limit: i64) -> XAt {
+  let none: XAt = XAt(-1, 0, 0);
+  if ((at < 0) || (limit > len(d))) || ((at + 2) > limit) { return none; }
+  let tag: i64 = d[at];
+  if (tag & 31) == 31 { return none; }
+  var n: i64 = d[at + 1]; var from: i64 = at + 2;
+  if n >= 128 {
+    let k: i64 = n & 127;
+    if ((k < 1) || (k > 3)) || ((from + k) > limit) { return none; }
+    if d[from] == 0 { return none; }
+    n = 0;
+    for i in 0..k { n = (n << 8) | d[from + i]; }
+    if n < 128 { return none; }
+    from = from + k;
+  }
+  if n > (limit - from) { return none; }
+  return XAt(tag, from, from + n);
+}
+fn x_is[d, w](d: [u8]@d, v: XAt, what: [u8]@w) -> bool {
+  if v.tag != 6 { return false; }
+  return equal(sub(d, v.from, v.to - v.from), what);
+}
+// An INTEGER that is not negative and written in the shortest way; its bytes without a leading zero.
+fn x_number[d](d: [u8]@d, v: XAt) -> XAt {
+  let none: XAt = XAt(-1, 0, 0);
+  if (v.tag != 2) || (v.to == v.from) { return none; }
+  if d[v.from] >= 128 { return none; }
+  if ((d[v.from] == 0) && ((v.to - v.from) > 1)) {
+    if d[v.from + 1] < 128 { return none; }
+    return XAt(2, v.from + 1, v.to);
+  }
+  return v;
+}
+
+// ---- times ----
+fn x_digits[d](d: [u8]@d, at: i64, n: i64) -> i64 {
+  var v: i64 = 0;
+  for i in 0..n { if !is_digit(d[at + i]) { return -1000000; } v = (v * 10) + (d[at + i] - '0'); }
+  return v;
+}
+global X_MONTH: [i64: 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+// UTCTime YYMMDDHHMMSSZ or GeneralizedTime YYYYMMDDHHMMSSZ as seconds since 1970, or -1.
+fn x_time[d](d: [u8]@d, v: XAt) -> i64 {
+  var p: i64 = v.from; var year: i64 = 0;
+  if (v.tag == 23) && ((v.to - v.from) == 13) {
+    year = x_digits(d, p, 2); p = p + 2;
+    if year < 0 { return -1; }
+    if year < 50 { year = 2000 + year; } else { year = 1900 + year; }
+  }
+  else if (v.tag == 24) && ((v.to - v.from) == 15) { year = x_digits(d, p, 4); p = p + 4; }
+  else { return -1; }
+  let month: i64 = x_digits(d, p, 2); let day: i64 = x_digits(d, p + 2, 2);
+  let hour: i64 = x_digits(d, p + 4, 2); let minute: i64 = x_digits(d, p + 6, 2); let second: i64 = x_digits(d, p + 8, 2);
+  if (d[p + 10] != 'Z') || (year < 1970) { return -1; }
+  if ((month < 1) || (month > 12)) || ((hour < 0) || (hour > 23)) { return -1; }
+  if ((minute < 0) || (minute > 59)) || ((second < 0) || (second > 59)) { return -1; }
+  let leap: bool = ((year % 4) == 0) && (((year % 100) != 0) || ((year % 400) == 0));
+  var last: i64 = X_MONTH[month - 1]; if (month == 2) && leap { last = 29; }
+  if (day < 1) || (day > last) { return -1; }
+  // days since 1970: years from March on, so that the leap day comes last
+  var y: i64 = year; var m: i64 = month - 3;
+  if month <= 2 { y = y - 1; m = month + 9; }
+  let days: i64 = ((((y * 365) + (y / 4)) - (y / 100)) + ((y / 400) + (((153 * m) + 2) / 5))) + ((day - 1) - 719468);
+  return (((days * 86400) + (hour * 3600)) + (minute * 60)) + second;
+}
+
+// ---- a certificate ----
+struct Cert@r {
+  ok: bool,                                    // it could be read, and nothing in it forbids its use
+  tbs: [u8]@r, sig: [u8]@r, sig_alg: i64,      // what was signed, the signature, its kind (0: not understood)
+  issuer: [u8]@r, subject: [u8]@r,
+  not_before: i64, not_after: i64,
+  key_alg: i64, key: [u8]@r, e: i64,           // RSA: the modulus and exponent; else the point, 4 x y
+  san: [u8]@r,                                 // the names, as written in the certificate
+  ca: bool, path_len: i64,                     // -1: no limit
+  has_usage: bool, signs: bool, proves: bool,  // key usage: may sign certificates, may sign handshakes
+  has_purpose: bool, server: bool,             // extended key usage
+  seen: i64                                    // which extensions have appeared
+}
+fn x_sig_kind[d](d: [u8]@d, alg: XAt) -> i64 {
+  let oid: XAt = x_read(d, alg.from, alg.to);
+  if x_is(d, oid, flat(X_OID_RSA256)) { return X_RSA256; }
+  if x_is(d, oid, flat(X_OID_RSA384)) { return X_RSA384; }
+  if x_is(d, oid, flat(X_OID_EC256)) { return X_EC256; }
+  if x_is(d, oid, flat(X_OID_EC384)) { return X_EC384; }
+  return 0;
+}
+// The public key of a SubjectPublicKeyInfo into c; keys of other kinds are left as 0.
+fn x_key[d](d: [u8]@d, spki: XAt, c: Cert@d) -> Cert@d {
+  var x: Cert@d = c;
+  let alg: XAt = x_read(d, spki.from, spki.to);
+  if alg.tag != 48 { x.ok = false; return x; }
+  let bits8: XAt = x_read(d, alg.to, spki.to);
+  if (((bits8.tag != 3) || (bits8.to != spki.to)) || (bits8.to == bits8.from)) { x.ok = false; return x; }
+  if d[bits8.from] != 0 { x.ok = false; return x; }
+  let from: i64 = bits8.from + 1; let n: i64 = bits8.to - from;
+  let oid: XAt = x_read(d, alg.from, alg.to);
+  if x_is(d, oid, flat(X_OID_RSA)) {
+    let both: XAt = x_read(d, from, bits8.to);
+    if (both.tag != 48) || (both.to != bits8.to) { x.ok = false; return x; }
+    let first: XAt = x_read(d, both.from, both.to);
+    let second: XAt = x_read(d, first.to, both.to);
+    let m: XAt = x_number(d, first); let e: XAt = x_number(d, second);
+    if (((m.tag < 0) || (e.tag < 0)) || (second.to != both.to)) || ((e.to - e.from) > 4) { x.ok = false; return x; }
+    var v: i64 = 0;
+    for i in e.from..e.to { v = (v << 8) | d[i]; }
+    x.key_alg = X_RSA; x.key = sub(d, m.from, m.to - m.from); x.e = v;
+  }
+  else if x_is(d, oid, flat(X_OID_EC)) {
+    let curve: XAt = x_read(d, oid.to, alg.to);
+    if x_is(d, curve, flat(X_OID_P256)) && (n == 65) { x.key_alg = X_P256; x.key = sub(d, from, n); }
+    if x_is(d, curve, flat(X_OID_P384)) && (n == 97) { x.key_alg = X_P384; x.key = sub(d, from, n); }
+  }
+  return x;
+}
+fn x_bool[d](d: [u8]@d, v: XAt) -> i64 {
+  // 1 or 0, or -1: DER writes true as 255
+  if (v.tag != 1) || ((v.to - v.from) != 1) { return -1; }
+  if d[v.from] == 255 { return 1; }
+  if d[v.from] == 0 { return 0; }
+  return -1;
+}
+fn x_extension[d](d: [u8]@d, ext: XAt, c: Cert@d) -> Cert@d {
+  var x: Cert@d = c;
+  let oid: XAt = x_read(d, ext.from, ext.to);
+  if oid.tag != 6 { x.ok = false; return x; }
+  var critical: i64 = 0;
+  var value: XAt = x_read(d, oid.to, ext.to);
+  if value.tag == 1 { critical = x_bool(d, value); value = x_read(d, value.to, ext.to); }
+  if ((critical < 0) || (value.tag != 4)) || (value.to != ext.to) { x.ok = false; return x; }
+  let inner: XAt = x_read(d, value.from, value.to);
+  let whole: bool = inner.to == value.to;
+  var which: i64 = 0;
+  if x_is(d, oid, flat(X_OID_SAN)) {
+    which = 1;
+    if (inner.tag != 48) || !whole { x.ok = false; return x; }
+    x.san = sub(d, inner.from, inner.to - inner.from);
+  }
+  else if x_is(d, oid, flat(X_OID_BASIC)) {
+    which = 2;
+    if (inner.tag != 48) || !whole { x.ok = false; return x; }
+    var at: i64 = inner.from;
+    if at < inner.to {
+      let v: XAt = x_read(d, at, inner.to);
+      if v.tag == 1 { let b: i64 = x_bool(d, v); if b < 0 { x.ok = false; return x; } x.ca = b == 1; at = v.to; }
+    }
+    if at < inner.to {
+      let v: XAt = x_read(d, at, inner.to);
+      let k: XAt = x_number(d, v);
+      if ((k.tag < 0) || (v.to != inner.to)) || ((k.to - k.from) != 1) { x.ok = false; return x; }
+      x.path_len = d[k.from];
+    }
+  }
+  else if x_is(d, oid, flat(X_OID_USAGE)) {
+    which = 4;
+    // a BIT STRING: how many bits of the last byte are unused, then the bits, the first one highest
+    if (((inner.tag != 3) || !whole) || ((inner.to - inner.from) < 2)) || (d[inner.from] > 7) { x.ok = false; return x; }
+    x.has_usage = true;
+    x.proves = (d[inner.from + 1] & 128) != 0;
+    x.signs = (d[inner.from + 1] & 4) != 0;
+  }
+  else if x_is(d, oid, flat(X_OID_EXT_USAGE)) {
+    which = 8;
+    if (inner.tag != 48) || !whole { x.ok = false; return x; }
+    x.has_purpose = true;
+    var at: i64 = inner.from;
+    while at < inner.to {
+      let v: XAt = x_read(d, at, inner.to);
+      if v.tag != 6 { x.ok = false; return x; }
+      if x_is(d, v, flat(X_OID_SERVER)) || x_is(d, v, flat(X_OID_ANY_USAGE)) { x.server = true; }
+      at = v.to;
+    }
+  }
+  // limits on the names a certificate may vouch for: not understood, so never ignored
+  else if x_is(d, oid, flat(X_OID_NAMES)) { x.ok = false; return x; }
+  else if critical == 1 { x.ok = false; return x; }
+  if (x.seen & which) != 0 { x.ok = false; }
+  x.seen = x.seen | which;
+  return x;
+}
+fn x509_parse[d](d: [u8]@d) -> Cert@d {
+  var x: Cert@d = Cert(false, "", "", 0, "", "", 0, 0, 0, "", 0, "", false, -1, false, false, false, false, false, 0);
+  let all: XAt = x_read(d, 0, len(d));
+  if (all.tag != 48) || (all.to != len(d)) { return x; }
+  let tbs: XAt = x_read(d, all.from, all.to);
+  if tbs.tag != 48 { return x; }
+  let alg: XAt = x_read(d, tbs.to, all.to);
+  if alg.tag != 48 { return x; }
+  let sig: XAt = x_read(d, alg.to, all.to);
+  if ((sig.tag != 3) || (sig.to != all.to)) || ((sig.to - sig.from) < 2) { return x; }
+  if d[sig.from] != 0 { return x; }
+  x.tbs = sub(d, all.from, tbs.to - all.from);
+  x.sig = sub(d, sig.from + 1, sig.to - (sig.from + 1));
+  x.sig_alg = x_sig_kind(d, alg);
+
+  var v: XAt = x_read(d, tbs.from, tbs.to);
+  var version: i64 = 1;
+  if v.tag == 160 {
+    let n: XAt = x_read(d, v.from, v.to);
+    if ((n.tag != 2) || (n.to != v.to)) || ((n.to - n.from) != 1) { return x; }
+    version = d[n.from] + 1;
+    v = x_read(d, v.to, tbs.to);
+  }
+  if v.tag != 2 { return x; }                                  // the serial number
+  let inner: XAt = x_read(d, v.to, tbs.to);
+  // the algorithm is written twice and must be the same both times
+  if (inner.tag != 48) || !equal(sub(d, v.to, inner.to - v.to), sub(d, tbs.to, alg.to - tbs.to)) { return x; }
+  let issuer: XAt = x_read(d, inner.to, tbs.to);
+  if issuer.tag != 48 { return x; }
+  let valid: XAt = x_read(d, issuer.to, tbs.to);
+  if valid.tag != 48 { return x; }
+  let subject: XAt = x_read(d, valid.to, tbs.to);
+  if subject.tag != 48 { return x; }
+  let spki: XAt = x_read(d, subject.to, tbs.to);
+  if spki.tag != 48 { return x; }
+  x.issuer = sub(d, issuer.from, issuer.to - issuer.from);
+  x.subject = sub(d, subject.from, subject.to - subject.from);
+  let first: XAt = x_read(d, valid.from, valid.to);
+  let second: XAt = x_read(d, first.to, valid.to);
+  if second.to != valid.to { return x; }
+  x.not_before = x_time(d, first);
+  x.not_after = x_time(d, second);
+  if (x.not_before < 0) || (x.not_after < 0) { return x; }
+  x.ok = true;
+  x = x_key(d, spki, x);
+  var at: i64 = spki.to;
+  while x.ok && (at < tbs.to) {
+    let part_: XAt = x_read(d, at, tbs.to);
+    if (part_.tag == 129) || (part_.tag == 130) { at = part_.to; continue; }        // old unique numbers
+    if ((part_.tag != 163) || (version != 3)) || (part_.to != tbs.to) { x.ok = false; return x; }
+    let list_: XAt = x_read(d, part_.from, part_.to);
+    if (list_.tag != 48) || (list_.to != part_.to) { x.ok = false; return x; }
+    var e: i64 = list_.from;
+    while x.ok && (e < list_.to) {
+      let ext: XAt = x_read(d, e, list_.to);
+      if ext.tag != 48 { x.ok = false; return x; }
+      x = x_extension(d, ext, x);
+      e = ext.to;
+    }
+    at = part_.to;
+  }
+  return x;
+}
+
+// ---- names ----
+fn x_host_char(c: i64) -> bool { return is_letter(c) || (is_digit(c) || ((c == '-') || ((c == '.') || (c == '_')))); }
+fn x_same_name[a, b](x: [u8]@a, y: [u8]@b) -> bool {
+  if len(x) != len(y) { return false; }
+  for i in 0..len(x) { if lower(x[i]) != lower(y[i]) { return false; } }
+  return true;
+}
+// "10.0.0.1" as four bytes; false if the text is something else.
+fn x_ipv4[h](host: [u8]@h, out: [u8: 4]@h) -> bool {
+  var at: i64 = 0;
+  for k in 0..4 {
+    var v: i64 = 0; var digits: i64 = 0;
+    while at < len(host) {
+      if !is_digit(host[at]) { break; }
+      v = (v * 10) + (host[at] - '0'); at = at + 1; digits = digits + 1;
+      if (v > 255) || (digits > 3) { return false; }
+    }
+    if digits == 0 { return false; }
+    out[k] = v;
+    if k < 3 { if at >= len(host) { return false; } if host[at] != '.' { return false; } at = at + 1; }
+  }
+  return at == len(host);
+}
+// Whether the certificate's names include this host. An address matches only an address entry. In a name,
+// "*." stands for exactly one label and needs at least two labels after it. The common name is not looked at.
+fn x509_names[c, h](c: Cert@c, host: [u8]@h) -> bool {
+  var n: i64 = len(host);
+  if (n > 0) && (host[max(n - 1, 0)] == '.') { n = n - 1; }
+  if (n < 1) || (n > 253) { return false; }
+  let name: [u8]@h = sub(host, 0, n);
+  for i in 0..n { if !x_host_char(name[i]) { return false; } }
+  region r {
+    let ip4: [u8]@r = new(r, [u8], 4);
+    let text_: [u8]@r = new(r, [u8], n);
+    copy(text_, name);
+    let is_ip: bool = x_ipv4(text_, fix(ip4, [u8: 4]));
+    var at: i64 = 0;
+    while at < len(c.san) {
+      let v: XAt = x_read(c.san, at, len(c.san));
+      if v.tag < 0 { return false; }
+      let entry_: [u8]@c = sub(c.san, v.from, v.to - v.from);
+      if is_ip { if (v.tag == 135) && equal(entry_, ip4) { return true; } }
+      else if v.tag == 130 {
+        if x_same_name(entry_, name) { return true; }
+        if (len(entry_) > 2) && ((entry_[0] == '*') && (entry_[1] == '.')) {
+          let rest: [u8]@c = sub(entry_, 1, len(entry_) - 1);       // ".example.org"
+          let dot: i64 = find_byte(name, '.', 0);
+          if (dot > 0) && (find_byte(rest, '.', 1) > 0) {
+            if x_same_name(rest, sub(name, dot, n - dot)) { return true; }
+          }
+        }
+      }
+      at = v.to;
+    }
+    return false;
+  }
+}
+
+// ---- signatures ----
+// ECDSA signature SEQUENCE { r, s } as two numbers of 'size' bytes each.
+fn x_ecdsa[s, o](sig: [u8]@s, size: i64, out: [u8]@o) -> bool {
+  let both: XAt = x_read(sig, 0, len(sig));
+  if (both.tag != 48) || (both.to != len(sig)) { return false; }
+  var at: i64 = both.from;
+  for k in 0..2 {
+    let v: XAt = x_read(sig, at, both.to);
+    let m: XAt = x_number(sig, v);
+    if (m.tag < 0) || ((m.to - m.from) > size) { return false; }
+    copy(sub(out, ((k + 1) * size) - (m.to - m.from), m.to - m.from), sub(sig, m.from, m.to - m.from));
+    at = v.to;
+  }
+  return at == both.to;
+}
+fn x_strong[c](c: Cert@c) -> bool {
+  if c.key_alg == X_RSA {
+    if len(c.key) < 256 { return false; }
+    return c.key[0] != 0;
+  }
+  return (c.key_alg == X_P256) || (c.key_alg == X_P384);
+}
+// Whether the key of 'by' made the signature of 'c'.
+fn x_signed[c, b](c: Cert@c, by: Cert@b) -> bool {
+  if !x_strong(by) { return false; }
+  region r {
+    var size: i64 = 32; if (c.sig_alg == X_RSA384) || (c.sig_alg == X_EC384) { size = 48; }
+    let hash: [u8]@r = new(r, [u8], size);
+    if size == 32 { sha256(c.tbs, hash); } else { sha384(c.tbs, hash); }
+    if by.key_alg == X_RSA {
+      if c.sig_alg == X_RSA256 { return rsa_pkcs1_sha256(by.key, by.e, c.sig, hash); }
+      if c.sig_alg == X_RSA384 { return rsa_pkcs1_sha384(by.key, by.e, c.sig, hash); }
+      return false;
+    }
+    if (c.sig_alg != X_EC256) && (c.sig_alg != X_EC384) { return false; }
+    if by.key_alg == X_P256 {
+      let sig: [u8]@r = new(r, [u8], 64);
+      if !x_ecdsa(c.sig, 32, sig) { return false; }
+      return p256_verify(by.key, sub(hash, 0, 32), sig);        // a longer hash is cut to the size of the curve
+    }
+    let sig: [u8]@r = new(r, [u8], 96);
+    if !x_ecdsa(c.sig, 48, sig) { return false; }
+    return p384_verify(by.key, hash, sig);
+  }
+}
+
+// ---- chains ----
+// Adds one certificate to a chain or to the trusted ones.
+fn x509_add[l, d](list_: list [u8]@l, der: [u8]@d) requires (len(der) < 16777216) {
+  push(list_, len(der) >> 16); push(list_, len(der) >> 8); push(list_, len(der));
+  append(list_, der);
+}
+// Adds every certificate of a PEM text; how many there were. Other parts are passed over.
+fn x509_add_pem[l, p](list_: list [u8]@l, pem: [u8]@p) -> i64 {
+  var count: i64 = 0;
+  region r {
+    let der: list [u8]@r = new(r, list [u8]);
+    var at: i64 = find(pem, "-----BEGIN CERTIFICATE-----", 0);
+    while at >= 0 {
+      let end: i64 = find(pem, "-----END CERTIFICATE-----", at + 27);
+      if end < 0 { break; }
+      resize(der, 0);
+      if from_base64(der, part(pem, at + 27, end)) { if (len(der) > 0) && (len(der) < 65536) { x509_add(list_, flat(der)); count = count + 1; } }
+      at = find(pem, "-----BEGIN CERTIFICATE-----", end);
+    }
+  }
+  return count;
+}
+// The certificate that starts at 'at' of a chain, or nothing if it does not fit.
+fn x509_next[d](d: [u8]@d, at: i64) -> [u8]@d {
+  if (at + 3) > len(d) { return sub(d, 0, 0); }
+  let n: i64 = ((d[at] << 16) | (d[at + 1] << 8)) | d[at + 2];
+  if n > (len(d) - (at + 3)) { return sub(d, 0, 0); }
+  return sub(d, at + 3, n);
+}
+fn x_in_time[c](c: Cert@c, now: i64) -> bool { return (c.not_before <= now) && (now <= c.not_after); }
+// Whether 'c' leads to a trusted certificate. 'below' certificates stand between it and the server's own.
+// 'used' marks which of the chain are on the way already; 'work' bounds how many signatures are checked.
+fn x_path[c, h, t, w](c: Cert@c, chain: [u8]@h, roots: [u8]@t, now: i64, below: i64, used: i64, work: [i64]@w) -> bool {
+  var at: i64 = 0;
+  while at < len(roots) {
+    let der: [u8]@t = x509_next(roots, at);
+    if len(der) == 0 { return false; }
+    let root: Cert@t = x509_parse(der);
+    if (root.ok && equal(root.subject, c.issuer)) && (x_in_time(root, now) && ((root.path_len < 0) || (below <= root.path_len))) {
+      work[0] = work[0] - 1;
+      if work[0] < 0 { return false; }
+      if x_signed(c, root) { return true; }
+    }
+    at = (at + 3) + len(der);
+  }
+  if below >= 6 { return false; }
+  at = 0; var k: i64 = 0;
+  while (at < len(chain)) && (k < 16) {
+    let der: [u8]@h = x509_next(chain, at);
+    if len(der) == 0 { return false; }
+    if (k > 0) && (((used >> k) & 1) == 0) {
+      let by: Cert@h = x509_parse(der);
+      var may: bool = (by.ok && by.ca) && equal(by.subject, c.issuer);
+      may = may && (x_in_time(by, now) && ((by.path_len < 0) || (below <= by.path_len)));
+      may = may && ((!by.has_usage || by.signs) && (!by.has_purpose || by.server));
+      if may {
+        work[0] = work[0] - 1;
+        if work[0] < 0 { return false; }
+        if x_signed(c, by) {
+          if x_path(by, chain, roots, now, below + 1, used | (1 << k), work) { return true; }
+        }
+      }
+    }
+    at = (at + 3) + len(der); k = k + 1;
+  }
+  return false;
+}
+// 0 if the first certificate of 'chain' is good for 'host' at time 'now' and leads to one of 'roots'; else why not.
+fn x509_check[c, t, h](chain: [u8]@c, roots: [u8]@t, host: [u8]@h, now: i64) -> i64 {
+  let der: [u8]@c = x509_next(chain, 0);
+  let leaf: Cert@c = x509_parse(der);
+  if (len(der) == 0) || !leaf.ok { return X509_UNREADABLE; }
+  if now < leaf.not_before { return X509_NOT_YET; }
+  if now > leaf.not_after { return X509_EXPIRED; }
+  if !x509_names(leaf, host) { return X509_NAME; }
+  if (leaf.has_usage && !leaf.proves) || (leaf.has_purpose && !leaf.server) { return X509_USAGE; }
+  if !x_strong(leaf) { return X509_WEAK; }
+  region r {
+    let work: [i64]@r = new(r, [i64], 1);
+    work[0] = 32;                                  // signatures that may be checked for one chain
+    if x_path(leaf, chain, roots, now, 0, 1, work) { return 0; }
+  }
+  return X509_UNKNOWN_ISSUER;
+}
