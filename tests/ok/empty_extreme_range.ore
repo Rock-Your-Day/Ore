@@ -1,0 +1,11 @@
+//= 0
+fn main() -> i64 uses write {
+  var count: i64 = 0;
+  for k in 0..2 {
+    for i in 9223372036854775807..(1 << 63) {
+      count = count + 1;
+    }
+  }
+  print_int(count); print("\n");
+  return 0;
+}

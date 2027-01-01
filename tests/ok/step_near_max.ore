@@ -1,0 +1,24 @@
+// A positive step that passes the end must stop, even on continue. Bound broken loops too.
+//= 1 1 2
+const LAST: i64 = 9223372036854775807;
+global END_AT: i64 = 9223372036854775807;
+fn count_steps(start: i64, end: i64) -> i64 {
+  var n: i64 = 0;
+  for i in start..end step 2 {
+    n = n + 1;
+    if n < 3 { continue; }
+    break;
+  }
+  return n;
+}
+fn main() -> i64 uses write {
+  var count: i64 = 0;
+  for i in (LAST - 1)..LAST step 65536 {
+    count = count + 1;
+    if count == 2 { break; }
+  }
+  print_int(count); print(" ");
+  print_int(count_steps(LAST - 1, END_AT)); print(" ");
+  print_int(count_steps(LAST - 4, END_AT)); print("\n");
+  return 0;
+}

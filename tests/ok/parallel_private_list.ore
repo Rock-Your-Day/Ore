@@ -1,0 +1,17 @@
+//= 9
+fn main() -> i64 uses write {
+  region r {
+    let indices: [i64]@r = new(r, [i64], 2);
+    let out: [i64]@r = new(r, [i64], 2);
+    parallel i in 0..2 split dst: [i64]@p = out step 1 {
+      region q {
+        let local_list: list [i64]@q = new(q, list [i64]);
+        push(local_list, 0);
+        local_list[indices[i]] = i + 4;
+        dst[0] = local_list[0];
+      }
+    }
+    print_int(out[0] + out[1]); print("\n");
+  }
+  return 0;
+}
