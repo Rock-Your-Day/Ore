@@ -37,7 +37,7 @@ def table(p):
         "close": (3, 57, lambda a: bool(st)), "futex": (202, 98, every), "yield": (24, 124, every), "affinity": (204, 123, every), "exit": (60, 93, every), "exit_group": (231, 94, every),
         "madvise": (28, 233, lambda a: a[2] == 14), "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
         "mmap": (9, 222, lambda a: a[2] == 3 and a[3] == 0x4022), "clock": (228, 113, lambda a: bool(p & C)),
-        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat2", 316, 276)]},
+        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat2", 316, 276), ("getdents64", 217, 61), ("newfstatat", 262, 79)]},
         **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("ppoll", 271, 73), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
         "socket": (41, 198, lambda a: bool(p & N) and a[0] == 2 and a[1] & ~0x80000 in (1, 2)), "setsockopt": (54, 208, lambda a: bool(p & N) and a[1] in (1, 6))}
 SPECIAL = {"clone": [(0x50f00, 0), (0x11, 0), (0x50f01, 0), (0, 0)], "mprotect": [(0, 0, k) for k in range(8)], "mmap": [(0, 0, a, b) for a in range(8) for b in (0x4022, 0x22, 2, 0x4032, 1)],
@@ -73,9 +73,10 @@ for perms, what, call in [("file", "open a file", "syscall(257, -100, 0, 0, 0)")
 # directories and ports
 os.makedirs(tmp + "/in/sub"); os.makedirs(tmp + "/out"); os.makedirs(tmp + "/both")
 for f in ("in/a", "in/sub/b", "out/c", "both/d"): open(f"{tmp}/{f}", "w").write("x")
-os.symlink("../out/c", tmp + "/in/link")
+os.symlink("../out/c", tmp + "/in/link"); os.symlink("../out", tmp + "/in/way")
 LIM = """use net, lock;
 fn try[a](what: [u8]@a, s: own stream) uses write { borrow p: stream@q = s { print(what); print(" "); print_int(stream_error(p)); print("\\n"); } drop(s); }
+fn list[p](path: [u8]@p) uses write, file { region r { print("list "); print(path); print(" "); print_int(list_dir(r, path).error); print("\\n"); } }
 fn main() -> i64 uses write, file, net, clock {
   assert(locked());
   let early: own stream = open_read("out/c");
@@ -84,11 +85,13 @@ fn main() -> i64 uses write, file, net, clock {
   try("in/a", open_read("in/a")); try("in/sub/b", open_read("in/sub/b")); try("in/new", open_write("in/new")); try("in/a", open_append("in/a"));
   try("in/../out/c", open_read("in/../out/c")); try("in/link", open_read("in/link")); try("/etc/passwd", open_read("/etc/passwd")); try("/proc/self/mem", open_read("/proc/self/mem"));
   try("both/d", open_read("both/d")); try("both/new", open_write("both/new")); print_int(remove_file("both/new")); print("\\n"); print_int(remove_file("in/a")); print("\\n");
+  list("in"); list("in/sub"); list("both"); list("out"); list("."); list("/etc"); list("in/way");       // in/way leads to out
   print_int(limit_ports("", "9")); print("\\n");
   try("listen", listen(ip(127, 0, 0, 1), 0)); try("port 9", connect(ip(127, 0, 0, 1), 9, 1000)); try("port 10", connect(ip(127, 0, 0, 1), 10, 1000));
   print_int(limit_files("in:both", "in:both")); print("\\n"); try("in/a", open_append("in/a")); try("both/d", open_append("both/d"));
   parallel i in 0..8 { let s: own stream = open_read("out/c"); borrow p: stream@q = s { assert(stream_error(p) == -13); } drop(s); }
   print_int(limit_files("", "")); print("\\n");
+  list("in"); list("both");
   return 0;
 }
 """
@@ -96,7 +99,7 @@ src = open(root + "/lib/io.ore").read(); rm = "remove_file" if "fn remove_file" 
 abi = ctypes.CDLL(None).syscall(444, None, 0, 1)
 if abi >= 4:
     r = subprocess.run([build(LIM.replace("remove_file", rm), "lim")], capture_output=True, text=True, cwd=tmp, timeout=20)
-    want = "0\n1\nin/a 0\nin/sub/b 0\nin/new -13\nin/a -13\nin/../out/c -13\nin/link -13\n/etc/passwd -13\n/proc/self/mem -13\nboth/d 0\nboth/new 0\n0\n-13\n0\nlisten -13\nport 9 -111\nport 10 -13\n0\nin/a -13\nboth/d 0\n-16\n"
+    want = "0\n1\nin/a 0\nin/sub/b 0\nin/new -13\nin/a -13\nin/../out/c -13\nin/link -13\n/etc/passwd -13\n/proc/self/mem -13\nboth/d 0\nboth/new 0\n0\n-13\nlist in 0\nlist in/sub 0\nlist both 0\nlist out -13\nlist . -13\nlist /etc -13\nlist in/way -13\n0\nlisten -13\nport 9 -111\nport 10 -13\n0\nin/a -13\nboth/d 0\n-16\nlist in 0\nlist both 0\n"
     ok(r.stdout == want and r.returncode == 0, "directories and ports: only those named, also from other threads", r.stdout + r.stderr + str(r.returncode))
 else: print("skip directories and ports: this Linux has no Landlock")
 # the compiler itself: standard input, output and messages, nothing else

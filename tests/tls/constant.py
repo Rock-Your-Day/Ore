@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Whether lib/crypto.ore does the same whatever the secret is: runs every operation with different secrets and
+"""Whether lib/crypto.ore and lib/aes.ore do the same whatever the secret is: runs every operation with different secrets and
 compares every instruction address and every memory address it used, in order. Needs valgrind. Usage: constant.py [TARGET]"""
 import concurrent.futures as cf, hashlib, os, random, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); t = tempfile.mkdtemp(); R = random.Random(3)
@@ -19,7 +19,7 @@ def trace(a):
     return op, h.hexdigest(), n, p.stdout.read(), p.wait()
 low = lambda b: b"\0" * 31 + bytes([b])
 secrets = [R.randbytes(96), R.randbytes(96), low(1) + bytes(64), b"\x7f" + b"\xff" * 95]
-ops = ["x25519", "public", "sign", "seal", "hmac", "leak"]; seen = {}; bad = 0
+ops = ["x25519", "public", "sign", "seal", "aes", "hmac", "leak"]; seen = {}; bad = 0
 with cf.ThreadPoolExecutor(4) as ex:
     for op, h, n, out, code in ex.map(trace, [(o, i, s) for o in ops for i, s in enumerate(secrets)]):
         seen.setdefault(op, set()).add((h, n))

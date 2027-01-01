@@ -32,7 +32,7 @@ fn win_start() uses sys {
     RT_ROOM = room;
     let _: i64 = rt_machine(11, win(0, win_out(), 8, 2)); RT_SEED = peek(i64, win_out());
     if (PERMS & 10) != 0 { WIN_PAGE = win_low(rt_machine(9, win(0, 0, 0, 0))); if WIN_PAGE != 65001 { let _: i64 = rt_machine(10, win(65001, 0, 0, 0)); } }       // text is UTF-8
-    if (PERMS & 9) != 0 { win_words(rt_machine(6, win(0, 0, 0, 0))); }
+    if (PERMS & 9) != 0 { win_words(rt_machine(6, win(0, 0, 0, 0))); win_environment(rt_machine(49, win(0, 0, 0, 0))); }
   }
 }
 fn win_grow(top: i64) -> bool uses sys {
@@ -86,6 +86,36 @@ fn win_words(line: i64) uses sys {
     RT_SP = list;
   }
 }
+fn win_environment(block: i64) uses sys {
+  // the environment after the arguments, as on a Linux stack. Windows gives "NAME=value" in UTF-16, each with a 0 at
+  // its end, and an empty one last.
+  raw {
+    if block == 0 { return; }
+    var units: i64 = 0;
+    while (peek(u32, block + (units * 2)) & 65535) != 0 {
+      while (peek(u32, block + (units * 2)) & 65535) != 0 { units = units + 1; }
+      units = units + 1;
+    }
+    let n: i64 = win_low(rt_machine(8, win_more(win(65001, 0, block, units + 1), 0, 0, 0, 0)));
+    let text: i64 = rt_alloc(n + 8);
+    let _: i64 = rt_machine(8, win_more(win(65001, 0, block, units + 1), text, n, 0, 0));
+    var m: i64 = 0; var i: i64 = 0;
+    while peek(u8, text + i) != 0 { while peek(u8, text + i) != 0 { i = i + 1; } i = i + 1; m = m + 1; }
+    let argc: i64 = peek(i64, RT_SP);
+    let all: i64 = rt_alloc(((argc + m) + 3) * 8);
+    poke(i64, all, argc);
+    for k in 0..argc { poke(i64, all + (8 + (k * 8)), peek(i64, RT_SP + (8 + (k * 8)))); }
+    poke(i64, all + (8 + (argc * 8)), 0);
+    i = 0;
+    for k in 0..m {
+      poke(i64, all + (16 + ((argc + k) * 8)), text + i);
+      while peek(u8, text + i) != 0 { i = i + 1; }
+      i = i + 1;
+    }
+    poke(i64, all + (16 + ((argc + m) * 8)), 0);
+    RT_SP = all;
+  }
+}
 fn win_handle(f: i64) -> i64 uses sys {
   // 0, 1 and 2 are the standard streams; other files are known by their handles, which are multiples of 4
   raw { if f < 3 { return rt_machine(1, win(win_low(-10 - f), 0, 0, 0)); } }
@@ -134,7 +164,42 @@ fn win_open(path: i64, flags: i64) -> i64 uses sys {
         return e;
       }
       if ((flags & 3) != 0) && win_isdir(f) { let _: i64 = rt_machine(20, win(f, 0, 0, 0)); return -21; }
+      if ((flags & 65536) != 0) && !win_isdir(f) { let _: i64 = rt_machine(20, win(f, 0, 0, 0)); return -20; }       // O_DIRECTORY
       return win_low(f);
+    }
+  }
+}
+fn win_list(f: i64, to: i64, size: i64) -> i64 uses sys {
+  // getdents64 for the handle of a folder, which keeps its own place. Windows gives records of 68 bytes and the name in
+  // UTF-16; Linux's, with the name in UTF-8, are at most one and a half times as long, so half the room is asked for.
+  region r {
+    let info: [i64]@r = new(r, [i64], 2048);
+    raw {
+      let from: i64 = addr(info);
+      if win_low(rt_machine(48, win(f, 14, from, min(size / 2, 16384)))) == 0 {
+        let x: i64 = win_low(rt_machine(4, win(0, 0, 0, 0)));
+        if (x == 18) || (x == 2) { return 0; }             // no more files
+        return win_known(x);
+      }
+      var p: i64 = from; var o: i64 = 0;
+      while true {
+        let flags: i64 = peek(u32, p + 56);
+        var kind: i64 = 8;
+        if (flags & 16) != 0 { kind = 4; }
+        if (flags & 64) != 0 { kind = 12; }                // a device
+        if ((flags & 1024) != 0) && ((peek(u32, p + 64) & 536870912) != 0) { kind = 10; }       // a link or junction
+        let units: i64 = peek(u32, p + 60) / 2;
+        let m: i64 = win_low(rt_machine(8, win_more(win(65001, 0, p + 68, units), to + (o + 19), size - (o + 20), 0, 0)));
+        if m == 0 { return -22; }
+        let n: i64 = (m + 27) & -8;
+        poke(i64, to + o, 1); poke(i64, to + (o + 8), 0);
+        poke(u8, to + (o + 16), n & 255); poke(u8, to + (o + 17), n >> 8); poke(u8, to + (o + 18), kind);
+        poke(u8, to + ((o + 19) + m), 0);
+        o = o + n;
+        let next: i64 = peek(u32, p);
+        if next == 0 { return o; }
+        p = p + next;
+      }
     }
   }
 }
@@ -164,17 +229,46 @@ fn win_netcall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
     if n == 44 { v = rt_machine(36, win(s, b, min(c, 1073741824), 0)); if e != 0 { v = rt_machine(37, win_more(win(s, b, c, 0), e, 16, 0, 0)); } }
     if n == 0 { v = rt_machine(35, win(s, b, min(c, 1073741824), 0)); }
     if n == 3 { v = rt_machine(42, win(s, 0, 0, 0)); }
-    if n == 42 { v = rt_machine(34, win(s, b, c, 0)); }
     if n == 49 { v = rt_machine(31, win(s, b, c, 0)); }
     if n == 50 { v = rt_machine(32, win(s, 2147483647, 0, 0)); }
     if n == 48 { v = rt_machine(38, win(s, 1, 0, 0)); }
     if n == 51 { v = rt_machine(39, win(s, b, c, 0)); }
     if win_low(v) == 4294967295 {
       let x: i64 = win_neterror();
-      if (x == -110) && (n != 42) { return -11; }         // the time limit of a socket
+      if x == -110 { return -11; }                        // the time limit of a socket
       return x;
     }
     return win_low(v);
+  }
+}
+fn win_connect(f: i64, to: i64, n: i64) -> i64 uses sys {
+  // The time limit for sending also limits connecting, as on Linux. Windows itself would wait for 21 seconds or more: so
+  // the socket does not wait, and select does. Unlike WSAPoll it tells of a refusal on every version of Windows.
+  raw {
+    let s: i64 = f & -2; let o: i64 = win_out();
+    poke(i64, o, 0); poke(i64, o + 8, 4);
+    if win_low(rt_machine(46, win_more(win(s, 65535, 4101, o), o + 8, 0, 0, 0))) != 0 { return win_neterror(); }
+    let ms: i64 = peek(u32, o);
+    if ms == 0 { if win_low(rt_machine(34, win(s, to, n, 0))) != 0 { return win_neterror(); } return 0; }
+    poke(i64, o, 1);
+    if win_low(rt_machine(45, win(s, 2147772030, o, 0))) != 0 { return win_neterror(); }
+    var e: i64 = 0;
+    if win_low(rt_machine(34, win(s, to, n, 0))) != 0 { e = win_neterror(); }
+    if e == -11 {
+      for i in 0..2 { poke(i64, (o + 16) + (i * 16), 1); poke(i64, (o + 24) + (i * 16), s); }      // wait for: connected, failed
+      poke(i32, o + 48, ms / 1000); poke(i32, o + 52, (ms % 1000) * 1000);
+      let k: i64 = win_low(rt_machine(47, win_more(win(0, 0, o + 16, o + 32), o + 48, 0, 0, 0)));
+      if k == 4294967295 { e = win_neterror(); }
+      else if k > 0 {
+        poke(i64, o, 0); poke(i64, o + 8, 4); e = 0;
+        if win_low(rt_machine(46, win_more(win(s, 65535, 4103, o), o + 8, 0, 0, 0))) != 0 { e = win_neterror(); }
+        else if peek(u32, o) != 0 { e = win_known(peek(u32, o)); }
+      }
+    }
+    if e != 0 { return e; }
+    poke(i64, o, 0);
+    if win_low(rt_machine(45, win(s, 2147772030, o, 0))) != 0 { return win_neterror(); }
+    return 0;
   }
 }
 fn win_option(s: i64, level: i64, name: i64, value: i64) -> i64 uses sys {
@@ -301,6 +395,7 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
     if n == 202 { if b == 129 { let _: i64 = rt_machine(17, win(a, 0, 0, 0)); return 0; } return win_wait(a, c, d); }
     if (PERMS & 24) != 0 {
       if n == 257 { return win_open(b, c); }
+      if n == 217 { return win_list(a, b, c); }
       if n == 263 { return win_move(24 + i64(c == 512), b, 0); }
       if n == 258 { return win_move(26, b, 0); }
       if n == 316 { return win_move(27, b, d); }
@@ -323,6 +418,7 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
       if n > 300 { return -38; }
       if !win_socket(a) { return -88; }
       if n == 288 { return win_accept(a & -2); }
+      if n == 42 { return win_connect(a, b, c); }
       if n == 54 { return win_option(a, b, c, d); }
       return win_netcall(n, a, b, c, d, e);
     }

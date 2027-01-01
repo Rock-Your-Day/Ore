@@ -1,0 +1,43 @@
+//@tests/io/list.ore
+// Run by tests/io.py and tests/elsewhere.py. Prints the listing of every folder named: the error and the number of
+// names, then a line for each. With '--changing FOLDER COUNT TIMES' it lists a folder TIMES times while somebody else
+// changes it, and says how often the COUNT files that stay ("stay-...") were not all there once, in order.
+use io, text;
+fn show[p](path: [u8]@p) uses write, file {
+  region r {
+    let d: Dir@r = list_dir(r, path);
+    let l: list [u8]@r = new(r, list [u8]);
+    add_int(l, d.error); push(l, ' '); add_int(l, len(d.entries)); push(l, '\n');
+    for i in 0..len(d.entries) {
+      match d.entries[i].kind { File { append(l, "file "); } Folder { append(l, "folder "); } Other { append(l, "other "); } }
+      append(l, d.entries[i].name); push(l, '\n');
+    }
+    print(l);
+  }
+}
+fn changing[p](path: [u8]@p, count: i64, times: i64) uses write, file {
+  var wrong: i64 = 0;
+  var others: i64 = 0;
+  for t in 0..times {
+    region r {
+      let d: Dir@r = list_dir(r, path);
+      var stay: i64 = 0;
+      var good: bool = d.error == 0;
+      for i in 0..len(d.entries) {
+        if starts(d.entries[i].name, "stay-") { stay = stay + 1; } else { others = others + 1; }
+        if i > 0 { if compare(d.entries[i - 1].name, d.entries[i].name) >= 0 { good = false; } }
+      }
+      if !good || (stay != count) { wrong = wrong + 1; }
+    }
+  }
+  print("wrong "); print_int(wrong); print("\nothers "); print_int(min(others, 1)); print("\n");
+}
+fn main() -> i64 uses read, write, file {
+  region r {
+    if arg_count() == 5 {
+      if equal(arg(r, 1), "--changing") { changing(arg(r, 2), int_or(arg(r, 3), 0), int_or(arg(r, 4), 0)); return 0; }
+    }
+    for i in 1..arg_count() { show(arg(r, i)); }
+  }
+  return 0;
+}

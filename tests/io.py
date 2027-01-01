@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Files and networking against independent peers written in Python. Usage: tests/io.py [target ...]"""
+"""Files, folder listings, environment variables and networking against independent peers written in Python.
+Usage: tests/io.py [target ...]"""
 import concurrent.futures as cf, os, random, socket, struct, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from targets import RUN as T
@@ -71,12 +72,81 @@ def answers(q, n):
     g = bytearray(answer(q, [A([1, 2, 3, 4])] * 3)); r = random.Random(n)
     for _ in range(r.randrange(1, 6)): g[r.randrange(4, len(g))] = r.choice([0, 1, 63, 64, 191, 192, 255, r.randrange(256)])
     return [bytes(g[:r.choice([len(g), r.randrange(len(g))])])]
+# ---- folder listings, compared with what Python sees ----
+def touch(path): open(path, "wb").close()
+def want(path):
+    try:
+        with os.scandir(os.fsencode(path)) as found: entries = list(found)
+    except FileNotFoundError: return b"-2 0\n"
+    except NotADirectoryError: return b"-20 0\n"
+    def kind(e): return b"folder" if e.is_dir(follow_symlinks=False) else b"file" if e.is_file(follow_symlinks=False) else b"other"
+    return b"0 %d\n" % len(entries) + b"".join(b"%s %s\n" % (kind(e), e.name) for e in sorted(entries, key=lambda e: e.name))
+def setup(d, windows, through_links):
+    """the folders of one run; windows leaves out what Windows does not have. Returns the names to list and notes"""
+    os.makedirs(f"{d}/empty"); os.makedirs(f"{d}/many"); os.makedirs(f"{d}/names/inner"); os.makedirs(f"{d}/odd"); notes = []
+    for i in range(10000): touch(f"{d}/many/{i:05d}" + "x" * (i % 40))
+    for n in ["a file", "two  spaces", "-dash", "Zebra", "apple", "é", "Ünïcode.txt", "日本語", "Ω and ω", "face \U0001F600", "x" * 200, "inner/deep"]: touch(f"{d}/names/{n}")
+    asked = ["empty", "many", "names", "names/inner", "names/nothing", "nothing/at/all", "names/apple"]
+    touch(f"{d}/odd/plain"); os.makedirs(f"{d}/odd/folder")
+    if not windows:
+        os.symlink("plain", f"{d}/odd/link to a file"); os.symlink("folder", f"{d}/odd/link to a folder"); os.symlink("nowhere", f"{d}/odd/broken link"); os.mkfifo(f"{d}/odd/pipe")
+        if through_links: asked += ["odd/link to a folder", "odd/link to a file"]
+        try: touch(os.fsencode(f"{d}/odd/") + b"not text \xff\xfe")
+        except OSError: notes.append("this file system takes no names that are not text")
+    return asked + ["odd"], notes
+def churn(folder, stop):
+    """files come, are renamed and go all the time; each stays for a while, as some hosts look twice"""
+    i = 0; live = []
+    while not stop.is_set():
+        for k in range(i, i + 10): touch(f"{folder}/new-{k}")
+        for k in range(i, i + 5): os.rename(f"{folder}/new-{k}", f"{folder}/moved-{k}")
+        live.append([f"{folder}/{'moved' if k < i + 5 else 'new'}-{k}" for k in range(i, i + 10)]); i += 10
+        if len(live) > 30:
+            for f in live.pop(0): os.remove(f)
+        time.sleep(0.01)
+def folders(t):
+    """an empty folder, 10,000 files, names with spaces and non-English letters, a name that is not text, links and pipes,
+    a missing folder, a file, and a folder that changes while it is read"""
+    name = t.replace(" ", "-"); d = f"{tmp}/folders-{name}"; windows = t.endswith("windows")
+    env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8") if windows else None        # Wine reads names in this encoding
+    program = build(t, "list")
+    def listing(*a): return subprocess.run(program + list(a), capture_output=True, timeout=600, cwd=d, env=env)
+    os.makedirs(d); asked, notes = setup(d, windows, not t.startswith("wasm"))       # Node before 20 cannot follow a link there
+    for a in asked:
+        r = listing(a); out = r.stdout.replace(b"\r", b""); w = want(f"{d}/{a}")
+        if out != w:
+            g, w_ = out.split(b"\n"), w.split(b"\n"); at = next((i for i, (x, y) in enumerate(zip(g, w_)) if x != y), min(len(g), len(w_)))
+            ok(False, f"{t}: list {a}", f"exit {r.returncode} {r.stderr[-300:]!r}; {len(g)} lines, want {len(w_)}; first other line {at}: {g[at:at + 3]!r}, want {w_[at:at + 3]!r}")
+        else: ok(True, f"{t}: list {a}: {w.split(b'\n')[0].decode()}")
+    os.makedirs(f"{d}/busy")
+    for i in range(3000): touch(f"{d}/busy/stay-{i}")
+    stop = threading.Event(); other = threading.Thread(target=churn, args=(f"{d}/busy", stop)); other.start()
+    try: r = listing("--changing", "busy", "3000", "60")
+    finally: stop.set(); other.join()
+    ok(r.stdout.replace(b"\r", b"") == b"wrong 0\nothers 1\n", f"{t}: 60 listings of a folder that changes meanwhile", f"{r.stdout!r} {r.stderr[-300:]!r}")
+    for n in notes: print(f"--  {t}: {n}")
+def environment(t):
+    """environment variables as Python set them: empty, long, with '=', line ends and letters beyond ASCII, and many"""
+    program = build(t, "env")
+    values = {"ORE_PLAIN": "plain", "ORE_EMPTY": "", "ORE_EQUALS": "a=b=c", "ORE_TEXT": "\u00e9 \u65e5\u672c \U0001F600", "ORE_SPACES": "  two  ", "ORE_LINES": "one\ntwo",
+              "ORE_LONG": "x" * 30000, "ORE_\u00dc": "a name beyond ASCII", **{f"ORE_{i}": str(i * i) for i in range(500)}}
+    if t.endswith("windows"): del values["ORE_\u00dc"]                                    # Wine does not pass such a name on
+    env = dict(os.environ, **values)
+    if t.endswith("windows"): env.update(LANG="C.UTF-8", LC_ALL="C.UTF-8")             # Wine reads them in this encoding
+    asked = [n for n in values if not n[4:].isdigit()] + ["ORE_0", "ORE_499", "ORE_500", "ORE_NOT_SET", "ORE", "ORE_PLAIN ", " ORE_PLAIN"]
+    r = subprocess.run(program + asked, capture_output=True, timeout=60, env=env)
+    want = "".join(f"{len(values[n].encode())} {values[n]}\n" if n in values else "not set\n" for n in asked)
+    got = r.stdout.decode(errors="replace").replace("\r", "")
+    ok(r.returncode == 0 and got == want, f"{t}: environment variables", (r.returncode, r.stderr[-300:], next((got[max(i - 60, 0):i + 60] for i, (g, w) in enumerate(zip(got, want)) if g != w), got[-200:])))
 def target(t):
     f = build(t, "files"); n = [] if "wasi" in t else build(t, "net")
     d = tempfile.mkdtemp(); c, o = run(f, "one", "two words", cwd=d)
     dirs = o[len(FILES):].split("\n", 2)      # a directory: opens, has some size, cannot be read
     ok(c == 0 and o.startswith(FILES) and dirs[0] == "error 0" and dirs[1].startswith("size ") and dirs[2].replace("seek -21", "seek 2", 1) == "read -21\n" + AFTER, f"{t}: files", o)
-    ok(open(d + "/d/b.txt").read() == "hello file\nmore\n" and sorted(os.listdir(d)) == ["d"], f"{t}: nothing left behind", os.listdir(d))
+    left = (os.listdir(d), os.listdir(d + "/d"))
+    ok(left == (["d"], ["b.txt"]) and open(d + "/d/b.txt").read() == "hello file\nmore\n", f"{t}: nothing left behind", left)
+    folders(t)
+    environment(t)
     if "wasi" in t: return                    # no network there
     # Ore as a server: 100 Python clients, 8 at a time, up to 1 MB each way
     p = subprocess.Popen(n + ["e", "0"], stdout=subprocess.PIPE); port = int(p.stdout.readline())

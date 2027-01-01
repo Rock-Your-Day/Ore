@@ -1,6 +1,7 @@
 //@bench/crypto.ore
-use io, crypto;
-// Speed of lib/crypto.ore. Compare with: openssl speed -seconds 1 -bytes 16384 -evp chacha20-poly1305
+use io, crypto, aes;
+// Speed of lib/crypto.ore and lib/aes.ore. Compare with: openssl speed -seconds 1 -bytes 16384 -evp chacha20-poly1305
+// and aes-128-gcm; OPENSSL_ia32cap="~0x200000200000000" before it is OpenSSL without the processor's AES instructions.
 fn line[n](name: [u8]@n, v: f64, unit: [u8]@static) uses write { print(name); print(" "); print_f64(v, 1); print(unit); print("\n"); }
 fn main() -> i64 uses write, clock {
   region r {
@@ -9,6 +10,9 @@ fn main() -> i64 uses write, clock {
     var at: i64 = clock(); var n: i64 = 0;
     while (clock() - at) < 500000000 { seal(k, n, h, d, t); n = n + 1; }
     line("chacha20-poly1305, 16 KB pieces:", ((f64(n) * 16384.0) / f64(clock() - at)) * 1000.0, " MB/s");
+    at = clock(); n = 0;
+    while (clock() - at) < 500000000 { aes_seal(k, n, h, d, t); n = n + 1; }
+    line("aes-128-gcm, 16 KB pieces:", ((f64(n) * 16384.0) / f64(clock() - at)) * 1000.0, " MB/s");
     at = clock(); n = 0;
     while (clock() - at) < 500000000 { sha256(d, h); n = n + 1; }
     line("sha-256:", ((f64(n) * 16384.0) / f64(clock() - at)) * 1000.0, " MB/s");

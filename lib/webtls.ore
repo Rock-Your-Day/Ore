@@ -7,7 +7,7 @@ use io, net, text, crypto, sha384, rsa, p384, x509, tls;
 //   let e: i64 = secure_web(s, "example.org", trust, 10000);   // then recv, send, finish as before
 //
 // What is checked and what is not: see lib/x509.ore and docs/SPEC.md. Revocation is not checked. Only
-// TLS 1.3 with X25519 and ChaCha20-Poly1305: a server without those cannot be reached.
+// TLS 1.3 with X25519: a server without those cannot be reached.
 struct Trust@r { certs: [u8]@r, count: i64 }
 // The certificates of a PEM text as trusted authorities.
 fn trust_pem[p](r: region, pem: [u8]@p) -> Trust@r {

@@ -302,12 +302,13 @@ Ore reads long prompts of the larger model 1.6 times as fast and writes at 0.8 t
 
 ## Encryption
 
-Encryption, one core. OpenSSL is hand-written assembly with the SHA instructions of the processor; Ore's is ordinary
+Encryption, one core (`bench/crypto.ore`). OpenSSL is hand-written assembly with the AES and SHA instructions of the processor; Ore's is ordinary
 Ore code without large tables:
 
 | | Ore | OpenSSL |
 |---|---:|---:|
 | ChaCha20-Poly1305 | 870 MB/s | 3,808 MB/s |
+| AES-128-GCM | 180 MB/s | 14,878 MB/s; 260 MB/s without the AES instructions of the processor |
 | SHA-256 | 221 MB/s | 1,574 MB/s |
 | X25519 | 13,200/s | 30,400/s |
 | P-256 signatures | 2,800/s | 44,900/s |

@@ -1,0 +1,94 @@
+//@tests/ok/folders.ore
+// Lists folders. It makes a folder in the current one, with a name that no other target uses, and removes it again.
+// Bare machines have no folders: there every listing is -38. tests/io.py has the harder cases.
+//= folders ok
+use io, text;
+fn check[w](what: [u8]@w, good: bool) -> i64 uses write {
+  if good { return 0; }
+  print("wrong: "); print(what); print("\n");
+  return 1;
+}
+// "name|" for a file, "name/|" for a folder, "name?|" for anything else, and the error in front if there is one.
+fn shown[d](r: region, dir: Dir@d) -> [u8]@r {
+  let l: list [u8]@r = new(r, list [u8]);
+  if dir.error != 0 { add_int(l, dir.error); }
+  for i in 0..len(dir.entries) {
+    append(l, dir.entries[i].name);
+    match dir.entries[i].kind { File { } Folder { push(l, '/'); } Other { push(l, '?'); } }
+    push(l, '|');
+  }
+  return flat(l);
+}
+fn joined[a, b](r: region, folder: [u8]@a, name: [u8]@b) -> [u8]@r {
+  let l: list [u8]@r = new(r, list [u8]);
+  append(l, folder); push(l, '/'); append(l, name);
+  return flat(l);
+}
+fn create[a, b](folder: [u8]@a, name: [u8]@b) -> i64 uses file {
+  region r {
+    let f: own stream = open_new(joined(r, folder, name));
+    var e: i64 = 0;
+    borrow s: stream@q = f { e = stream_error(s); }
+    drop(f);
+    return e;
+  }
+}
+fn remove_folder[p](path: [u8]@p) -> i64 uses file { raw { return path_call(rt_nr(263, 35), path, 512, 0); } }
+// Removes the files of a folder and of the folders in it, then the folders.
+fn remove_all[p](path: [u8]@p) uses file {
+  region r {
+    let d: Dir@r = list_dir(r, path);
+    for i in 0..len(d.entries) {
+      let one: [u8]@r = joined(r, path, d.entries[i].name);
+      if d.entries[i].kind == FileKind.Folder { remove_all(one); } else { let _: i64 = remove_file(one); }
+    }
+    let _: i64 = remove_folder(path);
+  }
+}
+fn many_files[p](folder: [u8]@p, n: i64) -> i64 uses write, file {
+  var bad: i64 = 0;
+  region r {
+    let name: list [u8]@r = new(r, list [u8]);
+    for i in 0..n {
+      resize(name, 0); push(name, 'f'); add_int_wide(name, i, 4, '0');
+      if create(folder, flat(name)) != 0 { bad = bad + 1; }
+    }
+    let d: Dir@r = list_dir(r, folder);
+    var right: i64 = 0;
+    for i in 0..len(d.entries) {
+      resize(name, 0); push(name, 'f'); add_int_wide(name, i, 4, '0');
+      if equal(d.entries[i].name, flat(name)) && (d.entries[i].kind == FileKind.File) { right = right + 1; }
+    }
+    return check("many files can be made", bad == 0) + check("many files are all there, in order", (d.error == 0) && ((len(d.entries) == n) && (right == n)));
+  }
+}
+fn folders(r: region) -> i64 uses write, file {
+  let t: list [u8]@r = new(r, list [u8]);
+  append(t, "ore-folders-"); add_int(t, ARCH); push(t, '-'); add_int(t, OS); push(t, '-'); add_int(t, VL);
+  let top: [u8]@r = flat(t);
+  remove_all(top);                                     // left over from a run that was stopped
+  var bad: i64 = check("a folder that is not there", equal(shown(r, list_dir(r, top)), "-2"));
+  bad = bad + check("no name", equal(shown(r, list_dir(r, "")), "-2"));
+  bad = bad + check("a zero byte in the name", equal(shown(r, list_dir(r, "a\0b")), "-22"));
+  bad = bad + check("make a folder", make_dir(top) == 0);
+  bad = bad + check("an empty folder", equal(shown(r, list_dir(r, top)), ""));
+  bad = bad + check("make files", (((create(top, "c") + create(top, "a")) + (create(top, "é x") + create(top, "z z"))) + create(top, "B")) == 0);
+  let sub_: [u8]@r = joined(r, top, "sub");
+  bad = bad + check("make a folder in it", make_dir(sub_) == 0);
+  let got: [u8]@r = shown(r, list_dir(r, top));
+  bad = bad + check(got, equal(got, "B|a|c|sub/|z z|é x|"));
+  bad = bad + check("a file instead of a folder", equal(shown(r, list_dir(r, joined(r, top, "a"))), "-20"));
+  bad = bad + check("the folder in it", equal(shown(r, list_dir(r, sub_)), ""));
+  bad = bad + many_files(sub_, 1200);                  // more than one call of the system can give
+  remove_all(top);
+  return bad;
+}
+fn main() -> i64 uses write, file {
+  region r {
+    var bad: i64 = 0;
+    if OS == 1 { bad = check("bare", equal(shown(r, list_dir(r, ".")), "-38")); }
+    else { bad = folders(r); }
+    if bad == 0 { print("folders ok\n"); }
+    return bad;
+  }
+}

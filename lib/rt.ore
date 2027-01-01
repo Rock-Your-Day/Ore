@@ -104,6 +104,8 @@ fn rt_rules(perms: i64) {
       rt_allow(rt_nr(263, 35));                                           // unlinkat
       rt_allow(rt_nr(258, 34));                                           // mkdirat
       rt_allow(rt_nr(316, 276));                                          // renameat2
+      rt_allow(rt_nr(217, 61));                                           // getdents64
+      rt_allow(rt_nr(262, 79));                                           // newfstatat: the kind of a name in a folder
     }
     rt_allow(444); rt_allow(445); rt_allow(446);                          // Landlock: gives up even more
     // threads: a stack that cannot hold code, its guard, and clone with exactly these flags
@@ -539,7 +541,7 @@ fn rt_secure(s: i64) -> i64 {
   }
 }
 fn rt_secure_do(k: i64, c: i64, p: i64, n: i64) -> i64 {
-  // 0 recv, 1 send, 2 finish, 3 close, 4 how much is there already
+  // 0 recv, 1 send, 2 finish, 3 close, 4 how much is there already, 5 when it must be over
   region r {
     let w: [i64]@r = new(r, [i64], 4);
     w[0] = c; w[1] = p; w[2] = n;

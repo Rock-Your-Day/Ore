@@ -1,0 +1,42 @@
+# What the pull request checks leave out, because it needs collections, models and tools from outside: tests/nightly.py,
+# one group in each job. Every night on main, and for pull requests that change what it tests. GitHub mails a failure of
+# the night to whoever changed the schedule last, and stops the schedule after 60 days without a commit.
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/nightly.yml, tests/nightly.py, bootstrap.sh, "boot/**", "compiler/**", "lib/**", "lm/**", "llm/**", "tools/**", "tests/bare/**", "tests/gpu/**", "tests/net/**", "tests/tls/**", tests/tamper.py, tests/windows.py, tests/json_text.py]
+permissions:
+  contents: read
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SEED: ${{ github.run_number }}0000
+jobs:
+  group:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: crypto, name: Cryptography against collected attacks, install: python3-cryptography qemu-user }
+          - { group: tls, name: TLS with other implementations, install: python3-cryptography python3-venv, browser: 1.63.0 }
+          - { group: machines, name: Bootable images, install: qemu-system-x86 qemu-system-arm }
+          - { group: network, name: TCP of bootable images on a bad cable, install: qemu-system-x86 qemu-system-arm, sudo: sudo }
+          - { group: toolchain, name: A tampered toolchain is noticed, install: gcc }
+          - { group: windows, name: Windows programs in Wine, install: wine wine64 }
+          - { group: gpu, name: Kernels for GPUs, install: mesa-vulkan-drivers libvulkan-dev spirv-tools python3-numpy }
+          - { group: models, name: Language models, install: python3-numpy qemu-user qemu-system-x86 qemu-system-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends ${{ matrix.install }} > /dev/null
+      - if: matrix.browser
+        run: npm install --silent -g playwright@${{ matrix.browser }} && playwright install --with-deps chromium > /dev/null && echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - run: ./bootstrap.sh --cross
+      - run: ${{ matrix.sudo }} python3 tests/nightly.py ${{ matrix.group }} --seed "$SEED"

@@ -40,7 +40,9 @@ fn main() -> i64 uses read, write {       // the entry; its result is the exit c
 }
 ```
 
-Run: `tools/ore run FILE...`; build: `tools/ore build -o OUT FILE...`; arguments go after `--`.
+Use `tools/ore run FILE...` to compile and run a program. Arguments go after `--`. The command returns
+the program's exit status and removes its temporary executable. Give `run` an explicit `-o OUT` to keep
+the executable, or use `tools/ore build -o OUT FILE...` to build it without running it.
 
 ## Declarations
 
@@ -114,6 +116,7 @@ fn double(x: i64) -> i64 { return x * 2; }
 
 - Blocks always need braces. There is no `+=`, no `++`, no `?:` and no `if` as a value.
 - Parameters and loop variables cannot be changed: copy them into a `var`.
+- A `for` loop stops when the next step would reach or pass the end, even if that step would overflow `i64`.
 - A name cannot be declared again while the first one is in scope, not even in an inner block. A local
   may have the name of a function; `name(` still calls the function.
 - Code that can never run is an error, and so is a path that ends without the promised `return`.
@@ -288,7 +291,7 @@ fn percent(x: i64, all: i64) -> i64
 }
 ```
 
-Permissions: `read` (standard input, arguments), `write` (standard output), `file` (open, change or delete
+Permissions: `read` (standard input, arguments, environment variables), `write` (standard output), `file` (open, change or delete
 files), `net` (connections), `clock`, `sys` (any system call). A function must list every permission that it or
 anything it calls needs, so its first line shows all it can do. Using a stream that someone else
 opened needs no permission: the stream parameter shows it. `log(text)` (error output), `assert(condition)`
@@ -298,7 +301,8 @@ Before `main` starts, a program on Linux gives up every system call that the per
 need; the kernel ends it if it ever tries one. `main` with `sys` is not limited. A WebAssembly program does not even
 import what it may not use, so the host can see and refuse it. On Windows the list of imported functions shows the same,
 but the system does not enforce it. `use lock` adds
-`limit_files(readable, writable)` (directories separated by `:`), `limit_ports(listening, calling)`
+`limit_files(readable, writable)` (directories separated by `:`;
+files can be opened and folders listed only in these), `limit_ports(listening, calling)`
 (such as `"80:443"`), both 0 or an error, and `locked()`.
 
 ## Built-in functions
@@ -317,7 +321,7 @@ but the system does not enforce it. `use lock` adds
 | `fma(a, b, c)` | `(a * b) + c`, rounded once on every target; slow on `x86_sse2` and WebAssembly, which have no instruction for it. `(a * b) + c` itself is always rounded twice |
 | `vload(a, i)` `vstore(v, a, i)` `splat(x)` `vsum(v)` | vectors of `VL` f32; `vload` from i32 converts the numbers |
 | `vdot(w, i, x, j, n)` | adds products of bytes, `w` [i8] and `x` [u8]: lane k is the sum over g < n, m < 4 of `w[i + (4 * VL * g) + (4 * k) + m] * x[j + (4 * g) + m]`, as f32; n is a constant |
-| `vaddi(a, b)` `vxor(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
+| `vaddi(a, b)` `vxor(a, b)` `vand(a, b)` `vrotl(a, n)` | the lanes as 32-bit integers; n is a constant from 1 to 31 |
 
 Always present: `print(text)`, `print_int(i)`, `print_bool(b)`, `print_f64(x, places)`, `print_f32(x, places)`
 (exactly rounded for f64, a tie to the even digit), `add_f64(l, x, places)`, `log_int(i)`, `Option`.
@@ -427,10 +431,47 @@ fn server() uses net, clock {
 | `recv(s, buf)` `send(s, data)` | some bytes; returns how many |
 | `recv_all(s, buf)` `send_all(s, data)` | until full or the end, returns how many; everything, returns 0 or the error |
 | `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
-| `save_file(path, data)` | replaces a file in one step |
+| `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory. Returns 0 or the error |
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
+| `list_dir(r, path)` | `Dir@r`: the names in a folder, see below |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
+| `env(r, name)` | `Option[[u8]@r]@r`: an environment variable, see below |
+`list_dir(r, path)` needs `file` and gives a `Dir@r` with `error` and `entries`. Each entry has a `name` and a `kind`, which is
+`FileKind.File`, `FileKind.Folder` or `FileKind.Other` (a link, a pipe, a device). `.` and `..` are left out. The entries are
+sorted by the bytes of their names, so every system gives the same order.
+```ore
+use io;
+fn count_folders[p](path: [u8]@p) -> i64 uses file {
+  var n: i64 = 0;
+  region r {
+    let d: Dir@r = list_dir(r, path);
+    for i in 0..len(d.entries) { if d.entries[i].kind == FileKind.Folder { n = n + 1; } }
+    if d.error < 0 { n = d.error; }
+  }
+  return n;
+}
+```
+- `error` is 0, or why there is no list, and then there are no entries: -2 not found, -20 not a folder, -13 not permitted,
+  -38 on bare machines, which have no folders.
+- A link in the folder is `Other`. A path that is a link to a folder lists that folder.
+- When others change a folder while it is listed, what stays in it is there once; what they add, rename or remove may or may not be.
+- Names are bytes, and on Linux need not be text. On Windows they are given in UTF-8; a name that is not valid UTF-16 comes
+  with U+FFFD in it and cannot be opened by that name.
+- WebAssembly: a folder whose names take more than about 8 MB is -22.
+- With `use lock`, `limit_files` also limits listing: only the folders named, and those in them, can be listed.
 
+`env(r, name)` needs `read` and gives the value of an environment variable: `None` if it is not set, so a variable that is set
+to nothing is `Some` of an empty text.
+```ore
+use io;
+fn token(r: region) -> [u8]@r uses read {
+  match env(r, "GITHUB_TOKEN") { Some(v) { return v; } None { return ""; } }
+}
+```
+- A name that is empty or has `=` or a zero byte in it is never set.
+- On Windows the ASCII letters of a name may be capital or small; everywhere else the name must be written as it is.
+- Bare machines have no environment: always `None`. A WebAssembly program sees what its host gives it; `tools/wasm.mjs`
+  gives the environment of Node, and in a browser the `env` that you pass.
 | `use net` | TCP over IPv4 |
 |---|---|
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |
@@ -438,10 +479,11 @@ fn server() uses net, clock {
 | `resolve(name)` `parse_ip(text)` `ip(a, b, c, d)` | an address, or a negative number |
 | `wait_data(s, grace, ms)` | bool: something to receive, or the end, has arrived. Waits `ms` at most, and only `grace` ms while other connections wait for a free core |
 | `finish(s, ms)` | call before dropping a connection after the last answer: stops sending and waits for the other side |
-| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_timeout(s, ms)` `local_port(s)` `others_wait(s)` | the limit is for each `recv` and `send`; the last: bool, whether callers wait to be accepted; `s` is any connection |
+| `set_deadline(s, at)` | call it before every `recv` and `send`: together they end when `clock()` reaches `at` (then -11), however slowly the other side sends or reads; also inside an encrypted record |
 
 `use http`: `serve_requests(stream, limit, seconds, with, answer)` answers the requests of one connection with your
-`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; after 20 ms it ends one that is busy if others wait; `Request` has `method path query head body keep`;
+`fn answer[s, q](r: region, to: stream@s, q: Request@q, with: C) -> bool`; a request must arrive within `seconds`, also if it comes one byte at a time; after 20 ms it ends a connection that is busy if others wait; `Request` has `method path query head body keep`;
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
 `use http_client` has the other direction, one request per call:
@@ -462,8 +504,9 @@ fn calls(r: region) uses file, net, clock {
 | `https_get(r, host, port, path, trust, ms, limit)` | `GET` of the same |
 | `https_get_pinned(r, host, port, path, pin, ms, limit)` | `GET` from the one server whose public key has this SHA-256 pin, base64 as for `curl --pinnedpubkey sha256//PIN` |
 | `http_request(r, method, host, port, path, headers, body, ms, limit)` `http_get(r, host, port, path, ms, limit)` | plain HTTP, for a network you trust |
-- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits each
-  step, `limit` the body of the answer after chunk decoding.
+- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits
+  the whole request, from looking up the name to the last byte of the answer, however slow the other side is: then `error`
+  is -11. 0 means no limit. `limit` is for the body of the answer after chunk decoding.
 - `headers` is `""` or lines `Name: value`, each ended by `\r\n`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
   `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own. Header values
   made from outside text are safe to pass: a line that could start another line is refused.
@@ -512,16 +555,18 @@ fn ask_web[s](to: stream@s) -> i64 uses file, net, clock {
 The certificates must lead to one of the authorities, name the host and be within their time; see `use x509` below for
 what is checked. **Revocation is not checked.** It needs Linux (for the date and the list of authorities; elsewhere
 it returns -38 or finds none). `https_request` and `https_get` in `use http_client` make one request
-with it, and `examples/get.ore` is a small program. A server can be reached only if it offers TLS 1.3 with X25519 and
-ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one) refuse.
+with it, and `examples/get.ore` is a small program. A server can be reached only if it offers TLS 1.3 with X25519; one
+of the two ciphers, AES-128-GCM, is there on every server that follows the standard.
 
-- **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256; an Ore server needs a P-256 key (ECDSA). The PEM file holds
+- **Supported:** TLS 1.3 only; X25519; ChaCha20-Poly1305 and AES-128-GCM, both with SHA-256; an Ore server needs a P-256 key (ECDSA).
+  ChaCha20 is taken whenever the other side has it: Ore's AES uses no tables and no special instructions, which keeps it safe
+  from eavesdroppers on the same machine, but makes it about five times slower. The PEM file holds
   the key (`EC PRIVATE KEY` or `PRIVATE KEY`) and the certificates, the server's own first. Current browsers, curl,
   OpenSSL, Go, Node and Python can all connect.
 - **With `secure_to` a caller must know the server.** `pin` is the base64 text of the SHA-256 of the server's public key, the same
   that `curl --pinnedpubkey sha256//PIN` takes. Names, dates and issuers of certificates are then not looked at.
   `https_get_pinned` in `use http_client` makes one such request.
-- **Not supported:** client certificates, resumption and early data, other ciphers; RSA keys for an Ore server.
+- **Not supported:** client certificates, resumption and early data, other ciphers and curves (AES-256, P-256 key exchange); RSA keys for an Ore server.
 - **Errors:** below -1000 the number is -1000 minus the TLS alert: -1042 wrong key or pin, -1070 the other side has no TLS 1.3,
   -1040 nothing in common; from `secure_web` also -1048 no trusted authority, -1045 a certificate out of its time, -1043 a
   certificate that cannot be used. Others are the numbers of the system, such as -11 for the time limit; -38 means that
@@ -531,6 +576,11 @@ ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one
 `use crypto` has the parts: `sha256(data, out)` `sha_new sha_add sha_sum` `hmac(key, data, out)` `hkdf_expand` `seal unseal
 cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `random_bytes(out)` `same_secret(a, b)` `wipe(a)`
 `add_base64 from_base64`.
+
+`use aes` has the other cipher: `aes_key(k, key, nonce)` fills `k`, 11 numbers, from 16 and 12 bytes. `aes_seal(k, seq, also, data, tag)`
+encrypts `data` in place and writes the 16 bytes of `tag`; `aes_unseal` does the reverse and is false, with `data` untouched, if anything
+was changed. Every message with one key needs another `seq`, and one key is good for 8 million messages at most. `cipher_key`, `seal`
+and `unseal` in `use crypto` are the same for ChaCha20 (key of 32 bytes): take those unless the other side insists on AES.
 
 `use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)`, `rsa_pkcs1_sha384` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
 verify RSA signatures with big-endian modulus and signature and an odd exponent from 3 to 2^31-1. The caller
@@ -547,7 +597,7 @@ lists of certificates built with `x509_add(list, der)` or `x509_add_pem(list, pe
 constraints or unknown critical extensions are refused. **Revocation is not checked**, neither are certificate policies.
 
 **This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
-the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
+the TLS of OpenSSL, Go, Node and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
 operations do not depend on the secrets on x86. That does not replace a review by people who do this for a living, and copies of
 secrets may stay in memory after use. Until there has been one, put a proven server in front of anything that matters.
 
@@ -625,11 +675,18 @@ code is checked but not emitted.
   the directories that the host opened for it. No network, and one core: `parallel` blocks run item after item.
 - **`windows`**: one `.exe` that needs only the DLLs of Windows. Paths may use `/` or `\` and be long; names of devices (`con`,
   `nul`, `com1`) are not files. Text on the console is UTF-8.
-- **`arm64 macos`**: Apple Silicon. The compiler writes a position-independent Mach-O executable,
-  signs it deterministically, and imports only the libSystem functions it uses. There is no kernel permission sandbox, so
-  `locked()` is false. This first target runs computation, standard input and output, the clock and random numbers;
-  `parallel` runs its items one after another. Files, network, threads, `limit_files` and `limit_ports` are not implemented yet
-  and answer with an error. A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
+- **`arm64 macos`**: Apple Silicon. The compiler writes a position-independent Mach-O executable, signs it deterministically,
+  and imports only the libSystem functions that the permissions of `main` need. Standard input and output, files, TCP, name
+  lookup (with the name servers of `/etc/resolv.conf`), the clock and random numbers work as on Linux, with Linux's error
+  numbers; `sync` and `save_file` also wait for the drive's own buffers. What differs:
+  - `parallel` runs its items one after another, so a server answers one connection at a time.
+  - There is no kernel permission sandbox: `locked()` is false. `limit_files` and `limit_ports` answer -38: macOS has nothing
+    that does what they do.
+  - A stream used for something that `main` has no permission for, such as the size of a connection in a program without
+    `file`, answers -13; on Linux the kernel ends the program.
+  - HTTPS to any web server (`use webtls`, `https_get`, `https_request`) does not work yet: it needs the date, which only
+    Linux is asked for. Connections with a known key (`secure_to`, `https_get_pinned`) and TLS servers work.
+  A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
 - `limit_files` and `limit_ports` answer with an error on Windows and macOS.
 
 **Vectors.** Plain loops over arrays of numbers become vector instructions by themselves where the result stays exactly the same. A sum of

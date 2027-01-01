@@ -205,10 +205,10 @@ fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
   let et: i64 = YE[t];
   let sz: i64 = esize(et);
   ALI = 0 - 1;
-  AR = YR[t];
   if YK[t] == Y_LIST {
     let ev: i64 = iexpr();
     eat(close);
+    AR = YR[t];       // a nested index may just have set AR to a different region
     ALI = r;
     AX = ev;
     AS = sz;
@@ -606,7 +606,7 @@ fn b_fma() {
   if lit { VLT[ER] = LITOP; }
 }
 fn b_vint(k: i64) {
-  // vaddi(a, b)  vxor(a, b)  vrotl(a, n): lanes as 32-bit integers, n a constant from 1 to 31
+  // vaddi(a, b)  vxor(a, b)  vand(a, b)  vrotl(a, n): lanes as 32-bit integers, n a constant from 1 to 31
   nogpu();
   expr(); need(Y_VF);
   let a: i64 = ER;

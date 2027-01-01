@@ -29,7 +29,7 @@ const O_VSUM: i64 = 24;
 const O_FMA: i64 = 25;     // d = a*b + c
 const O_CVT: i64 = 26;     // f32 <-> f64; T is the result
 const O_MULHI: i64 = 27;   // upper half of the product, unsigned or, with K = 1, signed
-const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 64 + n: a turned left by n bits
+const O_VINT: i64 = 28;    // vectors as 32-bit integers; K = 0: a + b, 1: a xor b, 2: a and b, 64 + n: a turned left by n bits
 const O_VX: i64 = 29;      // operation K & 255 on lanes, see 06_vec
 const O_COUNT: i64 = 30;   // bits of a: 0 zeros below the lowest 1, 1 zeros above the highest 1, 2 ones;
                             // 3, 4: the lower 4 bytes or all 8 in the opposite order
@@ -250,10 +250,11 @@ fn pure(o: i64, t: i64, c: i64, a: i64, b: i64, x: i64, k: i64) -> i64 {
       let d: i64 = ID[i];
       if ((q == O_LABEL) || (q == O_LOOP)) || ((q == O_CALL) || (q == O_CALLI)) { n = 1000; }
       else if (q == o) && ((IT[i] == t) && (IK[i] == k)) {
+        // Equal f32 bits can come from different literals. lit64 still needs their original tokens.
         var ea: bool = IA[i] == a;
         var eb: bool = IB[i] == b;
-        if (ka >= 0) && (IA[i] >= 0) { ea = (VK[IA[i]] == 1) && ((VLO[IA[i]] == VLO[a]) && (VC[IA[i]] == ka)); }
-        if (kb >= 0) && (IB[i] >= 0) { eb = (VK[IB[i]] == 1) && ((VLO[IB[i]] == VLO[b]) && (VC[IB[i]] == kb)); }
+        if (ka >= 0) && (IA[i] >= 0) { ea = (VK[IA[i]] == 1) && (((VLO[IA[i]] == VLO[a]) && (VC[IA[i]] == ka)) && (VLT[IA[i]] == VLT[a])); }
+        if (kb >= 0) && (IB[i] >= 0) { eb = (VK[IB[i]] == 1) && (((VLO[IB[i]] == VLO[b]) && (VC[IB[i]] == kb)) && (VLT[IB[i]] == VLT[b])); }
         if ((ea && eb) && (IC[i] == x)) && (VM[d] == 0) { VPIN[d] = 1; return d; }
       }
       if (d >= 0) && ((q != O_BRC) && (q != O_TRC)) {

@@ -21,16 +21,16 @@ tools/ore build -o sites examples/sites.ore          # for this machine
 tools/ore build -t "arm64 linux" -o sites examples/sites.ore      # for another one
 ```
 
-Programs that use files or the network need Linux; `http.ore` and `fetch.ore` also run on the other systems that
-`docs/SPEC.md` lists for `use net`. HTTPS to any web server (`get.ore`, `sites.ore`) needs Linux, for the date and the list
-of trusted authorities. On a Mac, run them in a Linux container.
+Programs that use files or the network run on Linux and on Apple Silicon Macs; `http.ore` and `fetch.ore` also run on the other
+systems that `docs/SPEC.md` lists for `use net`. HTTPS to any web server (`get.ore`, `sites.ore`) needs Linux so far, for the
+date: on a Mac, run those two in a Linux container. On a Mac `notes.ore` cannot limit itself to its directory, and says so.
 
 Each binary contains everything it needs: copy it to a Linux machine of the same processor and start it.
 
 ## What these programs do not do
 
 - Certificate revocation is not checked.
-- TLS 1.3 with ChaCha20-Poly1305 only, so some servers cannot be reached.
+- TLS 1.3 with X25519 only, so servers that are older or insist on another key exchange cannot be reached.
 - The cryptography has had no review from outside the project. Do not rely on it for anything that matters yet.
 
 ## Site checker

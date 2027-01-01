@@ -5,7 +5,7 @@ KW = """const global fn struct enum let var if else match while for in return br
 uses static i64 bool f32 f64 vf32 u8 i8 i32 u32 true false
 type own rc list package use target step split requires ensures payload kernel stream file net result
 len sub row fix flat bytes copy new push pop append resize drop clone share read write clock log exit bits from_bits from_bits64 sqrt min max abs lshr mulhi trailing_zeros leading_zeros count_ones equal hash same
-vload vstore splat fma vsum vdot vaddi vxor vrotl peek poke addr addr_ro forge syscall rt_machine outb inb entry invoke atomic_add atomic_swap pause stack_top to_stream stream_id assert
+vload vstore splat fma vsum vdot vaddi vxor vand vrotl peek poke addr addr_ro forge syscall rt_machine outb inb entry invoke atomic_add atomic_swap pause stack_top to_stream stream_id assert
 tcfg tzero tload tstore tdp tdpu trel VL ARCH OS AMX PERMS
 main rt_start rt_trap rt_read rt_write rt_exit rt_clock rt_alloc rt_free rt_share rt_clone rt_drop
 rt_copy rt_region rt_region_alloc rt_region_free rt_take rt_parallel rt_split rt_apart rt_close rt_list rt_grow rt_append rt_resize rt_equal rt_hash rt_syscall RT_SEED sys _

@@ -18,8 +18,15 @@ def make(name, by=None, ext=(), days=30):
     """a P-256 certificate and its key; without 'by' it signs itself"""
     global serial; serial += 1
     k, c, q, x = (f"{T}/{name}.{e}" for e in ("key", "crt", "csr", "ext"))
-    sslc("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", k); sslc("req", "-new", "-key", k, "-subj", f"/CN={name}", "-out", q)
+    sslc("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve", "-out", k); sslc("req", "-new", "-key", k, "-subj", f"/CN={name}", "-out", q)
     open(x, "w").write("[x]\n" + "".join(e + "\n" for e in ext))
+    if days < 0:
+        # one that ran out long ago; only "openssl ca" can say so with every version of OpenSSL and LibreSSL
+        d = tempfile.mkdtemp(dir=T); open(d + "/index", "w"); open(d + "/serial", "w").write(f"{serial:02x}\n")
+        open(d + "/cnf", "w").write(f"[ca]\ndefault_ca=c\n[c]\ndatabase={d}/index\nserial={d}/serial\nnew_certs_dir={d}\ndefault_md=sha256\npolicy=p\n[p]\ncommonName=supplied\n" + open(x).read())
+        sslc("ca", "-config", d + "/cnf", "-batch", "-notext", "-cert", by[0], "-keyfile", by[1], "-in", q, "-out", c,
+             "-startdate", "000101000000Z", "-enddate", "000102000000Z", "-extensions", "x")
+        return c, k
     sign = ["-CA", by[0], "-CAkey", by[1]] if by else ["-signkey", k]
     sslc("x509", "-req", "-in", q, *sign, "-sha256", "-days", str(days), "-set_serial", str(serial), "-extfile", x, "-extensions", "x", "-out", c)
     return c, k

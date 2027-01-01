@@ -1,24 +1,104 @@
-# Ore
+<div align="center">
 
-A programming language built from nothing, for AI to write.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" alt="Ore" width="340">
+</picture>
+
+### A programming language built from nothing, for AI to write.
+
+226 bytes of hand-written machine code grow into a compiler that compiles itself.
+
+[![checks](https://github.com/Rock-Your-Day/Ore/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Rock-Your-Day/Ore/actions/workflows/checks.yml)
+[![license: Apache 2.0 with LLVM exception](https://img.shields.io/badge/license-Apache_2.0_with_LLVM_exception-6e7781)](LICENSE)
+![seed: 226 bytes](https://img.shields.io/badge/seed-226_bytes-b45309)
+![compiler: self-hosting](https://img.shields.io/badge/compiler-self--hosting-d97706)
+![C or LLVM: none](https://img.shields.io/badge/C_or_LLVM-none-2ea44f)
+![targets: x86-64, ARM64, RISC-V, WebAssembly](https://img.shields.io/badge/targets-x86--64_%7C_ARM64_%7C_RISC--V_%7C_Wasm-0969da)
+
+[![latest release](https://img.shields.io/github/v/release/Rock-Your-Day/Ore?label=latest%20release&color=b45309)](https://github.com/Rock-Your-Day/Ore/releases/latest)
+[![release](https://github.com/Rock-Your-Day/Ore/actions/workflows/release.yml/badge.svg)](https://github.com/Rock-Your-Day/Ore/actions/workflows/release.yml)
+[![download: Linux x86-64](https://img.shields.io/badge/download-Linux_x86--64-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-x86_64.tar.gz)
+[![download: Linux ARM64](https://img.shields.io/badge/download-Linux_ARM64-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-linux-arm64.tar.gz)
+[![download: macOS Apple Silicon](https://img.shields.io/badge/download-macOS_Apple_Silicon-2ea44f)](https://github.com/Rock-Your-Day/Ore/releases/latest/download/ore-macos-arm64.tar.gz)
+
+[**Install**](#install) · [**Quick start**](#quick-start) · [**The language**](docs/SPEC.md) · [**Examples**](examples/README.md) · [**Benchmarks**](bench/README.md) · [**Limits**](#what-it-does-not-do-yet)
+
+</div>
+
+> [!IMPORTANT]
+> Ore is new and unproven, and its encryption has had no outside review. Read [what it does not do yet](#what-it-does-not-do-yet)
+> before you rely on it.
+
+## What is Ore
 
 There is no C, no LLVM, no assembler and no library underneath. The chain starts with 226 bytes of
 machine code, written out by hand in hex with every byte explained, and ends with a compiler
 written in Ore that compiles itself. The same source runs on Intel/AMD, ARM and RISC-V processors, on Linux and Windows, as
-WebAssembly, or as a bootable image with no operating system, and its kernels run on GPUs.
+WebAssembly, or as a bootable image with no operating system, and on Apple Silicon Macs, there on one core. Its kernels
+also compile for GPUs, though no real GPU has run one yet.
 
 As proof that it does real work, this repository contains a small language model that was trained and runs in Ore, and
 a [server for open models](llm/README.md) such as Qwen3 1.7B: a web API and a chat page over HTTPS in one file of 360 KB,
 which also starts as a virtual machine of its own, with no operating system in it.
 
+## Mistakes become compile errors
+
+An AI writes the code; you have to be able to trust it. Ore refuses what other languages let through, and says what to
+write instead.
+
+| Written | The compiler answers |
+|---|---|
+| `let x: i64 = 2 + 3 * 4;` | `E21 mixed operators need parentheses near '*'; write (a op b) op c` |
+| opening a file in `score`, which does not say `uses file` | `E12 permission missing from 'uses' list near ')'; add file to 'uses' of score` |
+| `count[0] = count[0] + 1;` inside a `parallel` block | `E34 shared with other cores: not allowed in a parallel block` |
+
+## From 226 bytes to a compiler
+
+```mermaid
+flowchart LR
+    seed["<b>hex0.seed</b><br/>226 bytes of<br/>machine code"] --> s1["<b>stage1</b><br/>an assembler,<br/>written in hex"]
+    s1 --> s2["<b>stage2</b><br/>a small compiler,<br/>in assembly"]
+    s2 --> orec["<b>orec</b><br/>the compiler,<br/>written in Ore"]
+    orec -- "compiles itself:<br/>the same bytes" --> orec
+    check["Python and a C compiler,<br/>only to check"] -. "the same bytes" .-> orec
 ```
+
+The [seed](boot/hex0.hex) is small enough to check by hand against the processor's manual, and the whole chain takes about
+a second.
+
+## Install
+
+Ready-built packages for Linux (x86-64 and ARM64) and Apple Silicon Macs, each with the compiler, the libraries and the examples:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Rock-Your-Day/Ore/main/install.sh | sh
+```
+
+It installs into `~/.ore`, after checking the package against the release's SHA-256, and says what to add to `PATH`. Then
+`ore run ~/.ore/examples/hello.ore`. Releases are named after the day they were made. To choose one, put `ORE_VERSION=v2027.01.31` before `sh`; you can also take a package from
+[Releases](https://github.com/Rock-Your-Day/Ore/releases) and unpack it anywhere.
+
+You do not have to trust the download. Each release is made from a tag, and its compilers are, byte for byte, what
+`./bootstrap.sh --hosts` builds from that tag; their checksums are in the release. `gh attestation verify ore-linux-x86_64.tar.gz
+--repo Rock-Your-Day/Ore` also shows that GitHub's workflow built the file.
+
+On a Mac, programs built **for** the Mac can use files and the network. They run on one core, there is no kernel permission
+sandbox, and HTTPS to any web server does not work there yet. For those, build for Linux: `ore build -t "arm64 linux" ...`.
+
+## Quick start
+
+To build Ore from its seed instead: this first build needs **x86-64 Linux**, because the seed is x86-64 machine code, and a shell with basic file tools.
+
+```
+git clone https://github.com/Rock-Your-Day/Ore.git && cd Ore
 ./bootstrap.sh                                    # build the compiler from the hex seed (about a second)
 tools/ore run examples/hello.ore                  # compile and run
 tools/ore build -t "arm64 linux" -o out FILE...   # or "riscv64 linux", "x86_sse2 windows", "wasm wasi", "arm64 bare", ...
 ```
 
 Every machine can build for every other one, with nothing to install; [all targets](docs/SPEC.md#targets-vectors-and-program-data).
-`./bootstrap.sh --hosts` also builds the compiler itself for ARM, RISC-V, Windows and as WebAssembly, which runs wherever Node does.
+`./bootstrap.sh --hosts` also builds the compiler itself for ARM, RISC-V, Windows, Apple Silicon Macs and as WebAssembly, which runs wherever Node does.
 Only `tools/ore`, the script that puts the files together, needs a Unix shell.
 
 Talk to the language model (it writes in the style of Shakespeare):
@@ -42,6 +122,19 @@ tools/ore build -H 8000000000 -o serve llm/gguf.ore llm/token.ore llm/model.ore 
 ```
 
 The language is described in [docs/SPEC.md](docs/SPEC.md), short enough to give to an AI as context.
+
+## Programs you can run
+
+Whole programs in [examples/](examples/README.md), each one file. On a Mac all but `get.ore` and `sites.ore` work; those two call
+any web server over HTTPS, which so far needs Linux.
+
+| Program | What it does |
+|---|---|
+| [http.ore](examples/http.ore) | a web server for a directory, on every core, with or without HTTPS: 105 lines |
+| [sites.ore](examples/sites.ore) | checks a list of web sites and says why any of them fail |
+| [notes.ore](examples/notes.ore) | a small web API that keeps notes in a file, behind a token |
+| [get.ore](examples/get.ore) | fetches a page from any web server over HTTPS: 17 lines |
+| [fetch.ore](examples/fetch.ore) | fetches a page, over HTTPS from a server whose key you know |
 
 ## What makes it different
 
@@ -72,7 +165,8 @@ so in its first line, and so does everything that calls it. Before a program sta
 call that its first line does not need; the Linux kernel enforces that. Packages are pinned by a hash of their
 content and get only the permissions you approved.
 
-**Encryption from the ground up.** TLS 1.3 in 1,450 lines of Ore, down to the arithmetic. Browsers, curl, Go and Node
+**Encryption from the ground up.** TLS 1.3 in Ore, down to the arithmetic: 1,500 lines to serve it, 2,600 with the certificate
+checks that call any web server. Browsers, curl, Go and Node
 can use it. **It has not been reviewed by outside experts**; see [Encryption](docs/SPEC.md#encryption) before you rely on it.
 
 **Fast plain loops.** The compiler turns loops into vector instructions, keeps matrix products in registers and removes checks that
@@ -126,11 +220,12 @@ squares`. If the loop body changed another element, it would not compile either.
 | Code for graphics cards | the same language | extensions such as CUDA | separate projects | separate projects | separate projects |
 | Building for another system | `-t TARGET`; nothing to install | another compiler for each | a download for each, and often a C linker | set two variables | the program travels as it is, if Python is there |
 | Without an operating system | the same program, another target | with start code and drivers of your own | with start code and drivers of your own | separate projects | separate projects |
-| Where the compiler comes from | 226 bytes in this repository, in under a second | an older C compiler | an older Rust compiler and LLVM | an older Go compiler | a C compiler |
+| Where the compiler comes from | 226 bytes in this repository, in about a second | an older C compiler | an older Rust compiler and LLVM | an older Go compiler | a C compiler |
 | Libraries | a small one: text, maps, JSON, HTTP, TLS and little more | fifty years' worth | very many | very many | the most |
 | Can call C libraries | no | yes | yes | yes | yes |
 
-### Next to C
+<details>
+<summary><b>Next to C</b></summary>
 
 C lets you do anything, including what you did not mean. Reading behind an array, using freed memory or two threads writing at once give
 no error, only strange behaviour, often much later. Ore has no such undefined behaviour outside `raw { }` blocks: the compiler
@@ -147,7 +242,10 @@ A C program can behave differently on another machine: `long` has another size, 
 
 *Take C* for existing C code, for systems and small chips Ore does not support, or for control over every instruction.
 
-### Next to Rust
+</details>
+
+<details>
+<summary><b>Next to Rust</b></summary>
 
 Rust is the closest relative: both find memory mistakes and data races when compiling, without a garbage collector. They differ in how, and in what else they check.
 
@@ -158,17 +256,20 @@ Rust is the closest relative: both find memory mistakes and data races when comp
 - **Permissions.** Rust's types say nothing about what a function does to the outside. A library you add may read your files. In Ore
   it cannot unless you approve it, and `main` lists everything the program can do.
 - **One way to write things.** Ore has no traits, macros, closures, operator overloading or async, and works out no types. Programs are
-  about 10% longer and each line can be understood by itself, by a person or by an AI with the 35 KB specification.
+  about 10% longer and each line can be understood by itself, by a person or by an AI with the 40 KB specification.
 - **Parallel work is simpler and more limited.** `parallel` blocks give the same result on any number of cores, with no locks to get wrong.
   But there are no background threads and no channels, so a server for thousands of slow connections is a job for Rust.
 - **Trust in the compiler.** Rust's compiler is built with an older Rust compiler and LLVM. Ore's grows from 226 bytes that you can read.
 - **Building for other machines** needs nothing in Ore. In Rust it needs a download per target, and for some a linker from elsewhere. Rust in turn supports far more
-  systems and platform features, among them phones, small chips and macOS beyond the compute-only target.
+  systems and platform features, among them phones, small chips and macOS on more than one core.
 
 In the ten programs Ore takes 55% of Rust's time, in the eight it was not tuned for 114%: call it level, with exceptions both ways. *Take Rust* for large programs with
 many authors, for anything that needs libraries, for full macOS support and phones, and for encryption that has been reviewed.
 
-### Next to Go
+</details>
+
+<details>
+<summary><b>Next to Go</b></summary>
 
 Go is simple, quick to compile and easy to build for other systems, as Ore is. In the ten programs it takes 2.7 times as long. Go frees memory with a garbage
 collector, which makes writing easier and costs memory and a little time. Go lets data races, ignored errors, unclosed files and forgotten cases pass; Ore refuses
@@ -176,20 +277,28 @@ all four. A web server in Go takes 13 MB where Ore's takes 0.6.
 
 *Take Go* for network services: thousands of connections at once, HTTP/2, databases, and a library that is proven in daily use.
 
-### Next to Java and JavaScript
+</details>
+
+<details>
+<summary><b>Next to Java and JavaScript</b></summary>
 
 Both compile while the program runs, so they need time to start (22 to 37 ms against 0.3) and a runtime of over 100 MB. In long runs
 that matters less. JavaScript lets most mistakes pass: eleven of 17.
 
 *Take them* for web pages, phones, and wherever their frameworks do the work.
 
-### Next to Python
+</details>
+
+<details>
+<summary><b>Next to Python</b></summary>
 
 Python is the shortest to write: the ten programs have a third fewer characters. It is also about 70 times slower than Ore in plain
 code, and finds mistakes only when the line runs. With NumPy or PyTorch the heavy work happens in C, and it is as
 fast as C.
 
 *Take Python* for trying things out, for data analysis, and whenever a library already does what you need.
+
+</details>
 
 ### What nobody should overlook
 
@@ -225,7 +334,8 @@ The same 17 mistakes in every language:
 | Qwen3 1.7B, reading a prompt | 462-471 tokens/s | llama.cpp 290-304 |
 | Qwen3 1.7B, writing | 24 tokens/s | llama.cpp 30 |
 | Web server, a new connection for each request | 58,000/s | nginx 96,000, Go 46,000, JavaScript 20,000 |
-| Encryption (ChaCha20-Poly1305), one core | 870 MB/s | OpenSSL 3,808 |
+| Encryption, one core: ChaCha20-Poly1305 | 870 MB/s | OpenSSL 3,808 |
+| ... AES-128-GCM, for servers without ChaCha20 | 180 MB/s | OpenSSL 14,878 |
 
 Language model, 1.8 million parameters:
 
@@ -240,7 +350,7 @@ Language model, 1.8 million parameters:
 
 | | |
 |---|---|
-| Compiler | 14,500 lines of Ore; 1.6 MB; compiles itself in 0.35 seconds |
+| Compiler | 15,700 lines of Ore; 1.8 MB; compiles itself in under a second |
 | Web server with HTTPS | 105 lines of Ore on top of the library; 164 KB; needs nothing but the Linux kernel |
 | Model server with HTTPS, API and chat page | 356 KB; as a bootable x86 image 416 KB |
 | Bootable "hello" image | 28 KB |
@@ -248,35 +358,65 @@ Language model, 1.8 million parameters:
 
 ## How it is tested
 
+Every pull request runs the first list; `tests/all.py` runs most of it on your machine. The second list needs attack
+collections, models and programs from outside: `tests/nightly.py` runs every night, and for pull requests that change what it tests.
+
+<details>
+<summary><b>All the tests, one by one</b></summary>
+
+**For every pull request**
+
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/run.py` | output and exit status of every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
+| `tests/bytes.py` | arithmetic on bytes in vectors, on every target |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
-| `tests/wasm.py`, `tests/windows.py` | files, arguments and permissions of WebAssembly and Windows programs; what a program may not do it does not import |
-| `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
+| `tests/wasm.py` | files, arguments and permissions of WebAssembly programs; what a program may not do it does not import |
+| `tests/elsewhere.py`, `tests/macos.py` | programs on a real ARM machine, a real Windows machine and a real Mac |
+| `tests/release.py`, `tests/install.py` | the packages to download, and `install.sh` with them on Linux x86-64, Linux ARM64 and a Mac: installing, updating, and releases that are damaged or do not run |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
-| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations), compared with a compiler without it |
-| `tests/floats.py`, `literals.py`, `math64.py`, `json_text.py` | numbers and texts against Python |
+| `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py`, `tests/fuzz_bytes.py`, `tests/fuzz_match.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations, bytes, `match`), compared with a compiler without it |
+| `tests/floats.py`, `tests/literals.py`, `tests/math64.py` | numbers and texts against Python |
 | `tests/lock.py`, `tests/packages.py` | what a program gave up stays closed, checked call by call; changed or greedy packages are refused |
 | `tests/fuzz_parallel.py 1000` | random `parallel` blocks on 1, 2 and 4 cores, many of them wrong on purpose, compared with a one-core model in Python |
 | `tests/io.py` | files, connections, name lookup and the web server against Python on the other end, including forged and broken replies, slow clients, clients that never pause and attempts to leave the directory |
-| `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
-| `tests/bare/boot64.py`, `machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
-| `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
-| `tests/tls/vectors.py` | the cryptography against OpenSSL and, given a copy, the attack collection of Project Wycheproof |
-| `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
-| `tests/tls/hostile.py`, `tlsfuzzer.py` | broken, forged and rude handshakes and records, also from the tlsfuzzer project |
+| `tests/deadlines.py` | time limits: a web request ends in time however slowly the server answers or reads, and a web server lets go of callers who send a byte at a time, also within an encrypted record |
+| `tests/tls/hostile.py` | broken, forged and rude handshakes and records |
+| `tests/tls/rsa.py`, `tests/tls/p384.py`, `tests/tls/x509.py` | signatures and certificates against OpenSSL |
 | `tests/apps/*.py` | the programs in [examples/](examples/README.md), each against servers and clients written in Python |
 | `tests/tls/web.py` | TLS to web servers and the HTTPS client, `GET` and `POST`, against OpenSSL with certificates made for the test |
 | `tests/tls/constant.py` | the steps and addresses of secret operations do not depend on the secrets (Valgrind) |
-| `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
-| `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `tests/docs.py` | compiles every example in the specification |
 | `tests/repo.py` | documentation, tests and Kiro hooks still match the repository |
-| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
+
+**Every night**
+
+| Command | What it does |
+|---|---|
+| `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
+| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
+| `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
+| `tests/tls/vectors.py`, and `tests/tls/rsa.py`, `tests/tls/p384.py` again | the cryptography against OpenSSL and the attack collection of Project Wycheproof |
+| `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
+| `tests/tls/tlsfuzzer.py` | broken and rude handshakes of the tlsfuzzer project |
+| `llm/check_logits.py`, `llm/check_serve.py` | numbers and web API of the model server, also as a bootable image (started by `tests/bare/serve_vm.py`), see [llm/README.md](llm/README.md) |
+| `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
 | `lm/check_grad.py`, `lm/check_infer.py` | the model's loss, gradients and output against a separate implementation |
+| `tests/windows.py` | command lines, names, devices and imports of Windows programs, in Wine |
+| `tests/json_text.py` | JSON against Python |
+
+**By hand**
+
+| Command | What it does |
+|---|---|
+| `tests/ai/run.py` | scores programs written by an AI for 100 tasks |
+| `bench/lang/run.py`, `bench/bugs/run.py`, `bench/http/run.py`, `bench/port/run.py`, `bench/port/wasm.py` | speed, mistakes, web servers and portability next to other languages; `bench/report.py` turns the results into tables and charts |
+| `llm/check_tokens.py` | the tokenizer of the model server against another one |
+
+</details>
 
 Plain `./bootstrap.sh` needs only a shell and basic file tools. The checks above use Python, QEMU,
 Vulkan or a C compiler as measuring instruments; none of them is part of Ore.
@@ -292,21 +432,21 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 ## What it does not do yet
 
-- **The Apple Silicon macOS target is a first step**, not a full port: computation, standard input and output, the clock,
-  random numbers and serial `parallel` work, but files, network and threads do not. There is no target for iPhones, Android
-  or the BSDs. WebAssembly programs run on those systems in a browser or in Node, on one core and without a network.
-- **The optimizer is young.** It is at its best with loops over numbers. Arithmetic on bytes is not turned into vectors, a `match` with many cases is a
-  row of comparisons, and there is much that gcc and LLVM know and it does not.
+- **The Apple Silicon macOS target runs on one core.** Files and TCP work, but `parallel` blocks run their items one after
+  another, there is no kernel permission sandbox, and HTTPS to any web server does not work yet. There is no target for
+  iPhones, Android or the BSDs. WebAssembly programs run on those systems in a browser or in Node, on one core and without a network.
+- **The optimizer is young.** It is at its best with loops over numbers. Byte loops become vectors only if they have no branches, and only on x86-64 and
+  ARM64; a `match` with many cases is a tree of comparisons, not a jump table; and there is much that gcc and LLVM know and it does not.
 - **It cannot call arbitrary C libraries**; Windows DLLs and macOS libSystem are the operating-system interfaces, as the
   Linux system calls are. Whole numbers that grow too large wrap around without an error.
 - **No real GPU has run it.** Kernels were checked with the Khronos validator, a strict interpreter
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.
 - **The encryption has had no outside review.** The tests above are ours. Keep a proven server in front of
-  anything that matters until specialists have looked at it. A program can call ordinary
-  web sites (`use webtls`), but revocation is not checked, only ChaCha20-Poly1305 is offered, and the certificate checks are new.
-- **RISC-V and bootable images were only run in QEMU.** Every pull request runs 179 test programs on a real ARM and a real Windows machine;
-  files, network and speed on ARM and Windows were only tested in QEMU and Wine. The entry point and devices that Firecracker
+  anything that matters until specialists have looked at it; [docs/REVIEW.md](docs/REVIEW.md) is written for them. A program can call ordinary
+  web sites (`use webtls`), but revocation is not checked, the only key exchange is X25519, AES is slow (it uses no AES instructions of the processor), and AES and the certificate checks are new.
+- **RISC-V and bootable images were only run in QEMU.** Every pull request runs about 190 test programs on a real ARM and a real Windows machine, and on an Apple Silicon Mac;
+  on ARM and Windows that includes web requests with time limits; files, servers, encryption and speed there were only tested in QEMU and Wine. The entry point and devices that Firecracker
   uses were tested in QEMU, as Firecracker documents them, but not in Firecracker itself; the machine this was
   written on cannot start one. On ARM, Firecracker wants another image format. AVX-512 and AMX images could not be tried either.
 - **Bootable images are simple.** One fixed IPv4 address, TCP only, 64 connections, disks read only, no name lookup.
@@ -328,5 +468,18 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 `boot/` seed, assembler and small compiler · `compiler/` the compiler, in Ore · `lib/` runtime and
 libraries, in Ore · `lm/` the small language model and its training · `llm/` server for open models · `bench/` [benchmarks](bench/README.md) against other languages · `tests/` ·
+`examples/` [whole programs](examples/README.md) · `docs/` the specification ·
 `tools/ore` build script, `tools/wasm.mjs` runs WebAssembly programs in Node or a browser ·
 [`CLAUDE.md`](CLAUDE.md) guide for an AI that works on this repository
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to make a change. Please report security problems privately, as
+[SECURITY.md](SECURITY.md) describes.
+
+## License
+
+Ore is licensed under the [Apache License 2.0 with the LLVM exception](LICENSE). Parts of Ore's runtime and libraries are
+compiled into every program; the exception lets you ship your programs without carrying Ore's license and notices with them.
+The table in `lib/unicode.ore`, which only programs with `use unicode` contain, comes from Unicode and has
+[its own notice](NOTICE).

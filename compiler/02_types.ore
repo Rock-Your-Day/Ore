@@ -43,6 +43,7 @@ global OSV: i64;           // 0 linux, 1 bare, 2 wasi, 3 windows, 4 macos
 global VLV: i64;           // f32 lanes in vf32
 fn sse() -> bool { return (ARCHV == 0) && (VLV == 4); }       // x86-64 with nothing but what all of them have
 global AMXV: i64;
+const MAC_NIMP: i64 = 28;        // macOS: functions of libSystem that a program may import, see 12_darwin
 const MAC_HDR: i64 = 4096;       // macOS: header bytes before the code
 const MAC_PAGE: i64 = 16384;      // macOS on ARM64 uses pages of 16 KB
 global MAC_HEADER: [u8: 64];      // macOS: the source/payload sizes tools/ore puts in front of the source

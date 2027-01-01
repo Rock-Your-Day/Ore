@@ -22,12 +22,14 @@ fn main() -> i64 uses write {
     var v: vf32 = vrotl(vxor(vaddi(a, b), a), 7);
     v = vaddi(vrotl(v, 16), vrotl(vxor(v, b), 31));
     v = vxor(vrotl(v, 1), v);
+    v = vxor(vand(v, vrotl(a, 9)), vand(b, v));
     vstore(v, flat(A), k * VL);
     for i in 0..VL {
       let p: i64 = bits(a_of(a, i)); let q: i64 = bits(a_of(b, i));
       var w: i64 = turn((p + q) ^ p, 7);
       w = turn(w, 16) + turn(w ^ q, 31);
       w = turn(w, 1) ^ (w & 0xffffffff);
+      w = ((w & turn(p, 9)) ^ (q & w)) & 0xffffffff;
       if (bits(A[(k * VL) + i]) & 0xffffffff) != w { bad = bad + 1; }
       h = (h * 31) + w;
     }
@@ -40,4 +42,4 @@ fn a_of(v: vf32, i: i64) -> f32 { vstore(v, flat(T), 0); return T[i]; }
 fn turn(x: i64, n: i64) -> i64 { let y: i64 = x & 0xffffffff; return ((y << n) | (y >> (32 - n))) & 0xffffffff; }
 //= 0
 //= -2 3
-//= 0 -7309706249606580593
+//= 0 -4536132925796933866

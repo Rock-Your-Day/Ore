@@ -1,0 +1,24 @@
+//@tests/net/deadlines.ore
+// One request that must be over in time: deadlines MS HOST PORT PIN|- [SIZE]      with SIZE it sends a body of so many bytes
+//                                        deadlines MS HOST PORT name             asks that name server for a name
+use io, text, net, http, http_client;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let ms: i64 = int_or(arg(r, 1), 0);
+    let host: [u8]@r = arg(r, 2);
+    let port: i64 = int_or(arg(r, 3), 0);
+    let pin: [u8]@r = arg(r, 4);
+    let start: i64 = clock();
+    var x: HttpResponse@r = HttpResponse(0, 0, "", "");
+    if equal(pin, "name") { if (port > 0) && (port < 65536) { x = HttpResponse(resolve_at_until(parse_ip(host) & 4294967295, port, "example.test", clock() + (ms * 1000000)), 0, "", ""); } }
+    else if arg_count() == 6 {
+      let body: [u8]@r = new(r, [u8], max(int_or(arg(r, 5), 0), 0));
+      if equal(pin, "-") { x = http_request(r, "POST", host, port, "/", "", body, ms, 1000000); }
+      else { x = http_client_send(r, "POST", host, port, "/", "", body, pin, http_open_pinned, true, ms, 1000000); }
+    }
+    else if equal(pin, "-") { x = http_get(r, host, port, "/", ms, 1000000); }
+    else { x = https_get_pinned(r, host, port, "/", pin, ms, 1000000); }
+    print_int(x.error); print(" "); print_int(x.status); print(" "); print_int(len(x.body)); print(" "); print_int((clock() - start) / 1000000); print("\n");
+  }
+  return 0;
+}
