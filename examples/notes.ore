@@ -1,0 +1,193 @@
+//@examples/notes.ore
+// A small web API that keeps notes in a file.
+//   tools/ore build -o notes examples/notes.ore
+//   openssl rand -hex 24 > token && mkdir -m 700 data && ./notes 8080 data token
+// Every request needs "Authorization: Bearer TOKEN"; TOKEN is the first line of the token file, 16 characters or more.
+// Listens on this machine only.
+//   GET    /notes      200 {"notes":[{"id":1,"text":"..."}]}
+//   POST   /notes      201 {"id":1,"text":"..."}       send {"text":"..."} as application/json
+//   GET    /notes/1    200 {"id":1,"text":"..."}
+//   DELETE /notes/1    200 {"deleted":1}
+// Otherwise {"error":"..."} with 400, 401, 404, 405, 413 (a note over 4000 bytes, or 1000 notes kept already) or 500.
+// The notes are in DIRECTORY/notes.json, replaced in one step on every change: after a crash the file is the old one
+// or the new one. It is written with mode 644, so give the directory mode 700. One server per directory: it answers
+// one connection at a time, so two changes never overlap. Linux only.
+use io, net, text, json, http, crypto, lock;
+const NOTE_LIMIT: i64 = 4000;
+const NOTES_LIMIT: i64 = 1000;
+const STORE_LIMIT: i64 = 33554432;
+struct Note@r { id: i64, text: [u8]@r }
+struct Store@r { good: bool, next: i64, notes: list [Note@r]@r }
+struct App@r { file: [u8]@r, token: [u8]@r }
+// The notes in the file. No file: no notes yet. Anything else that is not a store as written here is not good,
+// and is then never written over.
+fn load[p](r: region, path: [u8]@p) -> Store@r uses file {
+  let notes: list [Note@r]@r = new(r, list [Note@r]);
+  let f: own stream = open_read(path);
+  var error: i64 = 0; var size: i64 = 0; var got: i64 = 0;
+  var data: [u8]@r = new(r, [u8], 0);
+  borrow s: stream@b = f {
+    error = stream_error(s);
+    if error == 0 { size = file_size(s); }
+    if (error == 0) && ((size > 0) && (size <= STORE_LIMIT)) { data = new(r, [u8], size); got = recv_all(s, data); }
+  }
+  drop(f);
+  if error == -2 { return Store(true, 1, notes); }
+  if (error != 0) || ((size <= 0) || (got != size)) { return Store(false, 0, notes); }
+  match parse_json(r, data) {
+    None { return Store(false, 0, notes); }
+    Some(all) {
+      let next: i64 = i64(number_of(field(all, "next"), 0.0));
+      match field(all, "notes") {
+        Array(items) {
+          for i in 0..len(items) {
+            let id: i64 = i64(number_of(field(items[i], "id"), 0.0));
+            let text: [u8]@r = text_of(field(items[i], "text"));
+            if ((id < 1) || (id >= next)) || (len(text) == 0) { return Store(false, 0, notes); }
+            push(notes, Note(id, text));
+          }
+          return Store(next >= 1, next, notes);
+        }
+        else { return Store(false, 0, notes); }
+      }
+    }
+  }
+}
+fn add_note[l, n](out: list [u8]@l, note: Note@n) {
+  append(out, "{\"id\":"); add_int(out, note.id); append(out, ",\"text\":"); add_quoted(out, note.text); push(out, '}');
+}
+fn add_notes[l, n](out: list [u8]@l, notes: [Note@n]@n) {
+  append(out, "\"notes\":[");
+  for i in 0..len(notes) { if i > 0 { push(out, ','); } add_note(out, notes[i]); }
+  push(out, ']');
+}
+fn save[p, n](path: [u8]@p, next: i64, notes: [Note@n]@n) -> bool uses file {
+  region r {
+    let out: list [u8]@r = new(r, list [u8]);
+    append(out, "{\"next\":"); add_int(out, next); push(out, ',');
+    add_notes(out, notes);
+    push(out, '}');
+    return save_file(path, flat(out)) == 0;
+  }
+}
+fn reply[s, b](r: region, to: stream@s, status: i64, body: [u8]@b, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, status, "application/json", body, keep);
+  return send_all(to, o) == 0;
+}
+fn refuse[s, b](r: region, to: stream@s, status: i64, what: [u8]@b, keep: bool) -> bool {
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, "{\"error\":"); add_quoted(body, what); push(body, '}');
+  return reply(r, to, status, flat(body), keep);
+}
+// Compared in a time that does not depend on how much of the token is right.
+fn allowed[h, t](head: [u8]@h, token: [u8]@t) -> bool {
+  let given: [u8]@h = header(head, "authorization");
+  if !starts(given, "Bearer ") || (len(given) != (len(token) + 7)) { return false; }
+  return same_secret(part(given, 7, len(given)), token);
+}
+// 0 for /notes, the number for /notes/NUMBER, -1 for anything else
+fn note_id[p](path: [u8]@p) -> i64 {
+  if equal(path, "/notes") { return 0; }
+  if !starts(path, "/notes/") || ((len(path) < 8) || (len(path) > 19)) { return -1; }
+  var n: i64 = 0;
+  for i in 7..len(path) {
+    if !is_digit(path[i]) { return -1; }
+    n = (n * 10) + (path[i] - '0');
+  }
+  if n == 0 { return -1; }
+  return n;
+}
+fn create[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
+  if !same_word(part(header(q.head, "content-type"), 0, 16), "application/json") { return refuse(r, to, 400, "send application/json", q.keep); }
+  var text: [u8]@r = "";
+  match parse_json(r, copied(r, q.body)) {
+    None { return refuse(r, to, 400, "not JSON", q.keep); }
+    Some(given) { text = text_of(field(given, "text")); }
+  }
+  if len(text) == 0 { return refuse(r, to, 400, "a note needs a text", q.keep); }
+  if len(text) > NOTE_LIMIT { return refuse(r, to, 413, "the note is too long", q.keep); }
+  let store: Store@r = load(r, app.file);
+  if !store.good { return refuse(r, to, 500, "the notes file is damaged", q.keep); }
+  if len(store.notes) >= NOTES_LIMIT { return refuse(r, to, 413, "there are too many notes", q.keep); }
+  let note: Note@r = Note(store.next, text);
+  push(store.notes, note);
+  if !save(app.file, store.next + 1, flat(store.notes)) { return refuse(r, to, 500, "cannot write the notes file", q.keep); }
+  let body: list [u8]@r = new(r, list [u8]);
+  add_note(body, note);
+  return reply(r, to, 201, flat(body), q.keep);
+}
+fn answer[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
+  if !allowed(q.head, app.token) { return refuse(r, to, 401, "no or wrong token", q.keep); }
+  let id: i64 = note_id(q.path);
+  if id < 0 { return refuse(r, to, 404, "no such thing", q.keep); }
+  if equal(q.method, "POST") && (id == 0) { return create(r, to, q, app); }
+  let read: bool = equal(q.method, "GET");
+  if !read && !(equal(q.method, "DELETE") && (id > 0)) { return refuse(r, to, 405, "not possible here", q.keep); }
+  let store: Store@r = load(r, app.file);
+  if !store.good { return refuse(r, to, 500, "the notes file is damaged", q.keep); }
+  let notes: [Note@r]@r = flat(store.notes);
+  let body: list [u8]@r = new(r, list [u8]);
+  if id == 0 {
+    push(body, '{'); add_notes(body, notes); push(body, '}');
+    return reply(r, to, 200, flat(body), q.keep);
+  }
+  let others: list [Note@r]@r = new(r, list [Note@r]);
+  var found: i64 = -1;
+  for i in 0..len(notes) { if notes[i].id == id { found = i; } else { push(others, notes[i]); } }
+  if found < 0 { return refuse(r, to, 404, "no such note", q.keep); }
+  if read { add_note(body, notes[found]); }
+  else {
+    if !save(app.file, store.next, flat(others)) { return refuse(r, to, 500, "cannot write the notes file", q.keep); }
+    append(body, "{\"deleted\":"); add_int(body, id); push(body, '}');
+  }
+  return reply(r, to, 200, flat(body), q.keep);
+}
+// One connection at a time: a client has 5 seconds for a request, and one that is idle is dropped when others wait.
+fn serve[s, a](door: stream@s, app: App@a) uses net, file, clock {
+  while true {
+    let c: own stream = accept(door, 5000);
+    borrow p: stream@q = c {
+      serve_requests(p, 32768, 5, app, answer);
+      let _: i64 = finish(p, 1000);
+    }
+    drop(c);
+  }
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 4 { log("usage: notes PORT DIRECTORY TOKEN_FILE\n"); return 2; }
+    let port: i64 = int_or(arg(r, 1), -1);
+    if (port < 0) || (port > 65535) { log("bad port\n"); return 2; }
+    let dir: [u8]@r = arg(r, 2);
+    let buf: [u8]@r = new(r, [u8], 4096);
+    let f: own stream = open_read(arg(r, 3));
+    var got: i64 = 0;
+    borrow s: stream@b = f { got = recv_all(s, buf); }
+    drop(f);
+    var end: i64 = find_byte(sub(buf, 0, max(got, 0)), '\n', 0);
+    if end < 0 { end = max(got, 0); }
+    let token: [u8]@r = trim(sub(buf, 0, end));
+    var usable: bool = (len(token) >= 16) && (len(token) <= 512);
+    for i in 0..len(token) { if (token[i] <= ' ') || (token[i] > 126) { usable = false; } }
+    if !usable { log("the token file must start with a line of 16 to 512 characters without spaces\n"); return 2; }
+    let path: list [u8]@r = new(r, list [u8]);
+    append(path, dir); append(path, "/notes.json");
+    let app: App@r = App(flat(path), token);
+    let l: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow s: stream@b = l {
+      bad = stream_error(s);
+      if bad == 0 {
+        // from here on only files below the directory can be opened, and no other connection made or port used
+        if limit_files(dir, dir) != 0 { log("note: this system cannot limit the program to the directory\n"); }
+        let _: i64 = limit_ports("", "");
+        print("notes on http://127.0.0.1:"); print_int(local_port(s)); print("/notes\n");
+        serve(s, app);
+      }
+    }
+    drop(l);
+    log("cannot listen: error "); log_int(bad); log("\n");
+    return 1;
+  }
+}

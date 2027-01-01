@@ -9,6 +9,7 @@ Each file is one whole program. The first lines of each say how to call it.
 | [fetch.ore](fetch.ore) | fetches a page and prints the reply; HTTPS only from a server whose key you know | `tests/io.py`, `tests/tls/hostile.py` |
 | [get.ore](get.ore) | fetches a page from any web server over HTTPS | by hand; the library calls it makes are tested by `tests/tls/web.py` |
 | [sites.ore](sites.ore) | checks a list of web sites and says what is wrong with those that fail | `tests/apps/sites.py` |
+| [notes.ore](notes.ore) | a small web API that keeps notes in a file, behind a token | `tests/apps/notes.py` |
 
 ## Building them
 
@@ -44,3 +45,20 @@ ok    200     184 ms  docs.python.org/3/
 
 A line per site, in the order of the file; exit code 0 if all answered with a status below 400, 1 if not, 2 if nothing
 could be checked. It suits a scheduled job: `./sites sites.txt || notify`.
+
+## Notes service
+
+```
+openssl rand -hex 24 > token && mkdir -m 700 data && ./notes 8080 data token
+curl -H "Authorization: Bearer $(cat token)" -H "Content-Type: application/json" -d '{"text":"buy milk"}' http://127.0.0.1:8080/notes
+curl -H "Authorization: Bearer $(cat token)" http://127.0.0.1:8080/notes
+curl -H "Authorization: Bearer $(cat token)" -X DELETE http://127.0.0.1:8080/notes/1
+```
+
+- Every request needs the token. The server listens on this machine only and speaks plain HTTP: to reach it from elsewhere,
+  put a TLS server in front of it.
+- `data/notes.json` is replaced in one step on every change, and a file that the program cannot read as its own is never
+  written over.
+- It answers one connection at a time, and reads and writes the whole file for each request. That suits up to the 1000
+  notes it accepts, and one person; it is not a database.
+- After it has started it can open files only in `data` and can make no connection (where Linux can enforce that).
