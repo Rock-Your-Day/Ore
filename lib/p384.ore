@@ -1,0 +1,243 @@
+//@lib/p384.ore
+// ECDSA signature verification on the curve P-384 (FIPS 186-4). Only verification: every number here is public,
+// so nothing has to take the same time for every input. Do not use this for signing or key agreement.
+//
+//   p384_verify(public, hash, signature)   // public: 97 bytes, 4 x y; hash: 32 or 48 bytes; signature: r s, 96 bytes
+//
+// Numbers are 12 limbs of 32 bits, lowest first; products are reduced in Montgomery's way.
+const P384_M32: i64 = 4294967295;
+// the prime of the field, the order of the group, the constant b and the point G
+global P384_P: [i64: 12] = [0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff,
+  0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
+global P384_N: [i64: 12] = [0xccc52973, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81,
+  0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
+global P384_B: [i64: 12] = [0xd3ec2aef, 0x2a85c8ed, 0x8a2ed19d, 0xc656398d, 0x5013875a, 0x0314088f,
+  0xfe814112, 0x181d9c6e, 0xe3f82d19, 0x988e056b, 0xe23ee7e4, 0xb3312fa7];
+global P384_GX: [i64: 12] = [0x72760ab7, 0x3a545e38, 0xbf55296c, 0x5502f25d, 0x82542a38, 0x59f741e0,
+  0x8ba79b98, 0x6e1d3b62, 0xf320ad74, 0x8eb1c71e, 0xbe8b0537, 0xaa87ca22];
+global P384_GY: [i64: 12] = [0x90ea0e5f, 0x7a431d7c, 0x1d7e819d, 0x0a60b1ce, 0xb5f0b8c0, 0xe9da3113,
+  0x289a147c, 0xf8f41dbd, 0x9292dc29, 0x5d9e98bf, 0x96262c6f, 0x3617de4a];
+
+fn p384_same[a, b](a: [i64]@a, b: [i64]@b) -> bool {
+  var x: i64 = 0;
+  for i in 0..12 { x = x | (a[i] ^ b[i]); }
+  return x == 0;
+}
+// a modulus: m, -1/m[0] modulo 2^32, and 2^768 modulo m
+struct P384Mod@r { m: [i64]@r, inv: i64, rr: [i64]@r }
+fn p384_at_least[a, b](a: [i64]@a, b: [i64]@b) -> bool {
+  var i: i64 = 11;
+  while i >= 0 {
+    if a[i] > b[i] { return true; }
+    if a[i] < b[i] { return false; }
+    i = i - 1;
+  }
+  return true;
+}
+fn p384_is_zero[a](a: [i64]@a) -> bool {
+  var x: i64 = 0;
+  for i in 0..12 { x = x | a[i]; }
+  return x == 0;
+}
+// a = a - b; the borrow is dropped
+fn p384_take[a, b](a: [i64]@a, b: [i64]@b) {
+  var br: i64 = 0;
+  for i in 0..12 {
+    let d: i64 = (a[i] - b[i]) - br;
+    a[i] = d & P384_M32;
+    br = 0; if d < 0 { br = 1; }
+  }
+}
+// o = a + b modulo m, for a and b below m; o may be a or b
+fn p384_add[o, a, b, m](o: [i64]@o, a: [i64]@a, b: [i64]@b, mo: P384Mod@m) {
+  var c: i64 = 0;
+  for i in 0..12 { let s: i64 = (a[i] + b[i]) + c; o[i] = s & P384_M32; c = s >> 32; }
+  if (c != 0) || p384_at_least(o, mo.m) { p384_take(o, mo.m); }
+}
+fn p384_sub[o, a, b, m](o: [i64]@o, a: [i64]@a, b: [i64]@b, mo: P384Mod@m) {
+  var br: i64 = 0;
+  for i in 0..12 { let d: i64 = (a[i] - b[i]) - br; o[i] = d & P384_M32; br = 0; if d < 0 { br = 1; } }
+  if br != 0 {
+    var c: i64 = 0;
+    for i in 0..12 { let s: i64 = (o[i] + mo.m[i]) + c; o[i] = s & P384_M32; c = s >> 32; }
+  }
+}
+// o = a * b / 2^384 modulo m; o may be a or b
+fn p384_mul[o, a, b, m](o: [i64]@o, a: [i64]@a, b: [i64]@b, mo: P384Mod@m) {
+  region r {
+    let t: [i64]@r = new(r, [i64], 14);
+    for i in 0..12 {
+      let bi: i64 = b[i];
+      var c: i64 = 0;
+      // (2^32 - 1)^2 + 2 (2^32 - 1) is 2^64 - 1: the sum fits, read as a number without a sign
+      for j in 0..12 { let v: i64 = ((a[j] * bi) + t[j]) + c; t[j] = v & P384_M32; c = lshr(v, 32); }
+      let top: i64 = t[12] + c; t[12] = top & P384_M32; t[13] = lshr(top, 32);
+      let f: i64 = (t[0] * mo.inv) & P384_M32;
+      c = lshr((f * mo.m[0]) + t[0], 32);
+      for j in 1..12 { let v: i64 = ((f * mo.m[j]) + t[j]) + c; t[j - 1] = v & P384_M32; c = lshr(v, 32); }
+      let last: i64 = t[12] + c; t[11] = last & P384_M32; t[12] = t[13] + lshr(last, 32);
+    }
+    if (t[12] != 0) || p384_at_least(sub(t, 0, 12), mo.m) { p384_take(sub(t, 0, 12), mo.m); }
+    copy(o, sub(t, 0, 12));
+  }
+}
+fn p384_mod[s](r: region, m: [i64]@s) -> P384Mod@r {
+  let mm: [i64]@r = new(r, [i64], 12);
+  copy(mm, m);
+  // Newton's steps double the number of right bits of 1/m[0]
+  var x: i64 = 1;
+  for i in 0..6 { x = (x * (2 - (mm[0] * x))) & P384_M32; }
+  let rr: [i64]@r = new(r, [i64], 12);
+  rr[0] = 1;
+  let mo: P384Mod@r = P384Mod(mm, (0 - x) & P384_M32, rr);
+  for i in 0..768 { p384_add(rr, rr, rr, mo); }
+  return mo;
+}
+// into Montgomery's form and back
+fn p384_in[o, a, m](o: [i64]@o, a: [i64]@a, mo: P384Mod@m) { p384_mul(o, a, mo.rr, mo); }
+fn p384_out[o, a, m](o: [i64]@o, a: [i64]@a, mo: P384Mod@m) {
+  region r { let one: [i64]@r = new(r, [i64], 12); one[0] = 1; p384_mul(o, a, one, mo); }
+}
+// o = 1 / a modulo the prime m, all in Montgomery's form (Fermat: a^(m - 2))
+fn p384_invert[o, a, m](o: [i64]@o, a: [i64]@a, mo: P384Mod@m) {
+  region r {
+    let e: [i64]@r = new(r, [i64], 12); let x: [i64]@r = new(r, [i64], 12); let base: [i64]@r = new(r, [i64], 12);
+    copy(e, mo.m); e[0] = e[0] - 2;                  // both moduli end in bits far above 1
+    copy(base, a);
+    let one: [i64]@r = new(r, [i64], 12); one[0] = 1;
+    p384_in(x, one, mo);
+    var i: i64 = 383;
+    while i >= 0 {
+      p384_mul(x, x, x, mo);
+      if ((e[i / 32] >> (i & 31)) & 1) != 0 { p384_mul(x, x, base, mo); }
+      i = i - 1;
+    }
+    copy(o, x);
+  }
+}
+fn p384_read[o, b](o: [i64]@o, b: [u8]@b) requires (len(b) <= 48) {
+  for i in 0..12 { o[i] = 0; }
+  for i in 0..len(b) { let k: i64 = (len(b) - 1) - i; o[k / 4] = o[k / 4] | (b[i] << ((k & 3) * 8)); }
+}
+// A point is X, Y, Z in Montgomery's form, 36 limbs: x = X / Z^2, y = Y / Z^3; Z = 0 is the point at infinity.
+fn p384_double[o, a, m](o: [i64]@o, a: [i64]@a, mo: P384Mod@m) {
+  region r {
+    let delta: [i64]@r = new(r, [i64], 12); let gamma: [i64]@r = new(r, [i64], 12); let beta: [i64]@r = new(r, [i64], 12);
+    let alpha: [i64]@r = new(r, [i64], 12); let t: [i64]@r = new(r, [i64], 12); let u: [i64]@r = new(r, [i64], 12);
+    let x: [i64]@r = new(r, [i64], 12); let y: [i64]@r = new(r, [i64], 12); let z: [i64]@r = new(r, [i64], 12);
+    let x1: [i64]@a = sub(a, 0, 12); let y1: [i64]@a = sub(a, 12, 12); let z1: [i64]@a = sub(a, 24, 12);
+    p384_mul(delta, z1, z1, mo);
+    p384_mul(gamma, y1, y1, mo);
+    p384_mul(beta, x1, gamma, mo);
+    p384_sub(t, x1, delta, mo); p384_add(u, x1, delta, mo); p384_mul(t, t, u, mo);
+    p384_add(alpha, t, t, mo); p384_add(alpha, alpha, t, mo);
+    p384_add(z, y1, z1, mo); p384_mul(z, z, z, mo); p384_sub(z, z, gamma, mo); p384_sub(z, z, delta, mo);
+    p384_add(beta, beta, beta, mo); p384_add(beta, beta, beta, mo);       // 4 beta
+    p384_mul(x, alpha, alpha, mo); p384_sub(x, x, beta, mo); p384_sub(x, x, beta, mo);
+    p384_sub(t, beta, x, mo); p384_mul(y, alpha, t, mo);
+    p384_mul(u, gamma, gamma, mo);
+    for i in 0..3 { p384_add(u, u, u, mo); }                               // 8 gamma^2
+    p384_sub(y, y, u, mo);
+    copy(sub(o, 0, 12), x); copy(sub(o, 12, 12), y); copy(sub(o, 24, 12), z);
+  }
+}
+// o = a + b; o may be a
+fn p384_plus[o, a, b, m](o: [i64]@o, a: [i64]@a, b: [i64]@b, mo: P384Mod@m) {
+  if p384_is_zero(sub(a, 24, 12)) { copy(o, b); return; }
+  if p384_is_zero(sub(b, 24, 12)) { copy(o, a); return; }
+  region r {
+    let z1z1: [i64]@r = new(r, [i64], 12); let z2z2: [i64]@r = new(r, [i64], 12);
+    let u1: [i64]@r = new(r, [i64], 12); let u2: [i64]@r = new(r, [i64], 12);
+    let s1: [i64]@r = new(r, [i64], 12); let s2: [i64]@r = new(r, [i64], 12);
+    let h: [i64]@r = new(r, [i64], 12); let w: [i64]@r = new(r, [i64], 12);
+    p384_mul(z1z1, sub(a, 24, 12), sub(a, 24, 12), mo);
+    p384_mul(z2z2, sub(b, 24, 12), sub(b, 24, 12), mo);
+    p384_mul(u1, sub(a, 0, 12), z2z2, mo);
+    p384_mul(u2, sub(b, 0, 12), z1z1, mo);
+    p384_mul(s1, sub(a, 12, 12), sub(b, 24, 12), mo); p384_mul(s1, s1, z2z2, mo);
+    p384_mul(s2, sub(b, 12, 12), sub(a, 24, 12), mo); p384_mul(s2, s2, z1z1, mo);
+    p384_sub(h, u2, u1, mo);
+    p384_sub(w, s2, s1, mo);
+    if p384_is_zero(h) {
+      // the same x: the same point, or one and its negative
+      if p384_is_zero(w) { p384_double(o, a, mo); } else { for i in 0..36 { o[i] = 0; } }
+      return;
+    }
+    p384_add(w, w, w, mo);
+    let i2: [i64]@r = new(r, [i64], 12); let j: [i64]@r = new(r, [i64], 12); let v: [i64]@r = new(r, [i64], 12);
+    let x: [i64]@r = new(r, [i64], 12); let y: [i64]@r = new(r, [i64], 12); let z: [i64]@r = new(r, [i64], 12);
+    let t: [i64]@r = new(r, [i64], 12);
+    p384_add(i2, h, h, mo); p384_mul(i2, i2, i2, mo);
+    p384_mul(j, h, i2, mo);
+    p384_mul(v, u1, i2, mo);
+    p384_mul(x, w, w, mo); p384_sub(x, x, j, mo); p384_sub(x, x, v, mo); p384_sub(x, x, v, mo);
+    p384_sub(t, v, x, mo); p384_mul(y, w, t, mo);
+    p384_mul(t, s1, j, mo); p384_sub(y, y, t, mo); p384_sub(y, y, t, mo);
+    p384_add(z, sub(a, 24, 12), sub(b, 24, 12), mo); p384_mul(z, z, z, mo);
+    p384_sub(z, z, z1z1, mo); p384_sub(z, z, z2z2, mo); p384_mul(z, z, h, mo);
+    copy(sub(o, 0, 12), x); copy(sub(o, 12, 12), y); copy(sub(o, 24, 12), z);
+  }
+}
+// Whether (x, y), 48 bytes each, is a point of the curve; if so it is left in o.
+fn p384_point[o, b, m](o: [i64]@o, public: [u8]@b, mo: P384Mod@m) -> bool {
+  region r {
+    let x: [i64]@r = new(r, [i64], 12); let y: [i64]@r = new(r, [i64], 12);
+    p384_read(x, sub(public, 1, 48)); p384_read(y, sub(public, 49, 48));
+    if p384_at_least(x, mo.m) || p384_at_least(y, mo.m) { return false; }
+    p384_in(sub(o, 0, 12), x, mo); p384_in(sub(o, 12, 12), y, mo);
+    let one: [i64]@r = new(r, [i64], 12); one[0] = 1;
+    p384_in(sub(o, 24, 12), one, mo);
+    // y^2 = x^3 - 3 x + b
+    let left: [i64]@r = new(r, [i64], 12); let right: [i64]@r = new(r, [i64], 12); let t: [i64]@r = new(r, [i64], 12);
+    p384_mul(left, sub(o, 12, 12), sub(o, 12, 12), mo);
+    p384_mul(right, sub(o, 0, 12), sub(o, 0, 12), mo); p384_mul(right, right, sub(o, 0, 12), mo);
+    for i in 0..3 { p384_sub(right, right, sub(o, 0, 12), mo); }
+    p384_in(t, P384_B, mo); p384_add(right, right, t, mo);
+    return p384_same(left, right);
+  }
+}
+fn p384_verify[k, h, s](public: [u8]@k, hash: [u8]@h, sign: [u8]@s) -> bool {
+  if ((len(public) != 97) || (len(sign) != 96)) || (len(hash) > 48) { return false; }
+  if public[0] != 4 { return false; }
+  region w {
+    let f: P384Mod@w = p384_mod(w, P384_P);
+    let n: P384Mod@w = p384_mod(w, P384_N);
+    let q: [i64]@w = new(w, [i64], 36);
+    if !p384_point(q, public, f) { return false; }
+    let r: [i64]@w = new(w, [i64], 12); let s: [i64]@w = new(w, [i64], 12); let e: [i64]@w = new(w, [i64], 12);
+    p384_read(r, sub(sign, 0, 48)); p384_read(s, sub(sign, 48, 48));
+    if p384_is_zero(r) || p384_at_least(r, n.m) { return false; }
+    if p384_is_zero(s) || p384_at_least(s, n.m) { return false; }
+    p384_read(e, hash);
+    if p384_at_least(e, n.m) { p384_take(e, n.m); }
+    // u1 = e / s, u2 = r / s modulo n
+    let inv: [i64]@w = new(w, [i64], 12); let u1: [i64]@w = new(w, [i64], 12); let u2: [i64]@w = new(w, [i64], 12);
+    p384_in(inv, s, n);
+    p384_invert(inv, inv, n);
+    p384_mul(u1, e, inv, n);          // a plain number times one in Montgomery's form gives a plain number
+    p384_mul(u2, r, inv, n);
+    // u1 G + u2 Q, both at once
+    let g: [i64]@w = new(w, [i64], 36); let both: [i64]@w = new(w, [i64], 36); let sum: [i64]@w = new(w, [i64], 36);
+    let one: [i64]@w = new(w, [i64], 12); one[0] = 1;
+    p384_in(sub(g, 0, 12), P384_GX, f); p384_in(sub(g, 12, 12), P384_GY, f); p384_in(sub(g, 24, 12), one, f);
+    p384_plus(both, g, q, f);
+    var i: i64 = 383;
+    while i >= 0 {
+      p384_double(sum, sum, f);
+      let a: i64 = (u1[i / 32] >> (i & 31)) & 1;
+      let b: i64 = (u2[i / 32] >> (i & 31)) & 1;
+      if (a == 1) && (b == 1) { p384_plus(sum, sum, both, f); }
+      else if a == 1 { p384_plus(sum, sum, g, f); }
+      else if b == 1 { p384_plus(sum, sum, q, f); }
+      i = i - 1;
+    }
+    if p384_is_zero(sub(sum, 24, 12)) { return false; }
+    let z: [i64]@w = new(w, [i64], 12); let x: [i64]@w = new(w, [i64], 12);
+    p384_invert(z, sub(sum, 24, 12), f);
+    p384_mul(z, z, z, f);
+    p384_mul(x, sub(sum, 0, 12), z, f);
+    p384_out(x, x, f);
+    if p384_at_least(x, n.m) { p384_take(x, n.m); }
+    return p384_same(x, r);
+  }
+}

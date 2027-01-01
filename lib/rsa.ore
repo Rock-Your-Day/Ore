@@ -1,10 +1,10 @@
 //@lib/rsa.ore
 use crypto;
-// RSA public-key verification for signatures: PKCS #1 v1.5 with SHA-256 and RSA-PSS with SHA-256.
+// RSA public-key verification for signatures: PKCS #1 v1.5 with SHA-256 or SHA-384, and RSA-PSS with SHA-256.
 // The modulus and signature are big-endian bytes. The exponent is an odd number from 3 to
 // 2^31-1, normally 65537. Verification is public arithmetic; no secret is involved.
 //
-//   rsa_pkcs1_sha256(modulus, 65537, signature, sha256_of_message)
+//   rsa_pkcs1_sha256(modulus, 65537, signature, sha256_of_message)     // rsa_pkcs1_sha384 likewise
 //   rsa_pss_sha256(modulus, 65537, signature, message, 32)    // 32 bytes of salt
 //
 // The caller decides which modulus sizes it accepts; use at least 2048 bits for a new system.
@@ -136,22 +136,28 @@ fn rsa_mgf1[s, o](seed: [u8]@s, out: [u8]@o) {
     }
   }
 }
-// PKCS #1 v1.5 with a SHA-256 digest: signature^e mod n must be 00 01 FF.. 00 DigestInfo.
-fn rsa_pkcs1_sha256[n, s, h](n: [u8]@n, e: i64, sig: [u8]@s, hash: [u8]@h) -> bool {
-  if len(hash) != 32 { return false; }
+global RSA_DIGEST_INFO_384: [u8: 19] = [48, 65, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 2, 5, 0, 4, 48];
+// PKCS #1 v1.5: signature^e mod n must be 00 01 FF.. 00, then exactly the DigestInfo and the hash. Nothing is
+// parsed out of the signature: it is compared, so there is no room for bytes that somebody could choose.
+fn rsa_pkcs1[n, s, i, h](n: [u8]@n, e: i64, sig: [u8]@s, info: [u8]@i, hash: [u8]@h) -> bool {
   if !rsa_ok(n, e, sig) { return false; }
+  let tail: i64 = len(info) + len(hash);
+  if len(n) < (tail + 11) { return false; }              // at least 8 bytes of FF
   region r {
     let em: [u8]@r = new(r, [u8], len(n));
     if !rsa_mod_exp(em, n, e, sig) { return false; }
-    if (em[0] != 0) || (em[1] != 1) { return false; }
-    var i: i64 = 2;
-    while (i < len(em)) && (em[i] == 255) { i = i + 1; }
-    if (i < 10) || (i >= len(em)) || (em[i] != 0) { return false; }  // at least 8 bytes of FF
-    i = i + 1;
-    if (len(em) - i) != 51 { return false; }
-    if !same_secret(sub(em, i, 19), flat(RSA_DIGEST_INFO)) { return false; }
-    return same_secret(sub(em, i + 19, 32), hash);
+    let zero: i64 = (len(n) - tail) - 1;
+    if (em[0] != 0) || (em[1] != 1) || (em[zero] != 0) { return false; }
+    for i in 2..zero { if em[i] != 255 { return false; } }
+    if !equal(sub(em, zero + 1, len(info)), info) { return false; }
+    return equal(sub(em, (zero + 1) + len(info), len(hash)), hash);
   }
+}
+fn rsa_pkcs1_sha256[n, s, h](n: [u8]@n, e: i64, sig: [u8]@s, hash: [u8]@h) -> bool {
+  return (len(hash) == 32) && rsa_pkcs1(n, e, sig, flat(RSA_DIGEST_INFO), hash);
+}
+fn rsa_pkcs1_sha384[n, s, h](n: [u8]@n, e: i64, sig: [u8]@s, hash: [u8]@h) -> bool {
+  return (len(hash) == 48) && rsa_pkcs1(n, e, sig, flat(RSA_DIGEST_INFO_384), hash);
 }
 // RSASSA-PSS with SHA-256, MGF1-SHA-256 and the given salt length (32 for TLS 1.3).
 fn rsa_pss_sha256[n, s, m](n: [u8]@n, e: i64, sig: [u8]@s, message: [u8]@m, salt_len: i64) -> bool {
