@@ -2,6 +2,7 @@
 
 Ore is new. Its safety guarantees, encryption and certificate checks have had **no outside review**. Do not rely on them for
 anything that matters yet.
+If you review such things for a living, [docs/REVIEW.md](docs/REVIEW.md) says what there is, what was tested, and where to look first.
 
 ## Reporting a problem
 

@@ -441,7 +441,7 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.
 - **The encryption has had no outside review.** The tests above are ours. Keep a proven server in front of
-  anything that matters until specialists have looked at it. A program can call ordinary
+  anything that matters until specialists have looked at it; [docs/REVIEW.md](docs/REVIEW.md) is written for them. A program can call ordinary
   web sites (`use webtls`), but revocation is not checked, the only key exchange is X25519, AES is slow (it uses no AES instructions of the processor), and AES and the certificate checks are new.
 - **RISC-V and bootable images were only run in QEMU.** Every pull request runs about 190 test programs on a real ARM and a real Windows machine, and on an Apple Silicon Mac;
   files, network and speed on ARM and Windows were only tested in QEMU and Wine. The entry point and devices that Firecracker
