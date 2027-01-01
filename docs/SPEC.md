@@ -291,7 +291,7 @@ fn percent(x: i64, all: i64) -> i64
 }
 ```
 
-Permissions: `read` (standard input, arguments), `write` (standard output), `file` (open, change or delete
+Permissions: `read` (standard input, arguments, environment variables), `write` (standard output), `file` (open, change or delete
 files), `net` (connections), `clock`, `sys` (any system call). A function must list every permission that it or
 anything it calls needs, so its first line shows all it can do. Using a stream that someone else
 opened needs no permission: the stream parameter shows it. `log(text)` (error output), `assert(condition)`
@@ -435,6 +435,7 @@ fn server() uses net, clock {
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
 | `list_dir(r, path)` | `Dir@r`: the names in a folder, see below |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
+| `env(r, name)` | `Option[[u8]@r]@r`: an environment variable, see below |
 `list_dir(r, path)` needs `file` and gives a `Dir@r` with `error` and `entries`. Each entry has a `name` and a `kind`, which is
 `FileKind.File`, `FileKind.Folder` or `FileKind.Other` (a link, a pipe, a device). `.` and `..` are left out. The entries are
 sorted by the bytes of their names, so every system gives the same order.
@@ -458,6 +459,19 @@ fn count_folders[p](path: [u8]@p) -> i64 uses file {
   with U+FFFD in it and cannot be opened by that name.
 - WebAssembly: a folder whose names take more than about 8 MB is -22.
 - With `use lock`, `limit_files` also limits listing: only the folders named, and those in them, can be listed.
+
+`env(r, name)` needs `read` and gives the value of an environment variable: `None` if it is not set, so a variable that is set
+to nothing is `Some` of an empty text.
+```ore
+use io;
+fn token(r: region) -> [u8]@r uses read {
+  match env(r, "GITHUB_TOKEN") { Some(v) { return v; } None { return ""; } }
+}
+```
+- A name that is empty or has `=` or a zero byte in it is never set.
+- On Windows the ASCII letters of a name may be capital or small; everywhere else the name must be written as it is.
+- Bare machines have no environment: always `None`. A WebAssembly program sees what its host gives it; `tools/wasm.mjs`
+  gives the environment of Node, and in a browser the `env` that you pass.
 | `use net` | TCP over IPv4 |
 |---|---|
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |

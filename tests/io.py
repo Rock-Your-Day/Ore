@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Files, folder listings and networking against independent peers written in Python. Usage: tests/io.py [target ...]"""
+"""Files, folder listings, environment variables and networking against independent peers written in Python.
+Usage: tests/io.py [target ...]"""
 import concurrent.futures as cf, os, random, socket, struct, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from targets import RUN as T
@@ -124,6 +125,19 @@ def folders(t):
     finally: stop.set(); other.join()
     ok(r.stdout.replace(b"\r", b"") == b"wrong 0\nothers 1\n", f"{t}: 60 listings of a folder that changes meanwhile", f"{r.stdout!r} {r.stderr[-300:]!r}")
     for n in notes: print(f"--  {t}: {n}")
+def environment(t):
+    """environment variables as Python set them: empty, long, with '=', line ends and letters beyond ASCII, and many"""
+    program = build(t, "env")
+    values = {"ORE_PLAIN": "plain", "ORE_EMPTY": "", "ORE_EQUALS": "a=b=c", "ORE_TEXT": "\u00e9 \u65e5\u672c \U0001F600", "ORE_SPACES": "  two  ", "ORE_LINES": "one\ntwo",
+              "ORE_LONG": "x" * 30000, "ORE_\u00dc": "a name beyond ASCII", **{f"ORE_{i}": str(i * i) for i in range(500)}}
+    if t.endswith("windows"): del values["ORE_\u00dc"]                                    # Wine does not pass such a name on
+    env = dict(os.environ, **values)
+    if t.endswith("windows"): env.update(LANG="C.UTF-8", LC_ALL="C.UTF-8")             # Wine reads them in this encoding
+    asked = [n for n in values if not n[4:].isdigit()] + ["ORE_0", "ORE_499", "ORE_500", "ORE_NOT_SET", "ORE", "ORE_PLAIN ", " ORE_PLAIN"]
+    r = subprocess.run(program + asked, capture_output=True, timeout=60, env=env)
+    want = "".join(f"{len(values[n].encode())} {values[n]}\n" if n in values else "not set\n" for n in asked)
+    got = r.stdout.decode(errors="replace").replace("\r", "")
+    ok(r.returncode == 0 and got == want, f"{t}: environment variables", (r.returncode, r.stderr[-300:], next((got[max(i - 60, 0):i + 60] for i, (g, w) in enumerate(zip(got, want)) if g != w), got[-200:])))
 def target(t):
     f = build(t, "files"); n = [] if "wasi" in t else build(t, "net")
     d = tempfile.mkdtemp(); c, o = run(f, "one", "two words", cwd=d)
@@ -132,6 +146,7 @@ def target(t):
     left = (os.listdir(d), os.listdir(d + "/d"))
     ok(left == (["d"], ["b.txt"]) and open(d + "/d/b.txt").read() == "hello file\nmore\n", f"{t}: nothing left behind", left)
     folders(t)
+    environment(t)
     if "wasi" in t: return                    # no network there
     # Ore as a server: 100 Python clients, 8 at a time, up to 1 MB each way
     p = subprocess.Popen(n + ["e", "0"], stdout=subprocess.PIPE); port = int(p.stdout.readline())

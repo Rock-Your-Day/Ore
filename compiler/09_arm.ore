@@ -706,7 +706,7 @@ fn a_macos() {
   a_addi(SP, SP, 0 - 32, S0);
   AMR = SP; AMO = 0; a_ls(4177526784, 0, 8);
   AMO = 8; a_ls(4177526784, 1, 8);
-  AMO = 16; a_ls(4177526784, 31, 8);
+  AMO = 16; a_ls(4177526784, 2, 8);
   AMO = 24; a_ls(4177526784, 31, 8);
   a_addi(0, SP, 0, S0);
   a_call(GX[K_RT_START]);
