@@ -23,7 +23,7 @@ CA = ("basicConstraints=critical,CA:TRUE", "keyUsage=critical,keyCertSign")
 def leaf(names="DNS:site.example.test,IP:127.0.0.1", use="serverAuth"): return (f"subjectAltName={names}", f"extendedKeyUsage={use}")
 for name, src in (("web", "tests/tls/web.ore"), ("client", "tests/tls/client.ore")):
     subprocess.run([root + "/tools/ore", "build", "-o", f"{T}/{name}", f"{root}/{src}"], check=True)
-def serve(cert, chain=(), body=b"hello", version=None):
+def serve(cert, chain=(), body=b"hello", version=None, got=None):
     """one connection; returns the port and what the server saw"""
     full = f"{T}/serve{len(os.listdir(T))}.pem"
     open(full, "w").write("".join(open(c).read() for c in (cert[0], *[m[0] for m in chain])))
@@ -38,6 +38,10 @@ def serve(cert, chain=(), body=b"hello", version=None):
                 d = s.recv(4096)
                 if not d: break
                 q += d
+            head, _, sent = q.partition(b"\r\n\r\n")
+            size = next((int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.lower().startswith(b"content-length:")), 0)
+            while len(sent) < size and (d := s.recv(4096)): sent += d
+            if got is not None: got.append((head.split(b"\r\n"), sent))
             s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
             try: s.unwrap()
             except OSError: pass
@@ -75,4 +79,11 @@ port, _ = serve(l, [m]); x = subprocess.run([T + "/client", "127.0.0.1", str(por
 check("https_get", x.stdout == b"0 200 5\nhello", (x.stdout, x.stderr))
 port, _ = serve(l, [m]); x = subprocess.run([T + "/client", "127.0.0.1", str(port), "/", "web:" + other[0]], capture_output=True, timeout=30)
 check("https_get with another authority: refused", x.stdout == b"-1048 0 0\n", (x.stdout, x.stderr))
+got = []; port, _ = serve(l, [m], got=got)
+x = subprocess.run([T + "/client", "127.0.0.1", str(port), "/things", "web:" + r[0], "POST", "Authorization: Bearer t0ken\r\n", '{"a":"b"}'], capture_output=True, timeout=30)
+check("https_request: POST with a header and a body", x.stdout == b"0 200 5\nhello" and got and got[0][0][0] == b"POST /things HTTP/1.1"
+      and b"Authorization: Bearer t0ken" in got[0][0] and b"Content-Length: 9" in got[0][0] and got[0][1] == b'{"a":"b"}', (x.stdout, x.stderr, got))
+got = []; port, _ = serve(l, [m], got=got)
+x = subprocess.run([T + "/client", "127.0.0.1", str(port), "/", "web:" + other[0], "POST", "Authorization: Bearer t0ken\r\n", "secret"], capture_output=True, timeout=30)
+check("https_request with another authority: neither header nor body is sent", x.stdout == b"-1048 0 0\n" and not got, (x.stdout, got))
 print(f"{n} checks, {bad} failures"); sys.exit(bad > 0)

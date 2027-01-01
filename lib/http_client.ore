@@ -1,14 +1,20 @@
 //@lib/http_client.ore
 use io, net, text, http, tls, webtls;
-// A caller for one HTTP request. https_get reaches any web server and checks its certificates against
-// the authorities given; https_get_pinned accepts only the server whose public key has the given
+// A caller for one HTTP request. https_get and https_request reach any web server and check its certificates
+// against the authorities given; https_get_pinned accepts only the server whose public key has the given
 // SHA-256 pin (base64, as for curl --pinnedpubkey), for a server you know.
 //
 //   let trust: Trust@r = trust_system(r);
 //   let a: HttpResponse@r = https_get(r, "example.org", 443, "/api", trust, 10000, 1048576);
-//   if a.error < 0 { ... } else { ... a.status, a.head, a.body ... }
+//   let b: HttpResponse@r = https_request(r, "POST", "example.org", 443, "/api",
+//       "Content-Type: application/json\r\n", "{\"n\":1}", trust, 10000, 1048576);
+//   if b.error < 0 { ... } else { ... b.status, b.head, b.body ... }
 //
-// The limit is the largest body after chunk decoding. A request uses DNS, one TCP connection and
+// 'method' is GET, HEAD, POST, PUT, PATCH or DELETE. 'headers' is "" or lines "Name: value", each ended by "\r\n",
+// in printable ASCII. Host, Content-Length, Transfer-Encoding, Connection, Expect and Upgrade are refused: the
+// client sets them or does not support them. A caller's User-Agent or Accept replaces the client's own.
+// 'body' goes with POST, PUT, PATCH and DELETE; GET and HEAD must have none.
+// The limit is the largest body of the answer after chunk decoding. A request uses DNS, one TCP connection and
 // TLS, then closes; there is no redirect, proxy, cookie or connection reuse.
 fn http_client_valid[h, p](host: [u8]@h, port: i64, path: [u8]@p, limit: i64) -> bool {
   if (len(host) < 1) || (len(host) > 253) { return false; }
@@ -24,15 +30,51 @@ fn http_client_valid[h, p](host: [u8]@h, port: i64, path: [u8]@p, limit: i64) ->
   for i in 0..len(path) { if (path[i] <= 32) || (path[i] > 126) { return false; } }
   return true;
 }
-fn http_client_request[l, h, p](out: list [u8]@l, host: [u8]@h, port: i64, path: [u8]@p, secure: bool) {
-  append(out, "GET "); append(out, path); append(out, " HTTP/1.1\r\nHost: "); append(out, host);
+fn http_client_method[m](method: [u8]@m) -> bool {
+  return equal(method, "GET") || equal(method, "HEAD") || equal(method, "POST") || equal(method, "PUT") || equal(method, "PATCH") || equal(method, "DELETE");
+}
+// Whether one of the lines of 'headers' has this name.
+fn http_client_has[f, n](headers: [u8]@f, name: [u8]@n) -> bool {
+  var s: i64 = 0;
+  while s < len(headers) {
+    let e: i64 = find(headers, "\r\n", s);
+    if e < 0 { return false; }
+    let c: i64 = find_byte(headers, ':', s);
+    if (c >= 0) && (c < e) { if same_word(part(headers, s, c), name) { return true; } }
+    s = e + 2;
+  }
+  return false;
+}
+// Every line must be one field and end the line itself, so that nothing in it can start another line or the body.
+fn http_client_headers[f](headers: [u8]@f) -> bool {
+  if len(headers) > 16384 { return false; }
+  var s: i64 = 0;
+  while s < len(headers) {
+    let e: i64 = find(headers, "\r\n", s);
+    if e < 0 { return false; }
+    if !http_field_ok(part(headers, s, e)) { return false; }
+    s = e + 2;
+  }
+  if http_client_has(headers, "host") || http_client_has(headers, "content-length") || http_client_has(headers, "transfer-encoding") { return false; }
+  return !(http_client_has(headers, "connection") || http_client_has(headers, "expect") || http_client_has(headers, "upgrade"));
+}
+fn http_client_request[l, m, h, p, f](out: list [u8]@l, method: [u8]@m, host: [u8]@h, port: i64, path: [u8]@p, headers: [u8]@f, size: i64, secure: bool) {
+  append(out, method); push(out, ' '); append(out, path); append(out, " HTTP/1.1\r\nHost: "); append(out, host);
   if (secure && (port != 443)) || (!secure && (port != 80)) { push(out, ':'); add_int(out, port); }
-  append(out, "\r\nUser-Agent: ore\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+  append(out, "\r\n");
+  if !http_client_has(headers, "user-agent") { append(out, "User-Agent: ore\r\n"); }
+  if !http_client_has(headers, "accept") { append(out, "Accept: */*\r\n"); }
+  append(out, headers);
+  if (size > 0) || equal(method, "POST") || equal(method, "PUT") || equal(method, "PATCH") {
+    append(out, "Content-Length: "); add_int(out, size); append(out, "\r\n");
+  }
+  append(out, "Connection: close\r\n\r\n");
 }
 // 'open' makes the connection encrypted, or not; 'with' is what it needs for that.
-fn http_client_get[C: type, h, p](r: region, host: [u8]@h, port: i64, path: [u8]@p, with: C, open: fn(stream@h, [u8]@h, C, i64) -> i64, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
-  if !http_client_valid(host, port, path, limit) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
-  if ms < 0 { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+fn http_client_send[C: type, m, h, p, f, b](r: region, method: [u8]@m, host: [u8]@h, port: i64, path: [u8]@p, headers: [u8]@f, body: [u8]@b, with: C, open: fn(stream@h, [u8]@h, C, i64) -> i64, secure: bool, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  let head: bool = equal(method, "HEAD");
+  if !http_client_valid(host, port, path, limit) || !http_client_method(method) || !http_client_headers(headers) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
+  if (ms < 0) || ((len(body) > 0) && (head || equal(method, "GET"))) { return HttpResponse(HTTP_INVALID, 0, "", ""); }
   let addr4: i64 = resolve(host);
   if addr4 < 0 { return HttpResponse(addr4, 0, "", ""); }
   var e: i64 = 0;
@@ -44,32 +86,41 @@ fn http_client_get[C: type, h, p](r: region, host: [u8]@h, port: i64, path: [u8]
     region q {
       let out: list [u8]@q = new(q, list [u8]);
       if e == 0 {
-        http_client_request(out, host, port, path, secure);
+        http_client_request(out, method, host, port, path, headers, len(body), secure);
         e = send_all(s, out);
+        if e == 0 { e = send_all(s, body); }
       }
       let data: list [u8]@r = new(r, list [u8]);
       resize(data, 16384);
-      var have: i64 = 0; var size: i64 = 0;
+      var have: i64 = 0; var size: i64 = 0; var interim: i64 = 0;
       let cap: i64 = (limit * 6) + 65536;
       while e == 0 {
-        size = http_response_size(sub(flat(data), 0, have), limit);
-        if size < 0 { e = size; }
-        if size > 0 { have = size; }
-        if (e == 0) && (size == 0) {
-          if have == len(data) {
-            if len(data) >= cap { e = HTTP_TOO_LARGE; }
-            else { resize(data, min(cap, max(16384, len(data) * 2))); }
-          }
-          if e == 0 {
-            let got: i64 = recv(s, sub(flat(data), have, len(data) - have));
-            if got > 0 { have = have + got; }
-            else if got == 0 { e = HTTP_TRUNCATED; }
-            else { e = got; }
-          }
+        if head { size = http_head_size(sub(flat(data), 0, have)); }
+        else { size = http_response_size(sub(flat(data), 0, have), limit); }
+        if size < 0 { e = size; break; }
+        if size > 0 {
+          // an interim answer such as 100 Continue comes before the real one
+          let status: i64 = http_status(chomp(part(flat(data), 0, find(flat(data), "\r\n", 0))));
+          if (status >= 200) || (status == 101) { break; }
+          interim = interim + 1;
+          if interim > 8 { e = HTTP_BAD_RESPONSE; }
+          copy(sub(flat(data), 0, have - size), sub(flat(data), size, have - size));
+          have = have - size;
+          continue;
         }
-        if size > 0 { break; }
+        if have == len(data) {
+          if len(data) >= cap { e = HTTP_TOO_LARGE; break; }
+          resize(data, min(cap, max(16384, len(data) * 2)));
+        }
+        let got: i64 = recv(s, sub(flat(data), have, len(data) - have));
+        if got > 0 { have = have + got; }
+        else if got == 0 { e = HTTP_TRUNCATED; }
+        else { e = got; }
       }
-      if e == 0 { answer = http_response(r, sub(flat(data), 0, have), limit); }
+      if e == 0 {
+        if head { answer = http_head_response(r, sub(flat(data), 0, size)); }
+        else { answer = http_response(r, sub(flat(data), 0, size), limit); }
+      }
     }
   }
   drop(c);
@@ -81,15 +132,21 @@ fn http_open_pinned[s, h, k](s: stream@s, host: [u8]@h, pin: [u8]@k, ms: i64) ->
 fn http_open_web[s, h, t](s: stream@s, host: [u8]@h, trust: Trust@t, ms: i64) -> i64 uses net, clock { return secure_web(s, host, trust, ms); }
 // Plain HTTP, for a server on a network you trust. It is named separately so that no caller can
 // mistake it for an encrypted request.
+fn http_request[m, h, p, f, b](r: region, method: [u8]@m, host: [u8]@h, port: i64, path: [u8]@p, headers: [u8]@f, body: [u8]@b, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  return http_client_send(r, method, host, port, path, headers, body, 0, http_open_plain, false, ms, limit);
+}
 fn http_get[h, p](r: region, host: [u8]@h, port: i64, path: [u8]@p, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
-  return http_client_get(r, host, port, path, 0, http_open_plain, false, ms, limit);
+  return http_request(r, "GET", host, port, path, "", "", ms, limit);
 }
 // HTTPS with a required SPKI SHA-256 pin, base64 text without "sha256//".
 fn https_get_pinned[h, p, k](r: region, host: [u8]@h, port: i64, path: [u8]@p, pin: [u8]@k, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
   if len(pin) == 0 { return HttpResponse(HTTP_INVALID, 0, "", ""); }
-  return http_client_get(r, host, port, path, pin, http_open_pinned, true, ms, limit);
+  return http_client_send(r, "GET", host, port, path, "", "", pin, http_open_pinned, true, ms, limit);
 }
 // HTTPS to any server whose certificates lead to one of the authorities in 'trust' (see lib/webtls.ore).
+fn https_request[m, h, p, f, b, t](r: region, method: [u8]@m, host: [u8]@h, port: i64, path: [u8]@p, headers: [u8]@f, body: [u8]@b, trust: Trust@t, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
+  return http_client_send(r, method, host, port, path, headers, body, trust, http_open_web, true, ms, limit);
+}
 fn https_get[h, p, t](r: region, host: [u8]@h, port: i64, path: [u8]@p, trust: Trust@t, ms: i64, limit: i64) -> HttpResponse@r uses file, net, clock {
-  return http_client_get(r, host, port, path, trust, http_open_web, true, ms, limit);
+  return https_request(r, "GET", host, port, path, "", "", trust, ms, limit);
 }

@@ -1,15 +1,17 @@
 //@tests/tls/client.ore
 // One request with the HTTP client: client HOST PORT PATH PIN|web:ROOTS.pem|-
+// or, with web:ROOTS.pem only, another method: client HOST PORT PATH web:ROOTS.pem METHOD HEADERS BODY
 use io, text, http, http_client, webtls;
 fn main() -> i64 uses read, write, file, net, clock {
   region r {
-    if arg_count() != 5 { log("usage: client HOST PORT PATH PIN|web:ROOTS.pem|-\n"); return 2; }
+    if (arg_count() != 5) && (arg_count() != 8) { log("usage: client HOST PORT PATH PIN|web:ROOTS.pem|- [METHOD HEADERS BODY]\n"); return 2; }
     let host: [u8]@r = arg(r, 1);
     let port: i64 = int_or(arg(r, 2), 0);
     let path: [u8]@r = arg(r, 3);
     let pin: [u8]@r = arg(r, 4);
     var x: HttpResponse@r = HttpResponse(0, 0, "", "");
-    if equal(pin, "-") { x = http_get(r, host, port, path, 10000, 10000000); }
+    if arg_count() == 8 { x = https_request(r, arg(r, 5), host, port, path, arg(r, 6), arg(r, 7), trust_file(r, sub(pin, 4, len(pin) - 4)), 10000, 10000000); }
+    else if equal(pin, "-") { x = http_get(r, host, port, path, 10000, 10000000); }
     else if starts(pin, "web:") { x = https_get(r, host, port, path, trust_file(r, sub(pin, 4, len(pin) - 4)), 10000, 10000000); }
     else { x = https_get_pinned(r, host, port, path, pin, 10000, 10000000); }
     print_int(x.error); print(" "); print_int(x.status); print(" "); print_int(len(x.body)); print("\n");
