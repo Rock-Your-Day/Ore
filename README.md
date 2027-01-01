@@ -140,6 +140,7 @@ The smaller ones are one file each:
 
 | Program | What it does |
 |---|---|
+| [counter.ore](examples/counter.ore) | [counts bottles](examples/README.md#bottle-counter) from sensor events as a native program, in WebAssembly or in a bootable ARM64 VM |
 | [http.ore](examples/http.ore) | a web server for a directory, on every core, with or without HTTPS: 105 lines |
 | [sites.ore](examples/sites.ore) | checks a list of web sites and says why any of them fail |
 | [notes.ore](examples/notes.ore) | a small web API that keeps notes in a file, behind a token |
@@ -399,7 +400,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | `tests/deadlines.py` | time limits: a web request ends in time however slowly the server answers or reads, and a web server lets go of callers who send a byte at a time, also within an encrypted record |
 | `tests/tls/hostile.py` | broken, forged and rude handshakes and records |
 | `tests/tls/rsa.py`, `tests/tls/p384.py`, `tests/tls/x509.py` | signatures and certificates against OpenSSL |
-| `tests/apps/*.py` | the programs in [examples/](examples/README.md), each against servers and clients written in Python |
+| `tests/apps/*.py` | the programs in [examples/](examples/README.md), using simulated sensor events, servers and clients |
 | `tests/tls/web.py` | TLS to web servers and the HTTPS client, `GET` and `POST`, against OpenSSL with certificates made for the test |
 | `tests/tls/constant.py` | the steps and addresses of secret operations do not depend on the secrets (Valgrind) |
 | `tests/docs.py` | compiles every example in the specification |

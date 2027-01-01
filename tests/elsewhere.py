@@ -5,7 +5,8 @@
                                                   of this file. COMMAND goes in front of every program, such as an emulator
 The programs: tests/ok, those of tests/bad that must stop, random ones (loops, floats, parallel blocks), a web client
 with a time limit (tests/net/deadlines.ore), and the compiler itself, which must give the same bytes there. The answers to the random ones come from this machine, those of parallel
-blocks from the model in tests/fuzz_parallel.py."""
+blocks from the model in tests/fuzz_parallel.py. One program lists a folder that is
+made there, with a link of that system in it (a junction on Windows)."""
 import concurrent.futures as cf, glob, hashlib, json, os, platform, re, shutil, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 
@@ -15,6 +16,10 @@ def make(d, seed, targets):
     root = os.path.dirname(here); src = tempfile.mkdtemp(prefix="elsewhere."); os.makedirs(d); shutil.copy(__file__, d); todo = []; there = {}
     native = "arm64 macos" if sys.platform == "darwin" and os.uname().machine == "arm64" else next(t for t, how in RUN.items() if not how and "avx512" not in t)
     if native == "arm64 macos" and native not in RUN: RUN[native] = []
+    # Use the same sensor events and replies as tests/apps/counter.py.
+    shutil.copy(here + "/apps/counter.in", d)
+    with open(here + "/apps/counter.out") as replies:
+        todo.append(("counter", root + "/examples/counter.ore", {"in": "counter.in", "out": replies.read(), "err": "", "code": 0}))
     for f in sorted(glob.glob(root + "/tests/ok/*.ore")):
         todo.append((os.path.basename(f)[:-4], f, {"out": "".join(l[4:] + "\n" for l in open(f).read().splitlines() if l.startswith("//= ")), "code": 0}))
     for f in sorted(glob.glob(root + "/tests/bad/*.ore")):
@@ -26,6 +31,7 @@ def make(d, seed, targets):
     for i in range(seed, seed + 20): random_(f"pair{i}", fuzz_pairs.Gen(i).program()); random_(f"round{i}", fuzz_rounds.Gen(i).program())
     for i in range(seed, seed + 40):
         text, out, trap = fuzz_parallel.program(i); random_(f"parallel{i}", text, {"words": out, "says": fuzz_parallel.MSG[trap], "code": 0 if trap is None else None, "times": 5})
+    todo.append(("folder-there", root + "/tests/io/list.ore", {"folder": True, "out": "0 4\nfolder d\nfile f\nother j\nfile \u00e9 \u65e5\n", "code": 0}))
     def one(a):
         name, f, want = a
         if want is None:
@@ -52,6 +58,12 @@ def able(target):
     if sys.platform == "darwin": return True
     return ("avx512f" if level == 41 else "avx2") in open("/proc/cpuinfo").read()
 
+def folder():
+    """a new folder with a file, a folder, a link to it and a name that is not English"""
+    d = tempfile.mkdtemp(); os.mkdir(d + "/d"); open(d + "/f", "w").close(); open(d + "/\u00e9 \u65e5", "w").close()
+    if os.name == "nt": import _winapi; _winapi.CreateJunction(d + "\\d", d + "\\j")
+    else: os.symlink("d", d + "/j")
+    return d
 def asks(cmd):
     """web requests with the program tests/net/deadlines.ore: they must end after their limit, whatever the other side does"""
     def head(c):
@@ -91,8 +103,10 @@ def run(d, only=None, front=()):
     def one(a):
         exe, want = a; p = f"{d}/{exe}"; os.chmod(p, 0o755)
         if "asks" in want: return exe, asks([*front, p])
+        if want.get("folder") and exe.endswith(".exe") and os.name != "nt": return exe, ""      # Wine has no junctions
+        more, there_ = (["."], folder()) if want.get("folder") else ([], None)
         for _ in range(want.get("times", 1)):
-            try: r = subprocess.run([*front, p], stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
+            try: r = subprocess.run([*front, p, *more], cwd=there_, stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
             except Exception as e: return exe, f"{type(e).__name__}: {e}"
             if "sha256" in want: res = "" if hashlib.sha256(r.stdout).hexdigest() == want["sha256"] and r.returncode == 0 else f"other bytes ({len(r.stdout)}), exit {r.returncode} {r.stderr[-200:]}"
             else:

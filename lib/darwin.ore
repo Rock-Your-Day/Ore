@@ -110,6 +110,7 @@ fn darwin_flags(f: i64) -> i64 {
   if (f & 256) != 0 { o = o | 131072; }                 // never the terminal of the program
   if (f & 512) != 0 { o = o | 1024; }                   // emptied
   if (f & 1024) != 0 { o = o | 8; }                     // written at the end
+  if (f & 16384) != 0 { o = o | 1048576; }              // must be a folder
   if (f & 524288) != 0 { o = o | 16777216; }            // closed on exec
   return o;
 }
@@ -182,6 +183,45 @@ fn darwin_fstat(fd: i64, linux: i64) -> i64 uses sys {
     }
   }
 }
+// getdents64 with getattrlistbulk, which keeps its place in the folder. It gives the length of each record, which of
+// the attributes asked for are there, then those: an error, where the name is and how long, and the kind.
+fn darwin_list(fd: i64, to: i64, size: i64) -> i64 uses sys {
+  region r {
+    let ask: [i32]@r = new(r, [i32], 6);
+    let got: [i64]@r = new(r, [i64], size / 8);
+    ask[0] = 5;                                          // five groups of attributes; only the common ones
+    ask[1] = 0 - 1610612727;                             // returned attributes, error, name, kind of object
+    raw {
+      let count: i64 = darwin_int(darwin_fn(27, fd, addr(ask), addr(got), size, 0));
+      if count <= 0 { return count; }
+      var p: i64 = addr(got); var o: i64 = 0;
+      for i in 0..count {
+        let there: i64 = peek(u32, p + 4);
+        var at: i64 = p + 24;
+        if (there & 536870912) != 0 { at = at + 4; }
+        if (there & 1) != 0 {
+          let name: i64 = at + peek(i32, at);
+          var m: i64 = peek(u32, at + 4) - 1;            // the length counts the zero at the end
+          at = at + 8;
+          var kind: i64 = 12;
+          if (there & 8) != 0 {
+            if peek(u32, at) == 1 { kind = 8; }
+            if peek(u32, at) == 2 { kind = 4; }
+          }
+          let n: i64 = (m + 27) & -8;
+          if (o + n) > size { return 0 - 22; }
+          poke(i64, to + o, 1); poke(i64, to + (o + 8), 0);
+          poke(u8, to + (o + 16), n & 255); poke(u8, to + (o + 17), n >> 8); poke(u8, to + (o + 18), kind);
+          for k in 0..m { poke(u8, to + ((o + 19) + k), peek(u8, name + k)); }
+          poke(u8, to + ((o + 19) + m), 0);
+          o = o + n;
+        }
+        p = p + peek(u32, p);
+      }
+      return o;
+    }
+  }
+}
 fn darwin_socket_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
   raw {
     if n == 198 {                                       // socket; Darwin's type has no room for "closed on exec"
@@ -243,6 +283,7 @@ fn darwin_file_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses 
       return darwin_int(darwin_fn(13, darwin_dir(a), b, flag, 0, 0));
     }
     if n == 34 { return darwin_int(darwin_fn(14, darwin_dir(a), b, c, 0, 0)); }                   // mkdirat
+    if n == 61 { return darwin_list(a, b, c); }         // getdents64
     if n == 276 {                                       // renameat2, without its extras
       if e != 0 { return 0 - 38; }
       return darwin_int(darwin_fn(15, darwin_dir(a), b, darwin_dir(c), d, 0));
@@ -280,6 +321,7 @@ fn darwin_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 us
     if n == 233 { return 0; }                            // madvise: only advice
     if ((n == 56) || (n == 80)) || ((n == 62) || (n == 82)) { return darwin_file_call(n, a, b, c, d, e); }
     if ((n == 35) || (n == 34)) || (n == 276) { return darwin_file_call(n, a, b, c, d, e); }
+    if n == 61 { return darwin_file_call(n, a, b, c, d, e); }
     if ((n >= 198) && (n <= 210)) || ((n == 242) || (n == 73)) { return darwin_socket_call(n, a, b, c, d, e); }
   }
   return 0 - 38;

@@ -62,7 +62,7 @@ for where in ["node", "chromium"]:
         if n == "files" and a["files"] != {"other/x": "hidden", "d/b.txt": "hello file\nmore\n"}: bad.append(f"files left: {a['files']}")
     ok(not bad, f"{len(jobs) - len(bad)} of {len(jobs)} programs right in {where}", "\n".join(bad[:8]))
 # a program can only import what its permissions need: without them there is nothing to call
-FILE = {"fd_close", "fd_seek", "fd_sync", "fd_filestat_get", "path_open", "path_unlink_file", "path_remove_directory", "path_create_directory", "path_rename", "fd_prestat_get", "fd_prestat_dir_name"}
+FILE = {"fd_close", "fd_seek", "fd_sync", "fd_filestat_get", "path_open", "path_unlink_file", "path_remove_directory", "path_create_directory", "path_rename", "fd_prestat_get", "fd_prestat_dir_name", "fd_readdir"}
 import struct
 def imports(f):
     b = open(f, "rb").read(); p = 8

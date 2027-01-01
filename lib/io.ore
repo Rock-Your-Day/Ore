@@ -4,6 +4,7 @@
 // Opening never stops the program: a stream that failed to open is still a stream, and everything
 // done with it returns the error. Errors are negative system error numbers: -2 not found,
 // -13 not permitted, -17 exists already, -11 timed out, -38 not available on this target.
+use text, sort;
 
 fn stream_error[s](s: stream@s) -> i64 { raw { return min(stream_id(s), 0); } }      // 0 if it is open
 // Reads what is there, at most len(buf) bytes. 0 means the end.
@@ -147,6 +148,98 @@ fn save_file[p, d](path: [u8]@p, data: [u8]@d) -> i64 uses file {
   }
 }
 
+// ---- folders ----
+enum FileKind { File, Folder, Other }
+struct DirEntry@r { name: [u8]@r, kind: FileKind }
+struct Dir@r { error: i64, entries: [DirEntry@r]@r }
+fn entry_before[a, b](x: DirEntry@a, y: DirEntry@b) -> bool { return text_before(x.name, y.name); }
+// The names that are in a folder, without "." and "..", and what each of them is. They are sorted by their bytes,
+// so that every system gives the same order. 'error' is 0, or why there is no list: -2 not found, -20 not a folder.
+fn list_dir[p](r: region, path: [u8]@p) -> Dir@r uses file {
+  let found: list [DirEntry@r]@r = new(r, list [DirEntry@r]);
+  var e: i64 = 0;
+  if OS == 1 { e = -38; }                              // bare machines have no folders
+  else if len(path) == 0 { e = -2; }
+  else {
+    // open as a folder, closed on exec; ARM numbers the first of these two differently
+    var how: i64 = 589824;
+    if ARCH == 1 { how = 540672; }
+    raw {
+      let f: own stream = to_stream(path_call(rt_nr(257, 56), path, how, 0));
+      borrow s: stream@q = f {
+        e = stream_error(s);
+        if e == 0 { e = read_entries(r, stream_id(s), found); }
+      }
+      drop(f);
+    }
+  }
+  if e < 0 { resize(found, 0); }
+  let all: [DirEntry@r]@r = flat(found);
+  sort(all, entry_before);
+  // a name that is changed while the folder is read can be given twice
+  var n: i64 = 0;
+  for i in 0..len(all) {
+    var twice: bool = false;
+    if n > 0 { twice = equal(all[n - 1].name, all[i].name); }
+    if !twice { all[n] = all[i]; n = n + 1; }
+  }
+  return Dir(e, sub(all, 0, n));
+}
+// Adds what is in the open folder f to the list; 0 or the error. Every system answers with the records of Linux:
+// a number (8 bytes), the place to go on from (8), the length of the record (2), the kind (1), the name and a 0.
+fn read_entries(r: region, f: i64, found: list [DirEntry@r]@r) -> i64 uses file {
+  var size: i64 = 32768;
+  var from: i64 = 0;                                   // WebAssembly has to be told where to go on
+  while true {
+    region t {
+      let buf: [u8]@t = new(t, [u8], size);
+      var n: i64 = 0;
+      raw { n = syscall(rt_nr(217, 61), f, addr(buf), len(buf), from); }
+      if (n == -22) && (size < 16000000) { size = size * 8; }   // WebAssembly: all names must fit at once
+      else if n != -4 {
+        if n <= 0 { return n; }
+        var at: i64 = 0;
+        while at < n {
+          raw { from = peek(i64, addr(buf) + (at + 8)); }
+          var m: i64 = 0;
+          while buf[(at + 19) + m] != 0 { m = m + 1; }
+          let dots: bool = (buf[at + 19] == '.') && ((m == 1) || ((m == 2) && (buf[at + 20] == '.')));
+          if !dots {
+            var kind: i64 = buf[at + 18];
+            if kind == 0 { raw { kind = entry_kind(f, addr(buf) + (at + 19)); } }    // not every file system says
+            if kind >= 0 {
+              let name: [u8]@r = new(r, [u8], m);
+              copy(name, sub(buf, at + 19, m));
+              var what: FileKind = FileKind.Other;
+              if kind == 8 { what = FileKind.File; }
+              if kind == 4 { what = FileKind.Folder; }
+              push(found, DirEntry(name, what));
+            }
+          }
+          at = at + (buf[at + 16] | (buf[at + 17] << 8));
+        }
+      }
+    }
+  }
+}
+// Asks about one name in folder f (newfstatat, which does not follow a link). Answers as the records do, and -1
+// for a name that is gone by now.
+fn entry_kind(f: i64, name: i64) -> i64 uses file {
+  region r {
+    let st: [i64]@r = new(r, [i64], 32);
+    raw {
+      let e: i64 = syscall(rt_nr(262, 79), f, name, addr(st), 256);
+      if e == -2 { return -1; }
+      if e < 0 { return 12; }
+      var at: i64 = 16;                                // where st_mode is
+      if ARCH == 0 { at = 24; }
+      let mode: i64 = peek(u32, addr(st) + at) & 61440;
+      if mode == 32768 { return 8; }
+      if mode == 16384 { return 4; }
+    }
+  }
+  return 12;
+}
 // ---- command line ----
 fn arg_count() -> i64 uses read { raw { if RT_SP == 0 { return 0; } return peek(i64, RT_SP); } }
 // Argument i as a copy in r; 0 is the program's own name.
