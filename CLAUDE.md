@@ -69,6 +69,15 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 - **Encryption takes the same steps for every secret** (`tests/tls/constant.py`), also after optimizer changes.
 - Error messages say what to write instead.
 
+## Releasing
+
+A release is a tag on `main` named after the day: `git tag -a v2027.01.31 -m "Ore 2027.01.31" && git push origin v2027.01.31`
+(a second one that day is `v2027.01.31.2`). `.github/workflows/release.yml`
+runs every check, packs the compilers (`tools/package.py`), creates a draft, downloads it again, compares it with a build from
+the tag (`tests/release.py`), installs it on three real machines (`tests/install.py`), and only then publishes. A tag with a
+suffix (`v2027.01.31-rc1`) makes a pre-release from any branch, which `install.sh` does not pick unless asked. A published release
+is never replaced: make a new one.
+
 ## Checks that run by themselves
 
 `tests/repo.py` (Python only, any system, part of `tests/all.py`) fails when an example is not listed or not built by a test, a
@@ -80,6 +89,7 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 
 | Changed | Run |
 |---|---|
+| `install.sh`, `tools/package.py`, releases | `tests/install.py` and `tests/release.py` (after `./bootstrap.sh --hosts` and `tools/package.py dev dist`), both run for every pull request |
 | anything | `./bootstrap.sh --cross`, `tests/all.py` (the same as on GitHub: programs, messages and all `tests/fuzz_*.py`, 5 minutes) |
 | `examples/` | `tests/apps/*.py` (one for each program, all run by `tests/all.py`), `tests/io.py`; add a line to `examples/README.md` |
 | a target for ARM, RISC-V or Windows | `tests/elsewhere.py`: builds programs here, runs them on a real machine that has only Python |

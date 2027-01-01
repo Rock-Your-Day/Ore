@@ -1,0 +1,135 @@
+# A release for every version tag. Nobody sees it until the files that GitHub holds have been downloaded again, compared
+# with a build from the tagged source, and installed on each system.
+#
+# A tag is the day of the release (tools/package.py says exactly what is one):
+#
+#   git tag -a v2027.01.31 -m "Ore 2027.01.31" && git push origin v2027.01.31   a release; the tagged commit must be on main
+#   v2027.01.31.2                                                              a second release on the same day
+#   v2027.01.31-rc1 and the like                                  a pre-release, from any branch; never the "latest" one
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  guard:
+    name: The tag may be released
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: |
+          python3 tools/package.py --check "$GITHUB_REF_NAME" && [ "$GITHUB_REF_NAME" != dev ] || { echo "::error::$GITHUB_REF_NAME is not a date tag such as v2027.01.31"; exit 1; }
+          case $GITHUB_REF_NAME in
+            *-*) ;;
+            *) git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::a release is made from main, and this commit is not on it"; exit 1; };;
+          esac
+  checks:
+    needs: guard
+    uses: ./.github/workflows/checks.yml          # everything a pull request has to pass; its packages carry this tag
+  draft:
+    name: Draft release with the tested packages
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, id-token: write, attestations: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: packages, path: dist }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}      # GitHub offers this for public repositories
+        with: { subject-path: 'dist/*.tar.gz' }
+      - name: Create the draft
+        run: |
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            echo "::error::$GITHUB_REF_NAME is published already, and a published release is never replaced"; exit 1
+          fi
+          gh release delete "$GITHUB_REF_NAME" --yes 2>/dev/null || true          # the draft of an earlier try
+          version=; case $GITHUB_REF_NAME in *-*) version="ORE_VERSION=$GITHUB_REF_NAME ";; esac
+          {
+            echo "Ore is new and unproven, and its safety guarantees and encryption have had no outside review."
+            echo
+            echo "Install on Linux (x86-64, ARM64) or an Apple Silicon Mac:"
+            echo
+            echo "    curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | ${version}sh"
+            echo
+            echo "Made from commit $GITHUB_SHA. The compilers are, byte for byte, what ./bootstrap.sh --hosts builds from it:"
+            echo
+            sed 's/^/    /' dist/compilers.sha256
+          } > notes.md
+          pre=; case $GITHUB_REF_NAME in *-*) pre=--prerelease;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $pre --verify-tag --title "Ore $GITHUB_REF_NAME" --notes-file notes.md dist/*
+      - name: Download what GitHub now holds
+        run: |
+          mkdir published && gh release download "$GITHUB_REF_NAME" --dir published
+          diff -r dist published
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: published, path: published, retention-days: 1 }
+  rebuild:
+    name: The release matches the tagged source
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: published, path: published }
+      - run: ./bootstrap.sh --cross && ./bootstrap.sh --hosts
+      - run: python3 tests/release.py published "$GITHUB_REF_NAME"
+  verify:
+    name: The release on ${{ matrix.name }}
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm }
+          - { name: an Apple Silicon Mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: published, path: published }
+      - run: python3 tests/install.py published "$GITHUB_REF_NAME"
+  publish:
+    name: Publish
+    needs: [rebuild, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          latest=--latest; case $GITHUB_REF_NAME in *-*) latest=--latest=false;; esac
+          gh release edit "$GITHUB_REF_NAME" --draft=false $latest
+  as-a-user:
+    name: The one-line install on ${{ matrix.name }}
+    needs: publish
+    if: ${{ !github.event.repository.private }}        # without a login, a private repository gives out nothing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm }
+          - { name: an Apple Silicon Mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | ORE_VERSION="$GITHUB_REF_NAME" ORE_HOME="$RUNNER_TEMP/ore" sh
+          test "$("$RUNNER_TEMP/ore/tools/ore" version)" = "$GITHUB_REF_NAME"

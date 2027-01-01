@@ -6,6 +6,7 @@
 #   tools/ore run   [same options] FILE... [-- ARGUMENT...]     (on this machine; WebAssembly in Node)
 #   tools/ore add NAME DIRECTORY       approve the package in DIRECTORY: writes its hash and the
 #                                      permissions it asks for to ore.lock in this directory
+#   tools/ore version                  the release this is, or "built from source"
 #
 # A line 'use NAME;' in a source file adds lib/NAME.ore, or the package NAME from the ore.lock next to
 # the first FILE. A package whose files changed since it was added is refused.
@@ -21,6 +22,7 @@ sum256() { if command -v sha256sum > /dev/null 2>&1; then sha256sum; else shasum
 hash() { (cd "$1" && for f in *.ore; do printf '%s ' "$f"; sum256 < "$f"; done) | LC_ALL=C sort | sum256 | cut -c1-64; }
 [ $# -gt 0 ] || { sed -n '2,/^set -e/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cmd=$1; shift; tmp=
+if [ "$cmd" = version ]; then cat "$root/VERSION" 2>/dev/null || echo "built from source"; exit 0; fi
 
 if [ "$cmd" = add ]; then
   name=$1; dir=$2
