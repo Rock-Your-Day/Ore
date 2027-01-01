@@ -1,0 +1,202 @@
+//@lib/rsa.ore
+use crypto;
+// RSA public-key verification for signatures: PKCS #1 v1.5 with SHA-256 and RSA-PSS with SHA-256.
+// The modulus and signature are big-endian bytes. The exponent is an odd number from 3 to
+// 2^31-1, normally 65537. Verification is public arithmetic; no secret is involved.
+//
+//   rsa_pkcs1_sha256(modulus, 65537, signature, sha256_of_message)
+//   rsa_pss_sha256(modulus, 65537, signature, message, 32)    // 32 bytes of salt
+//
+// The caller decides which modulus sizes it accepts; use at least 2048 bits for a new system.
+// The implementation keeps 32-bit limbs and reduces after every bit, so it never needs a
+// multiplication that could overflow an i64.
+const RSA_MAX_LIMBS: i64 = 128;                        // 4096 bits
+global RSA_DIGEST_INFO: [u8: 19] = [48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32];
+fn rsa_limbs(n: i64) -> i64 { return (n + 3) / 4; }
+fn rsa_copy[a, b](to: [i64]@a, from: [i64]@b, limbs: i64) { for i in 0..limbs { to[i] = from[i]; } }
+fn rsa_zero[a](a: [i64]@a, limbs: i64) { for i in 0..limbs { a[i] = 0; } }
+fn rsa_cmp[a, b](a: [i64]@a, b: [i64]@b, limbs: i64) -> i64 {
+  var i: i64 = limbs - 1;
+  while i >= 0 {
+    if a[i] < b[i] { return 0 - 1; }
+    if a[i] > b[i] { return 1; }
+    i = i - 1;
+  }
+  return 0;
+}
+// a + b modulo n; out may be a or b
+fn rsa_add_mod[o, a, b, n, t](out: [i64]@o, a: [i64]@a, b: [i64]@b, n: [i64]@n, limbs: i64, tmp: [i64]@t) {
+  var carry: i64 = 0;
+  for i in 0..limbs {
+    let s: i64 = (a[i] + b[i]) + carry;
+    tmp[i] = s & 4294967295;
+    carry = s >> 32;
+  }
+  if (carry != 0) || (rsa_cmp(tmp, n, limbs) >= 0) {
+    var br: i64 = 0;
+    for i in 0..limbs {
+      let d: i64 = (tmp[i] - n[i]) - br;
+      out[i] = d & 4294967295;
+      br = 0;
+      if d < 0 { br = 1; }
+    }
+  }
+  else { rsa_copy(out, tmp, limbs); }
+}
+// out = a * b mod n; the inputs are first copied, so any of them may share memory
+fn rsa_mul_mod[o, a, b, n](out: [i64]@o, a: [i64]@a, b: [i64]@b, n: [i64]@n, limbs: i64) {
+  region w {
+    let x: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    let y: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    let r: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    let tmp: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    rsa_copy(x, a, limbs); rsa_copy(y, b, limbs); rsa_zero(r, limbs);
+    var bit: i64 = (limbs * 32) - 1;
+    while bit >= 0 {
+      rsa_add_mod(r, r, r, n, limbs, tmp);              // double
+      if ((y[bit / 32] >> (bit & 31)) & 1) != 0 { rsa_add_mod(r, r, x, n, limbs, tmp); }
+      bit = bit - 1;
+    }
+    rsa_copy(out, r, limbs);
+  }
+}
+fn rsa_bit_len[n](n: [u8]@n) -> i64 {
+  if (len(n) == 0) || (n[0] == 0) { return 0; }
+  return (len(n) * 8) - (leading_zeros(n[0]) - 56);
+}
+fn rsa_from_bytes[o, b](out: [i64]@o, b: [u8]@b, limbs: i64) {
+  for i in 0..limbs {
+    var v: i64 = 0;
+    for j in 0..4 {
+      let at: i64 = (len(b) - ((i * 4) + j)) - 1;
+      if at >= 0 { v = v | (b[at] << (j * 8)); }
+    }
+    out[i] = v;
+  }
+}
+fn rsa_to_bytes[o, a](out: [u8]@o, a: [i64]@a, limbs: i64) {
+  for i in 0..limbs {
+    var v: i64 = a[i];
+    for j in 0..4 {
+      let at: i64 = (len(out) - ((i * 4) + j)) - 1;
+      if at >= 0 { out[at] = v & 255; }
+      v = v >> 8;
+    }
+  }
+}
+fn rsa_ok[n, s](n: [u8]@n, e: i64, sig: [u8]@s) -> bool {
+  if (len(n) < 64) || (len(n) > 512) { return false; }   // 512 to 4096 bits
+  if (n[0] == 0) || ((n[len(n) - 1] & 1) == 0) { return false; }
+  if (e < 3) || (e > 2147483647) || ((e & 1) == 0) { return false; }
+  if len(sig) != len(n) { return false; }
+  return true;
+}
+// signature^e mod n, as len(n) big-endian bytes in out
+fn rsa_mod_exp[o, n, s](out: [u8]@o, n: [u8]@n, e: i64, sig: [u8]@s) -> bool {
+  let limbs: i64 = rsa_limbs(len(n));
+  region w {
+    let m: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    let base: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    let r: [i64]@w = new(w, [i64], RSA_MAX_LIMBS);
+    rsa_from_bytes(m, n, limbs); rsa_from_bytes(base, sig, limbs);
+    if rsa_cmp(base, m, limbs) >= 0 { return false; }
+    rsa_zero(r, limbs); r[0] = 1;
+    var started: bool = false;
+    var bit: i64 = 30;
+    while bit >= 0 {
+      let on: bool = ((e >> bit) & 1) != 0;
+      if !started {
+        if on { rsa_copy(r, base, limbs); started = true; }
+      }
+      else {
+        rsa_mul_mod(r, r, r, m, limbs);
+        if on { rsa_mul_mod(r, r, base, m, limbs); }
+      }
+      bit = bit - 1;
+    }
+    rsa_to_bytes(out, r, limbs);
+    return true;
+  }
+}
+fn rsa_mgf1[s, o](seed: [u8]@s, out: [u8]@o) {
+  region r {
+    let data: [u8]@r = new(r, [u8], len(seed) + 4);
+    let digest: [u8]@r = new(r, [u8], 32);
+    copy(sub(data, 0, len(seed)), seed);
+    var counter: i64 = 0; var at: i64 = 0;
+    while at < len(out) {
+      data[len(seed)] = (counter >> 24) & 255;
+      data[len(seed) + 1] = (counter >> 16) & 255;
+      data[len(seed) + 2] = (counter >> 8) & 255;
+      data[len(seed) + 3] = counter & 255;
+      sha256(data, digest);
+      let n: i64 = min(32, len(out) - at);
+      copy(sub(out, at, n), sub(digest, 0, n));
+      at = at + n; counter = counter + 1;
+    }
+  }
+}
+// PKCS #1 v1.5 with a SHA-256 digest: signature^e mod n must be 00 01 FF.. 00 DigestInfo.
+fn rsa_pkcs1_sha256[n, s, h](n: [u8]@n, e: i64, sig: [u8]@s, hash: [u8]@h) -> bool {
+  if len(hash) != 32 { return false; }
+  if !rsa_ok(n, e, sig) { return false; }
+  region r {
+    let em: [u8]@r = new(r, [u8], len(n));
+    if !rsa_mod_exp(em, n, e, sig) { return false; }
+    if (em[0] != 0) || (em[1] != 1) { return false; }
+    var i: i64 = 2;
+    while (i < len(em)) && (em[i] == 255) { i = i + 1; }
+    if (i < 10) || (i >= len(em)) || (em[i] != 0) { return false; }  // at least 8 bytes of FF
+    i = i + 1;
+    if (len(em) - i) != 51 { return false; }
+    if !same_secret(sub(em, i, 19), flat(RSA_DIGEST_INFO)) { return false; }
+    return same_secret(sub(em, i + 19, 32), hash);
+  }
+}
+// RSASSA-PSS with SHA-256, MGF1-SHA-256 and the given salt length (32 for TLS 1.3).
+fn rsa_pss_sha256[n, s, m](n: [u8]@n, e: i64, sig: [u8]@s, message: [u8]@m, salt_len: i64) -> bool {
+  if !rsa_ok(n, e, sig) { return false; }
+  if (salt_len < 0) || (salt_len > 64) { return false; }
+  let bits: i64 = rsa_bit_len(n);
+  let em_bits: i64 = bits - 1;
+  let em_len: i64 = (em_bits + 7) / 8;
+  if em_len < (32 + salt_len + 2) { return false; }
+  region r {
+    let full: [u8]@r = new(r, [u8], len(n));
+    if !rsa_mod_exp(full, n, e, sig) { return false; }
+    var from: i64 = 0;
+    if len(n) > em_len {
+      if len(n) != (em_len + 1) { return false; }
+      if full[0] != 0 { return false; }
+      from = 1;
+    }
+    let em: [u8]@r = sub(full, from, em_len);
+    if em[em_len - 1] != 188 { return false; }
+    let db_len: i64 = em_len - 33;
+    let masked: [u8]@r = sub(em, 0, db_len);
+    let h: [u8]@r = sub(em, db_len, 32);
+    let db: [u8]@r = new(r, [u8], db_len);
+    let mask: [u8]@r = new(r, [u8], db_len);
+    let m_hash: [u8]@r = new(r, [u8], 32);
+    sha256(message, m_hash);
+    rsa_mgf1(h, mask);
+    for i in 0..db_len { db[i] = masked[i] ^ mask[i]; }
+    let unused: i64 = (em_len * 8) - em_bits;
+    if unused > 0 {
+      if (masked[0] >> (8 - unused)) != 0 { return false; }
+      db[0] = db[0] & (255 >> unused);
+    }
+    let ps: i64 = db_len - salt_len - 1;
+    if ps < 0 { return false; }
+    for i in 0..ps { if db[i] != 0 { return false; } }
+    if db[ps] != 1 { return false; }
+    let salt: [u8]@r = sub(db, ps + 1, salt_len);
+    let prime: [u8]@r = new(r, [u8], 8 + 32 + salt_len);
+    for i in 0..8 { prime[i] = 0; }
+    copy(sub(prime, 8, 32), m_hash);
+    copy(sub(prime, 40, salt_len), salt);
+    let check: [u8]@r = new(r, [u8], 32);
+    sha256(prime, check);
+    return same_secret(h, check);
+  }
+}

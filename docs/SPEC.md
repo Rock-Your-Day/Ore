@@ -502,6 +502,11 @@ fn start(r: region) -> bool uses file {
 cipher_key` `x25519(out, secret, point)` `p256_public p256_sign p256_verify` `random_bytes(out)` `same_secret(a, b)` `wipe(a)`
 `add_base64 from_base64`.
 
+`use rsa`: `rsa_pkcs1_sha256(modulus, e, signature, hash)` and `rsa_pss_sha256(modulus, e, signature, message, salt_len)`
+verify RSA signatures with big-endian modulus and signature, an odd exponent from 3 to 2^31-1, and SHA-256. The caller
+chooses the accepted modulus sizes; use at least 2048 bits for new systems. This is a verification primitive, not yet a
+way to make `tls` trust a certificate or an arbitrary web site.
+
 **This code has not been reviewed by anyone outside this project.** It passes the Wycheproof vectors, works with
 the TLS of OpenSSL, Go and Chromium, withstands the attacks in `tests/tls/`, and a test shows that the steps and addresses of the secret
 operations do not depend on the secrets on x86. That does not replace a review by people who do this for a living, and copies of
