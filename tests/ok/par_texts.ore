@@ -1,0 +1,37 @@
+//@tests/ok/par_texts.ore
+// A parallel block may read texts, which can be views of static memory, while the cores write numbers on the heap.
+// The run-time check that keeps the two apart once counted the whole heap as static memory and stopped such programs.
+use io, text;
+struct Entry@r { name: [u8]@r, tags: [[u8]@r]@r }
+fn size[r](e: Entry@r) -> i64 {
+  var n: i64 = len(e.name);
+  for i in 0..len(e.tags) { n = n + len(e.tags[i]); }
+  return n;
+}
+fn main() -> i64 uses write {
+  region r {
+    let names: [[u8]@r]@r = new(r, [[u8]@r], 3);
+    names[0] = "abc"; names[1] = copied(r, "de"); names[2] = "";
+    let entries: [Entry@r]@r = new(r, [Entry@r], 3);
+    for i in 0..3 {
+      let tags: [[u8]@r]@r = new(r, [[u8]@r], i);
+      for k in 0..i { tags[k] = "tag"; }
+      entries[i] = Entry(names[i], tags);
+    }
+    region results {
+      let lengths: [i64]@results = new(results, [i64], 3);
+      let sizes: [i64]@results = new(results, [i64], 3);
+      parallel i in 0..3 split a: [i64]@p = lengths step 1 split b: [i64]@q = sizes step 1 {
+        a[0] = len(names[i]);
+        b[0] = size(entries[i]);
+      }
+      for i in 0..3 {
+        print_int(lengths[i]); print(" "); print_int(sizes[i]); print("\n");
+      }
+    }
+  }
+  return 0;
+}
+//= 3 3
+//= 2 5
+//= 0 6
