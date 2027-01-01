@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """install.sh with the packages of tools/package.py, on this machine: install, run programs, build for other systems,
-install again, update, a new version that does not run, and everything it has to refuse.  install.py DIRECTORY_OF_PACKAGES VERSION"""
-import glob, hashlib, os, platform, shutil, subprocess, sys, tarfile, tempfile
+install again, update, a new version that does not run, and everything it has to refuse; then 'ore update' against
+releases that a server here offers as GitHub does.  install.py DIRECTORY_OF_PACKAGES VERSION"""
+import glob, hashlib, http.server, os, platform, pty, shutil, subprocess, sys, tarfile, tempfile, threading
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if len(sys.argv) != 3: sys.exit(__doc__)
 dist, version = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -107,4 +108,91 @@ check("nothing to download: an error", r.returncode == 1 and "cannot download" i
 os.mkdir(T + "/fake"); open(T + "/fake/uname", "w").write('#!/bin/sh\ncase $1 in -s) echo Plan9;; *) echo mips;; esac\n'); os.chmod(T + "/fake/uname", 0o755)
 r = install(T + "/never", PATH=f"{T}/fake:{os.environ['PATH']}")
 check("a system without a package: says so", r.returncode == 1 and "no package for Plan9 on mips" in r.stderr, (r.returncode, r.stderr))
+# ---- ore update ----
+releases, latest, asked = {}, [None], []          # tag -> directory of its files; the tag that /latest leads to
+class Releases(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_HEAD(self): self.answer(False)
+    def do_GET(self): self.answer(True)
+    def answer(self, body):
+        asked.append(self.path); p = self.path.split("/"); data = b""; status = 404
+        if self.path == "/latest" and latest[0]: self.send_response(302); self.send_header("Location", "/tag/" + latest[0]); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if len(p) == 3 and p[1] == "tag": status = 200
+        elif len(p) == 4 and p[1] == "download" and p[2] in releases and os.path.isfile(f"{releases[p[2]]}/{p[3]}"): status, data = 200, read(f"{releases[p[2]]}/{p[3]}")
+        self.send_response(status); self.send_header("Content-Length", str(len(data))); self.end_headers()
+        if body: self.wfile.write(data)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases); threading.Thread(target=server.serve_forever, daemon=True).start()
+web = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ore_release_url", "ore_version", "ore_home")}
+web["ORE_RELEASES"] = f"http://127.0.0.1:{server.server_port}"
+def offer(tag, change=lambda d: None):
+    def make(d): write(d + "/VERSION", tag + "\n"); change(d)
+    releases[tag] = release("tag-" + tag, make)
+def installed(tag, where):
+    r = install(where, releases[tag]); assert r.returncode == 0, r.stderr
+    return where + "/tools/ore"
+def update(ore_, *a): asked.clear(); return run(ore_, "update", *a, env=web, cwd=T, stdin=subprocess.DEVNULL)
+def answered(ore_, answer, *a):
+    """ore update at a terminal, where somebody types 'answer'"""
+    asked.clear(); here, there = pty.openpty()
+    p = subprocess.Popen([ore_, "update", *a], stdin=there, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=web, cwd=T); os.close(there)
+    os.write(here, answer.encode()); out = p.communicate(timeout=300)[0]; os.close(here); return p.returncode, out
+def version_of(ore_): return run(ore_, "version").stdout
+V1, V2, V3 = "v2099.01.02", "v2099.01.02.2", "v2099.02.01"
+for tag in (V1, V2, V3): offer(tag)
+def source_copy(d):
+    os.makedirs(d + "/tools"); shutil.copy(root + "/tools/ore", d + "/tools/ore"); return d + "/tools/ore"
+built = source_copy(f"{T}/from-source"); latest[0] = V3
+for a in ([], [V2], ["-y"]):
+    r = update(built, *a)
+    check(f"built from source: update {' '.join(a)} says there are none, and asks nobody", (r.returncode, r.stdout, asked) == (0, "No updates: this copy of Ore was compiled from source.\n", []), (r.returncode, r.stdout, r.stderr, asked))
+# which is newer: only VERSION differs, and nothing is asked at a terminal
+looker = installed(V1, f"{T}/looker")
+for have, newest_, says in ((V1, V1, "latest"), (V1, V2, "available"), (V2, V1, "newer"), (V2, V3, "available"), ("v2099.12.31", "v2100.01.01", "available"),
+                            ("v2099.01.02.9", "v2099.01.02.10", "available"), (V1 + "-rc1", V1, "available"), ("v2099.01.03-rc1", V1, "newer"), (V2 + "-rc1", V1, "newer")):
+    write(f"{T}/looker/VERSION", have + "\n"); latest[0] = newest_; r = update(looker)
+    want_ = {"latest": f"You are running the latest version, {have}.\n", "newer": f"You are running {have}, which is newer than the latest release, {newest_}.\n",
+             "available": f"You are running {have}. {newest_} is available.\nNothing was changed. To do it without being asked: ore update -y\n"}[says]
+    check(f"running {have}, latest {newest_}: {says}", (r.returncode, r.stdout, asked) == (0, want_, ["/latest", "/tag/" + newest_]), (r.returncode, r.stdout, r.stderr, asked))
+mine_ = f"{T}/updating"; ore_ = installed(V1, mine_); write(mine_ + "/lib/mine.ore", "kept"); latest[0] = V2
+before = tree(mine_)
+for typed in ("n\n", "\n", "no thanks\n"):
+    code, out = answered(ore_, typed)
+    check(f"asked, and answered {typed!r}: nothing changes", code == 0 and "Update? [y/N] " in out and "Nothing was changed." in out and tree(mine_) == before, (code, out))
+code, out = answered(ore_, "y\n")
+check("asked, and answered y: updated, my file kept", code == 0 and "Update? [y/N] " in out and f"Ore {V2} is installed" in out and version_of(ore_) == V2 + "\n" and read(mine_ + "/lib/mine.ore") == b"kept", (code, out))
+latest[0] = V3; r = update(ore_, "-y")
+check("-y updates without asking", r.returncode == 0 and "Update?" not in r.stdout and f"Ore {V3} is installed" in r.stdout and version_of(ore_) == V3 + "\n", (r.returncode, r.stdout, r.stderr))
+check("and then it is the latest", update(ore_).stdout == f"You are running the latest version, {V3}.\n")
+before = tree(mine_)
+r = update(ore_, V1)
+check("an older one by name: says so, and changes nothing unasked", r.returncode == 0 and f"{V1} is older than {V3}" in r.stdout and f"ore update -y {V1}\n" in r.stdout and tree(mine_) == before, (r.returncode, r.stdout, r.stderr))
+code, out = answered(ore_, "y\n", V1)
+check("goes back after y", code == 0 and "Go back? [y/N] " in out and version_of(ore_) == V1 + "\n", (code, out))
+r = update(ore_, V3[1:])
+check("a newer one by name, without the v and without a question", r.returncode == 0 and "?" not in r.stdout and version_of(ore_) == V3 + "\n", (r.returncode, r.stdout, r.stderr))
+r = update(ore_, "-y", V2)
+check("-y goes back without asking", r.returncode == 0 and version_of(ore_) == V2 + "\n", (r.returncode, r.stdout, r.stderr))
+check("the one that is installed already", update(ore_, V2).stdout == f"You are running {V2} already.\n" and asked == [])
+before = tree(mine_)
+r = update(ore_, "v2099.03.03")
+check("a release that there is not: an error", r.returncode == 1 and "there is no release v2099.03.03" in r.stderr and tree(mine_) == before, (r.returncode, r.stdout, r.stderr))
+for a, says in (["newest"], "is not a version"), (["v2099.1.2"], "is not a version"), (["v2099.01.02/../x"], "is not a version"), (["v2099.01.02\nv2099.01.02"], "is not a version"), ([V1, V3], "takes one version"), (["--force"], "takes -y and a version"):
+    r = update(ore_, *a)
+    check(f"update {a!r} is refused", r.returncode == 1 and says in r.stderr and asked == [] and tree(mine_) == before, (r.returncode, r.stdout, r.stderr, asked))
+latest[0] = None; r = update(ore_)
+check("no latest release to be found: an error", r.returncode == 1 and "cannot find out the newest release" in r.stderr and tree(mine_) == before, (r.returncode, r.stdout, r.stderr))
+offer("v2099.04.04", crashes); latest[0] = "v2099.04.04"; r = update(ore_, "-y")
+check("an update to a version that does not run: refused, the old one stays", r.returncode == 1 and "nothing was changed" in r.stderr and tree(mine_) == before, (r.returncode, r.stdout, r.stderr))
+# a development build has no newer or older
+offer("dev"); ore_ = installed("dev", f"{T}/dev-build"); latest[0] = V3
+r = update(ore_)
+check("a development build: says so, and asks nobody", r.returncode == 0 and "This is a development build" in r.stdout and asked == [], (r.returncode, r.stdout, r.stderr, asked))
+r = update(ore_, V1)
+check("and a release by name replaces it", r.returncode == 0 and version_of(ore_) == V1 + "\n", (r.returncode, r.stdout, r.stderr))
+# unpacked by hand: install.sh must not write into such a directory
+by_hand = f"{T}/by-hand"; os.makedirs(by_hand)
+with tarfile.open(f"{releases[V1]}/ore-{host}.tar.gz") as t: t.extractall(by_hand, **({"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}))
+latest[0] = V3; before = tree(by_hand); r = update(by_hand + "/tools/ore", "-y")
+check("unpacked by hand: told how to install, nothing changed", r.returncode == 1 and f"{V3} is available" in r.stdout and "unpacked by hand" in r.stderr and f"ORE_VERSION={V3} sh" in r.stderr and tree(by_hand) == before, (r.returncode, r.stdout, r.stderr))
+server.shutdown()
 print(f"{n} checks, {bad} failures on {host}"); sys.exit(bad > 0)

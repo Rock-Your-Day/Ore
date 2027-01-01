@@ -33,7 +33,7 @@ for host, compiler in HOSTS.items():
     check(f"{host}: says {version}", files.get("VERSION") == f"{version}\n".encode(), files.get("VERSION"))
     check(f"{host}: its compiler is the one this source builds", files.get(f"build/{compiler}") == built[compiler])
     differ = [p for p, data in files.items() if p != "VERSION" and not p.startswith("build/") and data != read(root, p)]
-    check(f"{host}: every other file is the one of this source", not differ and {"tools/ore", "lib/rt.ore", "docs/SPEC.md", "LICENSE", "NOTICE"} <= set(files), differ)
+    check(f"{host}: every other file is the one of this source", not differ and {"tools/ore", "install.sh", "lib/rt.ore", "docs/SPEC.md", "LICENSE", "NOTICE"} <= set(files), differ)
 again = tempfile.mkdtemp()
 subprocess.run([sys.executable, f"{root}/tools/package.py", version, again], check=True, capture_output=True)
 check("packing this source again gives the same bytes", all(read(again, f) == read(dist, f) for f in wanted))
