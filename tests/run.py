@@ -24,7 +24,7 @@ def job(a):
         ok = b.returncode == 1 and re.search(rf": {bad[0]} ", b.stderr) is not None
         return ok, src, target, b.stderr or "(compiled)"
     if b.returncode: return False, src, target, b.stderr
-    r = subprocess.run(T[target] + [out], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    r = subprocess.run(T[target] + [out], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=tmp)       # a program may write files
     so = r.stdout.decode(errors="replace").replace("\r", ""); se = r.stderr.decode(errors="replace")
     os.remove(out)
     if bad: return bad[0] in se + so, src, target, so + se
