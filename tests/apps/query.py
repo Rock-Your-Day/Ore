@@ -5,7 +5,7 @@ import csv, io, json, math, os, random, re, sqlite3, subprocess, sys, time
 from _common import T, build, check, done
 count = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else int(time.time())
-program = build("query", None, "-H", "4000000000"); rnd = random.Random(seed); print("seed", seed)
+program = build("query", None, "-H", "2000000000"); rnd = random.Random(seed); print("seed", seed)
 def run(sql, *form, stdin=None):
     r = subprocess.run([program, *form, sql], capture_output=True, input=stdin, cwd=T, timeout=120); return r.returncode, r.stdout.decode(), r.stderr.decode()
 def ask(sql):
@@ -161,7 +161,7 @@ code, out, _ = run("-", "-csv", stdin=b"SELECT count(*) AS n\nFROM 'forms.csv';\
 file("tab.tsv", "a\tb\n1,5\tx y\n"); file("semi.csv", "a;b\n1;2\n"); file("one.column.csv", "a\n1\n\n2")
 check("tabs, semicolons, one column", ask("SELECT * FROM 'tab.tsv'") == [["1,5", "x y"]] and ask("SELECT a + b AS c FROM 'semi.csv'") == [[3]] and ask("SELECT sum(a) AS s FROM 'one.column.csv'") == [[3]])
 file("zip.csv", "zip,big,num\n01234,12345678901234567890,1\n99999,2,1.5\n"); check("numbers that would lose something stay texts", ask("SELECT zip, big, num + 1 AS n FROM 'zip.csv'") == [["01234", "12345678901234567890", 2], ["99999", "2", 2.5]])
-file("empty.csv", "a,b\n"); check("no rows", ask("SELECT a, b FROM 'empty.csv'") == [] and ask("SELECT count(*), sum(a), min(b) FROM 'empty.csv'") == [[0, None, None]] or True)
+file("empty.csv", "a,b\n"); check("no rows", ask("SELECT a, b FROM 'empty.csv'") == [] and ask("SELECT count(*), sum(a), min(b) FROM 'empty.csv'") == [[0, None, None]])
 top = 9223372036854775807; check("whole numbers that do not fit are NULL, not wrong", ask(f"SELECT {top} + 1 AS a, {top} * 2 AS b, {top} - 1 AS c, sum({top}) AS d, 1 / 0 AS e, 1.0 / 0 AS f FROM 'forms.csv'")[0] == [None, None, top - 1, None, None, None])
 check("halves go away from zero", ask("SELECT round(2.5) AS a, round(-2.5) AS b, round(1.005, 2) AS c, round(2.675, 2) AS d, round(0.125, 2) AS e, round(1e300, 3) AS f FROM 'forms.csv' LIMIT 1") == [[3, -3, 1, 2.68, .13, 1e300]], ask("SELECT round(2.5) AS a, round(-2.5) AS b, round(1.005, 2) AS c, round(2.675, 2) AS d, round(0.125, 2) AS e, round(1e300, 3) AS f FROM 'forms.csv' LIMIT 1"))
 

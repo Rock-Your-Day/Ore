@@ -3,10 +3,10 @@
 web page, which must stay a page whatever the documents and questions hold.  search.py [QUESTIONS [SEED]]"""
 import html.parser, http.client, json, math, os, random, re, socket, subprocess, sys, threading, time
 from urllib.parse import quote, quote_plus
-from _common import T, build, check, done
+from _common import T, build, check, done, start
 count = int(sys.argv[1]) if len(sys.argv) > 1 else 400
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else int(time.time()); rnd = random.Random(seed); print("seed", seed)
-program = build("search", None, "-H", "4000000000"); D = T + "/docs"; os.makedirs(D, exist_ok=True)
+program = build("search", None, "-H", "2000000000"); D = T + "/docs"; os.makedirs(D, exist_ok=True)
 
 # ---- the same in Python ----
 fold = dict(zip("àáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿ", "aaaaaaaceeeeiiiidnoooooouuuuyy"))
@@ -82,7 +82,7 @@ for i in range(30):
     name = f"{D}/{i}.md"; text = document(); open(name, "w", newline="").write(text); names.append(name); all += sections(name, text)
 class Server:
     def __init__(self, files):
-        self.p = subprocess.Popen([program, "0", *files], stdout=subprocess.PIPE, stderr=subprocess.PIPE); line = self.p.stdout.readline().decode(); self.port = int(line.split(":")[2].split("/")[0]); self.sections = int(line.split(" with ")[1].split()[0]); self.words = int(line.split(" and ")[1].split()[0])
+        self.p = start([program, "0", *files], stdout=subprocess.PIPE, stderr=subprocess.PIPE); line = self.p.stdout.readline().decode(); self.port = int(line.split(":")[2].split("/")[0]); self.sections = int(line.split(" with ")[1].split()[0]); self.words = int(line.split(" and ")[1].split()[0])
     def get(self, path, method="GET", c=None):
         own = c is None; c = c or http.client.HTTPConnection("127.0.0.1", self.port, timeout=30); c.request(method, path); r = c.getresponse(); b = r.read().decode(); self.head = r.headers
         if own: c.close()

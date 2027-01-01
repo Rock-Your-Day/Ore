@@ -2,7 +2,7 @@
 """examples/gateway in front of stand-in servers and of the real examples store and search: what goes through, what must not,
 what happens when a server is gone, and a wrong configuration.  gateway.py [SEED]"""
 import http.client, http.server, json, os, random, shutil, socket, ssl, subprocess, sys, threading, time
-from _common import T, build, check, done
+from _common import T, build, check, done, start
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else int(time.time()); rnd = random.Random(seed); print("seed", seed)
 program = build("gateway", None, "-H", "2000000000"); token = "gate-token-0123456789"; open(T + "/token", "w").write(token + "\n")
 subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", T + "/k.pem", "-out", T + "/c.pem"], check=True, capture_output=True)
@@ -25,7 +25,7 @@ class Backend:
     def stop(self): self.s.shutdown(); self.s.server_close()
 class Gate:
     def __init__(self, config, name="gate.json"):
-        open(f"{T}/{name}", "w").write(json.dumps(config)); self.p = subprocess.Popen([program, name], cwd=T, stdout=open(f"{T}/{name}.log", "w"), stderr=subprocess.STDOUT); self.file = f"{T}/{name}.log"; self.port = None; end = time.time() + 20
+        open(f"{T}/{name}", "w").write(json.dumps(config)); self.p = start([program, name], cwd=T, stdout=open(f"{T}/{name}.log", "w"), stderr=subprocess.STDOUT); self.file = f"{T}/{name}.log"; self.port = None; end = time.time() + 20
         while time.time() < end and not self.port:
             for l in self.log():
                 if l.startswith("gateway on"): self.port = int(l.split(":")[2].split("/")[0]); self.tls = l.startswith("gateway on https")
@@ -139,7 +139,7 @@ log = [l.split() for l in two.log() if l.startswith("POST /3/")]; check("a line 
 
 # ---- in front of the real examples ----
 store = build("store", None, "-H", "1000000000"); search = build("search", None, "-H", "1000000000"); os.makedirs(T + "/data", exist_ok=True); key = "store-token-0123456789"; open(T + "/key", "w").write(key); open(T + "/doc.md", "w").write("# Title\nzebra <b>crossing</b>\n")
-one = subprocess.Popen([store, "0", T + "/data", T + "/key"], stdout=subprocess.PIPE, text=True); other = subprocess.Popen([search, "0", T + "/doc.md"], stdout=subprocess.PIPE, text=True); ports = [x.stdout.readline().split(":")[2].split("/")[0] for x in (one, other)]
+one = start([store, "0", T + "/data", T + "/key"], stdout=subprocess.PIPE, text=True); other = start([search, "0", T + "/doc.md"], stdout=subprocess.PIPE, text=True); ports = [x.stdout.readline().split(":")[2].split("/")[0] for x in (one, other)]
 g = Gate({"port": 0, "certificate": "server.pem", "log": False, "routes": [{"path": "/store/", "to": ["127.0.0.1:" + ports[0]], "strip": True}, {"path": "/", "to": ["localhost:" + ports[1]]}]}, "real.json"); H = auth("Bearer " + key); body = rnd.randbytes(500000)
 check("store over HTTPS", g.ask("PUT", "/store/kv/a%2Fb", body, H)[0] == 201 and g.ask("GET", "/store/kv/a%2Fb", head=H)[2] == body and g.ask("PUT", "/store/kv/a%2Fb", b"", {**H, "If-Match": '"9"'})[0] == 412 and g.ask("GET", "/store/stats")[0] == 401)
 s, h, out = g.ask("GET", "/?q=zebra"); check("search over HTTPS, with its page and its rules for the browser", s == 200 and b"<mark>zebra</mark>" in out and "default-src 'none'" in h["Content-Security-Policy"] and h.get_all("X-Content-Type-Options") == ["nosniff"]); check("no log if none is wanted", [l for l in g.log() if l and not l.startswith(("note:", "gateway on"))] == [], g.log())

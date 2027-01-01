@@ -3,14 +3,14 @@
 writes, a file that ends at any byte, damaged files, a full disk, and a second program on the same files.  store.py [SEED]"""
 import http.client, json, os, random, resource, shutil, signal, socket, struct, subprocess, sys, threading, time
 from urllib.parse import quote
-from _common import T, build, check, done
+from _common import T, build, check, done, start
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else int(time.time()); rnd = random.Random(seed); print("seed", seed)
 program = build("store", None, "-H", "2000000000"); token = "0123456789abcdef0123456789abcdef"; open(f"{T}/token", "w").write(token + "\n")
 class Store:
     def __init__(self, name, **more):
         self.dir = f"{T}/{name}"; os.makedirs(self.dir, exist_ok=True); self.log = self.dir + "/store.log"; self.more = more; self.start()
     def start(self, **more):
-        self.p = subprocess.Popen([program, "0", self.dir, f"{T}/token"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **(more or self.more)); self.c = None
+        self.p = start([program, "0", self.dir, f"{T}/token"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **(more or self.more)); self.c = None
         line = self.p.stdout.readline().decode(); self.keys = None
         if line.startswith("store on "): self.port = int(line.split(":")[2].split("/")[0]); self.keys = int(line.split(" with ")[1].split()[0])
         else: self.p.wait()
@@ -160,9 +160,9 @@ open(s.log + ".new", "wb").write(b"left behind by a crash"); before = s.all()
 for i in range(8): s.put("big", bytes([i]) * 1000000)
 check("a new file that a crash left unfinished does no harm", {k: v for k, v in s.all().items() if k != "big"} == before and not os.path.exists(s.log + ".new")); s.stop()
 
-# ---- a full disk: a limit for the size of files does the same ----
+# ---- a full disk: a limit for the size of files does the same. macOS counts only the bytes of one call when a file is appended to ----
 def small(): signal.signal(signal.SIGXFSZ, signal.SIG_IGN); resource.setrlimit(resource.RLIMIT_FSIZE, (300000, 300000))
-s = Store("full", preexec_fn=small); s.put("a", b"small"); good = [s.put(f"v{i}", bytes(100000))[0] for i in range(5)]; have = {k: v[0] for k, v in s.all().items()}
+s = Store("full", preexec_fn=small); s.put("a", b"small"); good = [s.put(f"v{i}", bytes(100000 if i < 2 else 400000))[0] for i in range(5)]; have = {k: v[0] for k, v in s.all().items()}
 check("a full disk: 500, and what was there can be read", good == [201, 201, 500, 500, 500] and have == {"a": b"small", "v0": bytes(100000), "v1": bytes(100000)}, (good, list(have)))
 check("what still fits is taken", s.put("b", b"fits")[0] == 201); s.stop(); s.start(preexec_fn=None, close_fds=True)
 check("with room again all is well", {k: v[0] for k, v in s.all().items() if k != "b"} == have and s.put("v2", bytes(100000))[0] == 201, s.keys)
