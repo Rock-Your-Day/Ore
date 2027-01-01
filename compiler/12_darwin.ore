@@ -2,10 +2,9 @@
 // macOS on ARM64: a PIE Mach-O executable with a libSystem import and a deterministic ad-hoc signature.
 // Layout: header/code, read-only literals, data/bss, the payload, __LINKEDIT. Every static address
 // gets the ASLR slide in x27; the code itself and the calls are PC-relative.
-const MAC_NIMP: i64 = 8;
 // Names of segments and sections, and of the imported functions, in one blob.
 global MAC_SEGN: [u8: 77] = "__TEXT__DATA_CONST__DATA__PAYLOAD__LINKEDIT__PAGEZERO__text__const__data__bss";
-global MAC_NAMES: [u8: 86] = "_exit _read _write _close _clock_gettime _getentropy _sched_yield ___error ";
+global MAC_NAMES: [u8: 240] = "_exit _read _write _close _clock_gettime _getentropy _sched_yield ___error _openat _fstat _lseek _fsync _fcntl _unlinkat _mkdirat _renameat _socket _connect _bind _listen _accept _sendto _shutdown _getsockname _setsockopt _getsockopt _poll ";
 global MAC_CLEN: i64;
 global MAC_DLEN: i64;
 global MAC_RO: i64;
@@ -37,9 +36,12 @@ fn mac_used(n: i64) -> bool {
   // Only what the permissions of main need is imported. Traps always need to write and leave;
   // the seed of hash() and serial parallelism need the two others.
   let p: i64 = FEF[GX[K_MAIN]];
-  if n == 1 { return (p & 49) != 0; }                // read: read, file, net
-  if n == 3 { return (p & 48) != 0; }                // close: file and net
+  if (p & 8) != 0 { return 1 == 1; }                  // sys: any of them
+  if n == 1 { return (p & 49) != 0; }                 // read: read, file, net
+  if (n == 3) || (n == 12) { return (p & 48) != 0; }  // close, fcntl: file and net
   if n == 4 { return (p & 4) != 0; }                  // clock
+  if (n >= 8) && (n <= 15) { return (p & 16) != 0; }  // files
+  if n >= 16 { return (p & 32) != 0; }                // network
   return 1 == 1;
 }
 fn mac_name_len(n: i64) -> i64 {
