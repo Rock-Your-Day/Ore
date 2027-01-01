@@ -10,6 +10,7 @@ Each file is one whole program. The first lines of each say how to call it.
 | [get.ore](get.ore) | fetches a page from any web server over HTTPS | `tests/apps/get.py` (bad input); the HTTPS itself by `tests/tls/web.py` |
 | [sites.ore](sites.ore) | checks a list of web sites and says what is wrong with those that fail | `tests/apps/sites.py` |
 | [notes.ore](notes.ore) | a small web API that keeps notes in a file, behind a token | `tests/apps/notes.py` |
+| [issues.ore](issues.ore) | lists the open issues of a GitHub repository and creates new ones | `tests/apps/issues.py` |
 
 ## Building them
 
@@ -62,3 +63,18 @@ curl -H "Authorization: Bearer $(cat token)" -X DELETE http://127.0.0.1:8080/not
 - It answers one connection at a time, and reads and writes the whole file for each request. That suits up to the 1000
   notes it accepts, and one person; it is not a database.
 - After it has started it can open files only in `data` and can make no connection (where Linux can enforce that).
+
+## GitHub issues
+
+```
+./issues list octocat/Hello-World                    # a public repository needs no token
+gh auth token | ./issues list me/private -           # "-": the token comes from standard input
+./issues create me/repository token.txt "Title" "Text of the issue"
+```
+
+- The token is read from a file or standard input, not from the command line, where other users of the machine could see
+  it. It is never printed, and goes only to `api.github.com`, over TLS with the certificate checked.
+- `--api HOST PORT` and `--roots CERTIFICATES.pem` point it at another server, such as GitHub Enterprise. The token then
+  goes there: give it only a server you trust with it.
+- Control characters in titles and names are shown as `?`, so that an issue cannot rewrite your terminal.
+- At most 1000 entries are read, pull requests among them. It does not follow redirects of renamed repositories.
