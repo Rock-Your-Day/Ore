@@ -74,6 +74,7 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 | Changed | Run |
 |---|---|
 | anything | `./bootstrap.sh --cross`, `tests/all.py` (the same as on GitHub: programs, messages and all `tests/fuzz_*.py`, 5 minutes) |
+| `examples/` | `tests/apps/*.py` (one for each program, all run by `tests/all.py`), `tests/io.py`; add a line to `examples/README.md` |
 | a target for ARM, RISC-V or Windows | `tests/elsewhere.py`: builds programs here, runs them on a real machine that has only Python |
 | optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
 | byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |

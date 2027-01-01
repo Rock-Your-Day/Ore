@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The checks every pull request has to pass; .github/workflows/checks.yml runs the same. First ./bootstrap.sh --cross.
 Usage: tests/all.py [programs] [messages] [random] [--seed N]       all three groups without a name
-Every tests/fuzz_*.py is found by itself. CLAUDE.md lists what some changes need beyond this."""
+Every tests/fuzz_*.py and tests/apps/*.py is found by itself. CLAUDE.md lists what some changes need beyond this."""
 import glob, importlib.util, os, shutil, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__)); args = sys.argv[1:]; seed = int(time.time()) % 1000000 * 1000
 if "--seed" in args: i = args.index("--seed"); seed = int(args[i + 1]); del args[i:i + 2]
@@ -10,6 +10,7 @@ NEEDS = {"tls/constant": ["valgrind"], "tls/hostile": ["openssl", "py:cryptograp
 GROUPS = {"programs": [[n] for n in ("run", "bytes", "hosts", "io", "lock", "wasm", "math64", "floats", "tls/constant", "tls/rsa", "tls/p384", "tls/x509", "tls/web", "tls/hostile")],
           "messages": [[n] for n in ("errors", "docs", "literals", "packages")],
           "random": [[n, str(COUNT.get(n, 60)), str(seed)] for n in sorted(os.path.basename(f)[:-3] for f in glob.glob(here + "/fuzz*.py"))]}
+GROUPS["programs"] += [[f"apps/{os.path.basename(f)[:-3]}"] for f in sorted(glob.glob(here + "/apps/[!_]*.py"))]      # the programs in examples/
 if set(args) - set(GROUPS): sys.exit(__doc__)
 sys.path.insert(0, here); from targets import RUN
 if "x86_avx512 linux" not in RUN: print(("::warning title=No AVX-512::" if "GITHUB_ACTIONS" in os.environ else "") + "NOT TESTED: x86_avx512, which this processor cannot run. After changes to the optimizer or to compiler/07_x86.ore, run tests/all.py on one that can")
@@ -17,7 +18,7 @@ if "x86_sse2 windows" not in RUN: print("NOT TESTED: Windows, as there is no Win
 bad = []; start = time.time()
 for g in args or GROUPS:
     for name, *more in GROUPS[g]:
-        lack = [x for x in NEEDS.get(name, []) if not (importlib.util.find_spec(x[3:]) if x.startswith("py:") else shutil.which(x))]; line = " ".join([f"tests/{name}.py"] + more)
+        lack = [x for x in NEEDS.get(name, ["openssl"] if name.startswith("apps/") else []) if not (importlib.util.find_spec(x[3:]) if x.startswith("py:") else shutil.which(x))]; line = " ".join([f"tests/{name}.py"] + more)
         if lack: print(f"NOT TESTED: {line}, which needs {', '.join(lack)}"); bad.append(line); continue
         at = time.time(); r = subprocess.run([sys.executable, f"{here}/{name}.py"] + more, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         out = r.stdout.rstrip().split("\n")

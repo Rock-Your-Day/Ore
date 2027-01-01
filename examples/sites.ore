@@ -1,0 +1,107 @@
+//@examples/sites.ore
+// Checks a list of web sites over HTTPS and says what is wrong with those that fail.
+//   tools/ore build -o sites examples/sites.ore && ./sites SITES.txt [CERTIFICATES.pem]
+// SITES.txt has one site a line: host, host:port, host/path or host:port/path, with or without https://.
+// Empty lines and lines that start with # are skipped. Each site gets one HEAD request (and a GET if it does not
+// take HEAD), one connection per core at a time. The lines come out in the order of the file:
+//   ok    200      84 ms  example.org
+//   FAIL    -      12 ms  old.example.org  certificate expired or not yet valid
+// A site fails if there is no complete answer or its status is 400 or more.
+// Exit code 0: all are fine, 1: some failed, 2: nothing could be checked. Linux only.
+use io, text, http, http_client, webtls, lock;
+struct Site@r { name: [u8]@r, host: [u8]@r, port: i64, path: [u8]@r }
+fn why(e: i64) -> [u8]@static {
+  if e == HTTP_INVALID { return "not a usable host name or path"; }
+  if e == HTTP_TOO_LARGE { return "answer too large"; }
+  if e == HTTP_UNSUPPORTED { return "answer in a form that is not supported"; }
+  if (e == HTTP_TRUNCATED) || (e == HTTP_BAD_RESPONSE) { return "broken answer"; }
+  if e == -1048 { return "no trusted authority signed its certificate"; }
+  if e == -1045 { return "certificate expired or not yet valid"; }
+  if e == -1042 { return "certificate is for another name"; }
+  if e == -1043 { return "certificate cannot be used"; }
+  if (e == -104) || (e == -1070) || (e == -1040) { return "no TLS 1.3 with ChaCha20, or the connection was cut"; }
+  if e == -2 { return "name not found"; }
+  if e == -11 { return "no answer in time"; }
+  if e == -111 { return "connection refused"; }
+  if (e == -101) || (e == -113) { return "network unreachable"; }
+  return "";
+}
+// host[:port][/path]; the port is -1 if the line is not one of these
+fn site[a](r: region, line: [u8]@a) -> Site@r {
+  var t: [u8]@a = line;
+  if starts(t, "https://") { t = part(t, 8, len(t)); }
+  var slash: i64 = find_byte(t, '/', 0);
+  if slash < 0 { slash = len(t); }
+  var colon: i64 = find_byte(part(t, 0, slash), ':', 0);
+  var port: i64 = 443;
+  if colon >= 0 { port = int_or(part(t, colon + 1, slash), -1); }
+  else { colon = slash; }
+  if (colon == 0) || (port < 1) || (port > 65535) { port = -1; }
+  var path: [u8]@r = "/";
+  if slash < len(t) { path = copied(r, part(t, slash, len(t))); }
+  return Site(copied(r, line), copied(r, part(t, 0, colon)), port, path);
+}
+// One site, into out: error, status, milliseconds.
+fn check[h, t, o](from: Site@h, trust: Trust@t, out: [i64]@o) uses file, net, clock {
+  let start: i64 = clock();
+  region r {
+    var a: HttpResponse@r = https_request(r, "HEAD", from.host, from.port, from.path, "", "", trust, 10000, 0);
+    if (a.error == 0) && ((a.status == 405) || (a.status == 501)) { a = https_get(r, from.host, from.port, from.path, trust, 10000, 4194304); }
+    out[0] = a.error; out[1] = a.status;
+  }
+  out[2] = (clock() - start) / 1000000;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if (arg_count() < 2) || (arg_count() > 3) { log("usage: sites SITES.txt [CERTIFICATES.pem]\n"); return 2; }
+    let data: [u8]@r = new(r, [u8], 1048576);
+    let f: own stream = open_read(arg(r, 1));
+    var got: i64 = 0;
+    borrow s: stream@b = f { got = recv_all(s, data); }
+    drop(f);
+    if (got < 0) || (got == len(data)) { log("cannot read the list of sites (at most 1 MB)\n"); return 2; }
+    var trust: Trust@r = Trust("", 0);
+    if arg_count() == 3 { trust = trust_file(r, arg(r, 2)); } else { trust = trust_system(r); }
+    if trust.count == 0 { log("no trusted certificates found\n"); return 2; }
+    // everything to be read has been; from here on no file can be changed (where the system can enforce that)
+    let _: i64 = limit_files("/", "");
+    let found: list [Site@r]@r = new(r, list [Site@r]);
+    let all_lines: list [[u8]@r]@r = lines(r, sub(data, 0, got));
+    for i in 0..len(all_lines) {
+      let line: [u8]@r = trim(all_lines[i]);
+      if (len(line) == 0) || (line[0] == '#') { continue; }
+      let one: Site@r = site(r, line);
+      if one.port < 0 { log("not a site: "); log(line); log("\n"); return 2; }
+      push(found, one);
+    }
+    let n: i64 = len(found);
+    if (n == 0) || (n > 1000) { log("the list must have 1 to 1000 sites\n"); return 2; }
+    let sites: [Site@r]@r = flat(found);
+    var failed: i64 = 0;
+    let text: list [u8]@r = new(r, list [u8]);
+    // The results have a region of their own: the cores may write them and nothing else, and the compiler can see
+    // that no text read above can be a view of them.
+    region results_ {
+      let results: [i64]@results_ = new(results_, [i64], n * 3);
+      parallel i in 0..n split out: [i64]@p = results step 3 {
+        check(sites[i], trust, out);
+      }
+      for i in 0..n {
+        let error: i64 = results[i * 3]; let status: i64 = results[(i * 3) + 1];
+        let good: bool = (error == 0) && (status < 400);
+        if good { append(text, "ok    "); } else { append(text, "FAIL  "); failed = failed + 1; }
+        if error == 0 { add_int_wide(text, status, 3, ' '); } else { append(text, "  -"); }
+        add_int_wide(text, results[(i * 3) + 2], 8, ' '); append(text, " ms  "); append(text, sites[i].name);
+        if error != 0 {
+          append(text, "  ");
+          if len(why(error)) > 0 { append(text, why(error)); } else { append(text, "error "); add_int(text, error); }
+        }
+        push(text, '\n');
+      }
+    }
+    print(text);
+    log_int(n - failed); log(" of "); log_int(n); log(" fine\n");
+    if failed > 0 { return 1; }
+  }
+  return 0;
+}
