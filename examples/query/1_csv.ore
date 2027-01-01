@@ -1,0 +1,210 @@
+// query, part 1: reads CSV files into columns, on every core.
+use io, text;
+
+// Every value is one i64, and its column says what it means: a whole number, the bits of an f64, or where a text
+// is in the pool. That way a column of anything is a [i64], and cores can hand over results without copying text.
+const NOTHING: i64 = 0;                 // the type of NULL by itself, and of a column without any value
+const INT: i64 = 1;
+const REAL: i64 = 2;
+const TEXT: i64 = 3;
+const TRUTH: i64 = 4;
+const NONE: i64 = 1 << 63;              // NULL of every type but REAL, where "not a number" is NULL
+const PIECE: i64 = 4096;                // rows that one core reads at a time
+const CELL_LIMIT: i64 = 16777215;
+
+// The cells of a piece are together, column after column: cells[piece * (PIECE * columns) + column * PIECE + row % PIECE]
+struct Table@r { name: [u8]@r, columns: [[u8]@r]@r, types: [i64]@r, rows: i64, cells: [i64]@r }
+
+fn real_none() -> i64 { return bits(from_bits64(0x7ff8000000000000)); }
+fn none_of(type: i64) -> i64 { if type == REAL { return real_none(); } return NONE; }
+fn is_none(type: i64, v: i64) -> bool { if type == REAL { let x: f64 = from_bits64(v); return x != x; } return v == NONE; }
+
+// a text as one number: where it starts, how long it is, and whether quotes in it are still doubled
+fn text_ref(start: i64, size: i64, doubled: bool) -> i64 { return (start << 25) | (size << 1) | i64(doubled); }
+fn text_at[p](pool: [u8]@p, v: i64) -> [u8]@p { return sub(pool, v >> 25, (v >> 1) & CELL_LIMIT); }
+
+fn type_name(type: i64) -> [u8]@static {
+  match type { INT { return "a whole number"; } REAL { return "a number"; } TEXT { return "text"; } TRUTH { return "true or false"; } else { return "NULL"; } }
+}
+
+// Whether a cell can be a number without losing anything: 007 and numbers of 19 digits or more stay texts.
+fn kind_of[t](t: [u8]@t) -> i64 {
+  var i: i64 = i64((len(t) > 0) && (t[0] == '-'));
+  let first: i64 = i;
+  while (i < len(t)) && is_digit(t[i]) { i = i + 1; }
+  let whole: i64 = i - first;
+  if (whole > 1) && (t[first] == '0') { return TEXT; }
+  if i == len(t) { if (whole >= 1) && (whole <= 18) { return INT; } return TEXT; }
+  var digits: i64 = whole;
+  if t[i] == '.' {
+    i = i + 1;
+    while (i < len(t)) && is_digit(t[i]) { i = i + 1; digits = digits + 1; }
+  }
+  if (digits == 0) || (digits > 30) { return TEXT; }
+  if i == len(t) { return REAL; }
+  if (i < len(t)) && ((t[i] | 32) == 'e') {
+    i = i + 1;
+    if (i < len(t)) && ((t[i] == '-') || (t[i] == '+')) { i = i + 1; }
+    let from: i64 = i;
+    while (i < len(t)) && is_digit(t[i]) { i = i + 1; }
+    if (i == from) || ((i - from) > 3) { return TEXT; }
+  }
+  if i < len(t) { return TEXT; }
+  match to_f64(t) { Some(x) { if (x - x) == 0.0 { return REAL; } return TEXT; } None { return TEXT; } }
+}
+
+// The cell that starts at 'at': got[0] is its text. Returns where it ends: at a separator, a line end or the end of
+// the file; or -1 for a quote where none can be, -2 for a cell that is too long.
+fn read_cell[p, g](pool: [u8]@p, at: i64, end: i64, separator: i64, got: [i64]@g) -> i64 {
+  var i: i64 = at;
+  if (at < end) && (pool[at] == '"') {
+    var doubled: bool = false;
+    i = at + 1;
+    while true {
+      while (i < end) && (pool[i] != '"') { i = i + 1; }
+      if i >= end { return -1; }
+      if ((i + 1) < end) && (pool[i + 1] == '"') { doubled = true; i = i + 2; continue; }
+      break;
+    }
+    if ((i - at) - 1) > CELL_LIMIT { return -2; }
+    got[0] = text_ref(at + 1, (i - at) - 1, doubled);
+    i = i + 1;
+    if ((i + 1) < end) && ((pool[i] == '\r') && (pool[i + 1] == '\n')) { i = i + 1; }
+    if (i < end) && ((pool[i] != separator) && (pool[i] != '\n')) { return -1; }
+    return i;
+  }
+  while (i < end) && ((pool[i] != separator) && (pool[i] != '\n')) { if pool[i] == '"' { return -1; } i = i + 1; }
+  var stop: i64 = i;
+  if (i > at) && (((i == end) || (pool[i] == '\n')) && (pool[i - 1] == '\r')) { stop = i - 1; }
+  if (stop - at) > CELL_LIMIT { return -2; }
+  got[0] = text_ref(at, stop - at, false);
+  if stop == at { got[0] = NONE; }
+  return i;
+}
+// Turns "" into " inside a text, where it is, and returns the shorter text.
+fn undouble[p](pool: [u8]@p, v: i64) -> i64 {
+  let t: [u8]@p = text_at(pool, v);
+  var n: i64 = 0; var i: i64 = 0;
+  while i < len(t) { t[n] = t[i]; n = n + 1; if t[i] == '"' { i = i + 1; } i = i + 1; }
+  return text_ref(v >> 25, n, false);
+}
+fn count_byte[p](t: [u8]@p, c: i64) -> i64 { var n: i64 = 0; for i in 0..len(t) { if t[i] == c { n = n + 1; } } return n; }
+// Where the row that starts at 'at' ends. A line end between quotes belongs to the cell.
+fn row_end[p](pool: [u8]@p, at: i64, end: i64, quotes: bool) -> i64 {
+  var e: i64 = at - 1; var open: i64 = 0;
+  while true {
+    let from: i64 = e + 1;
+    e = find_byte(pool, '\n', from);
+    if (e < 0) || (e > end) { e = end; }
+    if quotes { open = open + count_byte(sub(pool, from, e - from), '"'); }
+    if ((open & 1) == 0) || (e >= end) { return e; }
+  }
+}
+
+// The file is in the pool from 'start' to 'end'. Columns that are not among 'names' stay texts that nobody looks at, which
+// saves most of the time; "*" among them means every column. What is wrong with the file goes to 'bad'.
+fn read_table[b](r: region, name: [u8]@r, path: [u8]@r, pool: [u8]@r, start: i64, end: i64, used: [[u8]@r]@r, bad: list [u8]@b) -> Table@r {
+  let none: Table@r = Table(name, new(r, [[u8]@r], 0), new(r, [i64], 0), 0, new(r, [i64], 0));
+  var at: i64 = start;
+  if ((end - at) >= 3) && ((pool[at] == 0xef) && ((pool[at + 1] == 0xbb) && (pool[at + 2] == 0xbf))) { at = at + 3; }
+  // how many lines and quotes there are, counted on every core
+  let blocks: i64 = ((end - at) >> 20) + 1;
+  let counts: [i64]@r = new(r, [i64], blocks * 2);
+  parallel i in 0..blocks split n: [i64]@p = counts step 2 {
+    let from: i64 = at + (i << 20);
+    let t: [u8]@r = sub(pool, from, min(1 << 20, end - from));
+    n[0] = count_byte(t, '\n'); n[1] = count_byte(t, '"');
+  }
+  var line_ends: i64 = 0; var quotes: i64 = 0;
+  for i in 0..blocks { line_ends = line_ends + counts[i * 2]; quotes = quotes + counts[(i * 2) + 1]; }
+  // the first line: names of the columns
+  let first: i64 = row_end(pool, at, end, quotes > 0);
+  var separator: i64 = ',';
+  let header: [u8]@r = sub(pool, at, first - at);
+  if ends(path, ".tsv") { separator = '\t'; } else if (find_byte(header, ',', 0) < 0) && (find_byte(header, ';', 0) >= 0) { separator = ';'; }
+  let names: list [[u8]@r]@r = new(r, list [[u8]@r]);
+  let got: [i64]@r = new(r, [i64], 1);
+  if len(trim(header)) == 0 { append(bad, path); append(bad, ": the first line must have the names of the columns"); return none; }
+  while true {
+    let e: i64 = read_cell(pool, at, end, separator, got);
+    if e < 0 { append(bad, path); append(bad, ": the first line cannot be read as CSV"); return none; }
+    if got[0] == NONE { push(names, ""); } else { push(names, trim(text_at(pool, undouble(pool, got[0])))); }
+    at = e + 1;
+    if e >= first { break; }
+  }
+  let skip: [bool]@r = new(r, [bool], len(names));
+  for c in 0..len(names) {
+    skip[c] = true;
+    for k in 0..len(used) { if equal(used[k], "*") || same_name(used[k], names[c]) { skip[c] = false; } }
+  }
+  // where each row starts; lines without anything are left out
+  let starts: [i64]@r = new(r, [i64], line_ends + 1);
+  var rows: i64 = 0;
+  while at < end {
+    let e: i64 = row_end(pool, at, end, quotes > 0);
+    if (e > at) && !((e == (at + 1)) && (pool[at] == '\r')) { starts[rows] = at; rows = rows + 1; }
+    at = e + 1;
+  }
+  // cells as texts, and of what type each column can be
+  let wide: i64 = len(names);
+  let pieces: i64 = (rows + (PIECE - 1)) / PIECE;
+  let cells: [i64]@r = new(r, [i64], (pieces * PIECE) * wide);
+  let kinds: [i64]@r = new(r, [i64], pieces * wide);
+  let notes: [i64]@r = new(r, [i64], pieces * 3);           // the first wrong row, what is wrong, cells with doubled quotes
+  parallel p in 0..pieces split mine: [i64]@m = cells step PIECE * wide split kind: [i64]@k = kinds step wide split note: [i64]@n = notes step 3 {
+    region w {
+      let cell: [i64]@w = new(w, [i64], 1);
+      for i in 0..min(PIECE, rows - (p * PIECE)) {
+        var from: i64 = starts[(p * PIECE) + i];
+        for c in 0..wide {
+          let e: i64 = read_cell(pool, from, end, separator, cell);
+          let last: bool = (e >= 0) && ((e >= end) || (pool[e] == '\n'));
+          if (e < 0) || (last != (c == (wide - 1))) {
+            if note[1] == 0 { note[0] = starts[(p * PIECE) + i]; note[1] = -3; if e < 0 { note[1] = e; } }
+            break;
+          }
+          mine[(c * PIECE) + i] = cell[0];
+          if cell[0] != NONE {
+            note[2] = note[2] + (cell[0] & 1);
+            if (kind[c] != TEXT) && !skip[c] { kind[c] = max(kind[c], kind_of(text_at(pool, cell[0]))); }
+          }
+          from = e + 1;
+        }
+      }
+    }
+  }
+  let types: [i64]@r = new(r, [i64], wide);
+  for p in 0..pieces {
+    if notes[(p * 3) + 1] < 0 {
+      append(bad, path); append(bad, " line "); add_int(bad, count_byte(sub(pool, start, notes[p * 3] - start), '\n') + 1); append(bad, ": ");
+      match notes[(p * 3) + 1] {
+        -1 { append(bad, "a quote where none can be; a cell with quotes in it is written \"like \"\"this\"\"\""); }
+        -2 { append(bad, "a cell is longer than 16 MB"); }
+        else { append(bad, "the first line has "); add_int(bad, wide); append(bad, " columns, this one has more or fewer"); }
+      }
+      return none;
+    }
+    for c in 0..wide { types[c] = max(types[c], kinds[(p * wide) + c]); }
+  }
+  for c in 0..wide { if skip[c] { types[c] = TEXT; } }
+  // doubled quotes are rare, and only this core may change the pool
+  for p in 0..pieces { if notes[(p * 3) + 2] > 0 {
+    let all: [i64]@r = sub(cells, (p * PIECE) * wide, PIECE * wide);
+    for i in 0..len(all) { if (all[i] != NONE) && ((all[i] & 1) == 1) { all[i] = undouble(pool, all[i]); } }
+  } }
+  // texts of number columns become numbers
+  parallel p in 0..pieces split mine: [i64]@m = cells step PIECE * wide {
+    for c in 0..wide {
+      let type: i64 = types[c];
+      if (type == INT) || (type == REAL) {
+        let column: [i64]@m = sub(mine, c * PIECE, PIECE);
+        for i in 0..min(PIECE, rows - (p * PIECE)) {
+          if column[i] == NONE { column[i] = none_of(type); }
+          else if type == INT { column[i] = int_or(text_at(pool, column[i]), 0); }
+          else { column[i] = bits(f64_or(text_at(pool, column[i]), 0.0)); }
+        }
+      }
+    }
+  }
+  return Table(name, flat(names), types, rows, cells);
+}

@@ -27,6 +27,11 @@ with tempfile.TemporaryDirectory() as folder:
         p = run(root / "tools/ore", "run", *target, "-o", exe, fail)
         assert p.returncode == 9 and exe.is_file(), p
 
+    # More memory than fits below the libraries of macOS is refused; such a program would not start.
+    for heap, status in ((2000000000, 0), (2000000001, 1)):
+        p = run(root / "tools/ore", "build", "-t", "arm64 macos", "-H", str(heap), "-o", work / "mac", good)
+        assert p.returncode == status and ("at most -H 2000000000" in p.stderr) == bool(status), p
+
     # An isolated suite with a single positive fixture that prints its expected line, then fails.
     suite = work / "tests"
     (suite / "ok").mkdir(parents=True)
@@ -37,4 +42,4 @@ with tempfile.TemporaryDirectory() as folder:
         (work / name).symlink_to(root / name, target_is_directory=True)
     p = run(sys.executable, suite / "run.py", "wasm wasi")
     assert p.returncode == 1 and "exit 9" in p.stdout and "0/1 passed" in p.stdout, p
-print("native and WebAssembly runs clean up, explicit outputs stay, nonzero exits fail")
+print("native and WebAssembly runs clean up, explicit outputs stay, nonzero exits fail, too much memory for macOS is refused")

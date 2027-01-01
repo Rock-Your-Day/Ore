@@ -1,0 +1,76 @@
+// store, part 3: a database for keys and values behind a web API. What it has confirmed survives a crash or a power cut.
+//   tools/ore build -H 4000000000 -o store examples/store/*.ore
+//   openssl rand -hex 24 > token && mkdir -m 700 data && ./store 8080 data token
+//   curl -H "Authorization: Bearer $(cat token)" -T photo.jpg http://127.0.0.1:8080/kv/photo
+// It listens on this machine only: examples/gateway makes it reachable over HTTPS. One program per directory.
+use lock;
+
+// Serves until the store must be opened again. One connection at a time, so changes never overlap.
+fn serve[s, a](door: stream@s, app: App@a, full: bool) uses net, file, clock {
+  while (app.store.n[AGAIN] == 0) && (full || !wants_compact(app.store)) {
+    let c: own stream = accept(door, 10000);
+    borrow p: stream@q = c {
+      serve_requests(p, REQUEST_LIMIT, 30, app, answer);
+      let _: i64 = finish(p, 1000);
+    }
+    drop(c);
+  }
+}
+fn token_in(r: region, path: [u8]@r) -> [u8]@r uses file {
+  let buf: [u8]@r = new(r, [u8], 4096);
+  let f: own stream = open_read(path);
+  var got: i64 = 0;
+  borrow s: stream@b = f { got = recv_all(s, buf); }
+  drop(f);
+  var end: i64 = find_byte(sub(buf, 0, max(got, 0)), '\n', 0);
+  if end < 0 { end = max(got, 0); }
+  let token: [u8]@r = trim(sub(buf, 0, end));
+  for i in 0..len(token) { if (token[i] <= ' ') || (token[i] > 126) { return ""; } }
+  if (len(token) < 16) || (len(token) > 512) { return ""; }
+  return token;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 4 { log("usage: store PORT DIRECTORY TOKEN_FILE\n"); return 2; }
+    let port: i64 = int_or(arg(r, 1), -1);
+    if (port < 0) || (port > 65535) { log("bad port\n"); return 2; }
+    let dir: [u8]@r = arg(r, 2);
+    let token: [u8]@r = token_in(r, arg(r, 3));
+    if len(token) == 0 { log("the token file must start with a line of 16 to 512 characters without spaces\n"); return 2; }
+    let l: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow door: stream@b = l {
+      bad = stream_error(door);
+      if bad == 0 {
+        // from here on only files below the directory can be opened, and no other connection made or port used
+        if limit_files(dir, dir) != 0 { log("note: this system cannot limit the program to the directory\n"); }
+        let _: i64 = limit_ports("", "");
+        var first: bool = true;
+        var anew: bool = false;               // the disk reported an error: what it has of the file is not certain
+        var full: bool = false;               // there was no room for a new file; what is there can still be read
+        while true {
+          region g {                          // all memory of one opening of the store is given back before the next
+            let s: Store@g = open_store(g, dir);
+            if len(s.what) > 0 { log("store: "); log(s.what); log("\n"); exit(1); }
+            if s.n[TORN] > 0 { log("store: cutting off "); log_int(s.n[TORN]); log(" bytes of a change that was interrupted\n"); }
+            if (anew || wants_compact(s)) && !full {
+              let e: i64 = compact(s);
+              full = e != 0; anew = false;
+              if e != 0 { log("store: cannot write a new file: error "); log_int(e); log("\n"); }
+              continue;
+            }
+            if first {
+              first = false;
+              print("store on http://127.0.0.1:"); print_int(local_port(door)); print("/ with "); print_int(size(s.index)); print(" keys\n");
+            }
+            serve(door, App(s, copied(g, token)), full);
+            full = false; anew = s.n[AGAIN] == 2;
+          }
+        }
+      }
+    }
+    drop(l);
+    log("cannot listen: error "); log_int(bad); log("\n");
+    return 1;
+  }
+}

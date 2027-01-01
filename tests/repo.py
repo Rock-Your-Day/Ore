@@ -15,14 +15,26 @@ for p in files("examples/*.ore"):
     if f"({n}.ore)" not in listing: bad.append(f"{p} is not listed in examples/README.md")
     if not re.search(r"^// \S", "\n".join(read(p).split("\n")[:4]), re.M): bad.append(f"{p} does not start with a comment that says what it does")
     if not re.search(rf'examples/{n}\.ore|build\(t, "{n}", "examples"\)|build\("{n}"', tests): bad.append(f"no test builds {p}: add tests/apps/{n}.py")
+# a bigger one is a folder with numbered files, so that examples/NAME/*.ore gives them in order, and a README.md that explains each
+folders = [d for d in files("examples/*/") if files(d + "/*.ore")]
+for d in folders:
+    n = os.path.basename(d); parts = files(d + "/*.ore"); own = os.path.join(d, "README.md"); about = read(own) if os.path.exists(os.path.join(root, own)) else ""
+    if f"({n}/README.md)" not in listing: bad.append(f"{d}/README.md is not listed in examples/README.md")
+    if not about: bad.append(f"{d} has no README.md")
+    if f"examples/{n}/*.ore" not in about: bad.append(f"{d}/README.md does not say how to build it")
+    if [name(p).split("_")[0] for p in parts] != [str(i + 1) for i in range(len(parts))] or len(parts) > 9: bad.append(f"the files of {d} are not numbered 1_NAME.ore, 2_NAME.ore and so on")
+    for p in parts + files(d + "/*/*.ore"):
+        if f"({os.path.relpath(p, d)})" not in about: bad.append(f"{p} is not explained in {d}/README.md")
+        if not read(p).startswith("// "): bad.append(f"{p} does not start with a comment that says what it does")
+    if not re.search(rf'build\("{n}"', tests): bad.append(f"no test builds {d}: add tests/apps/{n}.py")
 
 # relative links and named test files exist
-for doc in ["README.md", "CLAUDE.md", "docs/SPEC.md", "examples/README.md", "bench/README.md", "llm/README.md"]:
+for doc in ["README.md", "CLAUDE.md", "docs/SPEC.md", "examples/README.md", "bench/README.md", "llm/README.md"] + files("examples/*/README.md"):
     text = read(doc)
     prose = re.sub(r"```.*?```|`[^`\n]*`", "", text, flags=re.S)          # "new_map[i64, f64](r)" in code is not a link
     for link in re.findall(r"\]\(([^)#:\s]+)(?:#[^)]*)?\)", prose):
         if not os.path.exists(os.path.join(root, os.path.dirname(doc), link)): bad.append(f"{doc}: link to {link}, which does not exist")
-    for path in re.findall(r"`((?:tests|tools|examples)/[\w/]+\.(?:py|ore|mjs))\b", text):
+    for path in re.findall(r"`((?:tests|tools|examples)/[\w/]+(?:\.(?:py|ore|mjs))?)[`\s]", text):
         if not os.path.exists(os.path.join(root, path)): bad.append(f"{doc}: names {path}, which does not exist")
 
 # every library that programs can use is in the specification, and every call of the HTTP client

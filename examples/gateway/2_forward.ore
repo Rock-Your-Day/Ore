@@ -1,0 +1,166 @@
+// gateway, part 2: one request on its way to a backend, and the answer on its way back.
+use http, http_client;
+const ANSWER_LIMIT: i64 = 268435456;     // bytes, the most that http_request takes
+const DOWN: i64 = 2000000000;            // a backend that refused a connection is left alone for two seconds
+
+// What a core works with: a copy of the routes, as all memory of a struct is in one region, and its own notes: until when
+// each backend is not asked, and which one of a route is next.
+struct Way@w { routes: [Route@w]@w, secure: bool, log_: bool, down: [i64]@w, turn: [i64]@w }
+fn way_of[g](w: region, g: Gate@g, core: i64) -> Way@w {
+  let routes: list [Route@w]@w = new(w, list [Route@w]);
+  let turn: [i64]@w = new(w, [i64], len(g.routes));
+  for i in 0..len(g.routes) {
+    let f: Route@g = g.routes[i];
+    let to: list [Backend@w]@w = new(w, list [Backend@w]);
+    for k in 0..len(f.to) { let b: Backend@g = f.to[k]; push(to, Backend(copied(w, b.host), b.port, copied(w, b.name), b.number)); }
+    push(routes, Route(copied(w, f.path), flat(to), f.strip, copied(w, f.token), f.ms));
+    turn[i] = core % len(f.to);
+  }
+  return Way(flat(routes), g.secure, g.log_, new(w, [i64], g.backends), turn);
+}
+
+// A path as a server may understand it that is more generous than this one: without percent signs, with "\" as "/", "//" as
+// one, and nothing between ";" and the next "/". None if a part of it is "." or "..", or if it is not a path at all.
+fn plain_path[p](r: region, path: [u8]@p) -> Option[[u8]@r]@r {
+  if find_byte(path, '#', 0) >= 0 { return Option.None; }
+  match url_decoded(r, path) {
+    None { return Option.None; }
+    Some(t) {
+      let o: list [u8]@r = new(r, list [u8]);
+      var from: i64 = 0; var skip: bool = false;                       // where the current part starts in 'o'
+      for i in 0..len(t) + 1 {
+        var c: i64 = '/';
+        if i < len(t) { c = t[i]; }
+        if c == 0 { return Option.None; }
+        if c == '\\' { c = '/'; }
+        if c == ';' { skip = true; }
+        if c != '/' { if !skip { push(o, c); } continue; }
+        let n: i64 = len(o) - from;
+        if ((n == 1) && (o[from] == '.')) || ((n == 2) && ((o[from] == '.') && (o[from + 1] == '.'))) { return Option.None; }
+        if (i < len(t)) && ((n > 0) || (len(o) == 0)) { push(o, '/'); }
+        from = len(o); skip = false;
+      }
+      return Option.Some(flat(o));
+    }
+  }
+}
+// The route with the longest path that the request starts with, or -1. "/store" belongs to "/store/" too.
+fn route_of[g, p](routes: [Route@g]@g, path: [u8]@p) -> i64 {
+  var best: i64 = -1; var most: i64 = 0;
+  for i in 0..len(routes) {
+    let to: [u8]@g = routes[i].path;
+    if (len(to) > most) && (starts(path, to) || equal(path, part(to, 0, len(to) - 1))) { best = i; most = len(to); }
+  }
+  return best;
+}
+// A header that belongs to one connection and not to the message, and those that only the gateway may set.
+fn stays_here[n, c](name: [u8]@n, connection: [u8]@c) -> bool {
+  let mine: [u8]@static = " connection keep-alive proxy-connection proxy-authenticate proxy-authorization te trailer transfer-encoding upgrade content-length host expect forwarded x-real-ip x-content-type-options ";
+  region r {
+    let t: list [u8]@r = new(r, list [u8]);
+    push(t, ' '); for i in 0..len(name) { push(t, lower(name[i])); } push(t, ' ');
+    if (find(mine, flat(t), 0) >= 0) || starts(flat(t), " x-forwarded-") { return true; }
+  }
+  // "Connection: close, x-mine" makes x-mine one too
+  var at: i64 = 0;
+  while at < len(connection) {
+    var e: i64 = find_byte(connection, ',', at);
+    if e < 0 { e = len(connection); }
+    if same_word(trim(part(connection, at, e)), name) { return true; }
+    at = e + 1;
+  }
+  return false;
+}
+// The header lines of a message that go on, without 'but'. Each ends with "\r\n".
+fn add_headers[o, h](o: list [u8]@o, head: [u8]@h, but: [u8]@static) {
+  let connection: [u8]@h = header(head, "connection");
+  var at: i64 = 0;
+  while at < len(head) {
+    var e: i64 = find_byte(head, '\n', at);
+    if e < 0 { e = len(head); }
+    let l: [u8]@h = chomp(part(head, at, e));
+    let c: i64 = find_byte(l, ':', 0);
+    if c > 0 { let name: [u8]@h = part(l, 0, c); if !stays_here(name, connection) && !same_word(name, but) { append(o, l); append(o, "\r\n"); } }
+    at = e + 1;
+  }
+}
+fn refuse[s](r: region, to: stream@s, status: i64, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, status_text(status)); push(body, '\n');
+  add_reply(o, status, "text/plain", flat(body), keep);
+  return send_all(to, o) == 0;
+}
+fn note[w, q](r: region, way: Way@w, q: Request@q, status: i64, size: i64, start: i64, where_: [u8]@w) uses write, clock {
+  if !way.log_ { return; }
+  let o: list [u8]@r = new(r, list [u8]);
+  append(o, q.method); push(o, ' ');
+  for i in 0..min(len(q.path), 200) { if (q.path[i] > 32) && (q.path[i] < 127) { push(o, q.path[i]); } else { push(o, '?'); } }
+  push(o, ' '); add_int(o, status); push(o, ' '); add_int(o, size); append(o, " bytes "); add_int(o, (clock() - start) / 1000000); append(o, " ms "); append(o, where_); push(o, '\n');
+  print(o);
+}
+// No connection at all: the backend has seen nothing of the request, so another one can have it, whatever it asks for.
+fn not_sent(e: i64) -> bool { return (e == -111) || ((e == -113) || (e == -101)); }
+
+fn answer[s, q, w](r: region, to: stream@s, q: Request@q, way: Way@w) -> bool uses write, file, net, clock {
+  let start: i64 = clock();
+  // "/%61dmin/" and "//admin/" are not "/admin/" here, but may be for the server behind: a path must lead to one route, however
+  // it is read. Otherwise a token that protects a part of a server could be avoided.
+  let n: i64 = route_of(way.routes, q.path);
+  var sure: bool = false;
+  match plain_path(r, q.path) { Some(plain) { sure = route_of(way.routes, plain) == n; } None { } }
+  if !sure { note(r, way, q, 400, 0, start, "-"); return refuse(r, to, 400, q.keep); }
+  if n < 0 { note(r, way, q, 404, 0, start, "-"); return refuse(r, to, 404, q.keep); }
+  let route: Route@w = way.routes[n];
+  if !http_client_method(q.method) { note(r, way, q, 405, 0, start, "-"); return refuse(r, to, 405, q.keep); }
+  let head: list [u8]@r = new(r, list [u8]);
+  if len(route.token) > 0 {
+    let given: [u8]@q = header(q.head, "authorization");
+    if (!starts(given, "Bearer ") || (len(given) != (len(route.token) + 7))) || !same_secret(part(given, 7, len(given)), route.token) { note(r, way, q, 401, 0, start, "-"); return refuse(r, to, 401, q.keep); }
+    add_headers(head, q.head, "authorization");           // the token is for the gateway, the backend need not know it
+  } else { add_headers(head, q.head, ""); }
+  let host: [u8]@q = header(q.head, "host");
+  if len(host) > 0 { append(head, "X-Forwarded-Host: "); append(head, host); append(head, "\r\n"); }
+  append(head, "X-Forwarded-Proto: http"); if way.secure { push(head, 's'); } append(head, "\r\n");
+  let path: list [u8]@r = new(r, list [u8]);
+  if !route.strip { append(path, q.path); } else if len(q.path) < len(route.path) { push(path, '/'); } else { append(path, part(q.path, len(route.path) - 1, len(q.path))); }
+  if len(q.query) > 0 { push(path, '?'); append(path, q.query); }
+  let read_only: bool = equal(q.method, "GET") || equal(q.method, "HEAD");
+  if read_only && (len(q.body) > 0) { note(r, way, q, 400, 0, start, "-"); return refuse(r, to, 400, q.keep); }
+
+  // in turn, those that were down lately last
+  let count: i64 = len(route.to);
+  let first: i64 = way.turn[n];
+  way.turn[n] = (first + 1) % count;
+  var status: i64 = 502; var where_: [u8]@w = "-";
+  for round_ in 0..2 {
+    for i in 0..count {
+      let b: Backend@w = route.to[(first + i) % count];
+      if (way.down[b.number] > start) != (round_ == 1) { continue; }
+      where_ = b.name;
+      let a: HttpResponse@r = http_request(r, q.method, b.host, b.port, flat(path), flat(head), q.body, route.ms, ANSWER_LIMIT);
+      if a.error == 0 { way.down[b.number] = 0; return give(r, to, way, q, a, start, where_); }
+      if not_sent(a.error) { way.down[b.number] = clock() + DOWN; continue; }
+      // the backend may have done what was asked: only reading is safe to repeat
+      if a.error == HTTP_INVALID { status = 400; where_ = "-"; }              // nothing was sent: too long a path or head
+      else if a.error == -11 { status = 504; } else if read_only { continue; }
+      note(r, way, q, status, 0, start, where_);
+      return refuse(r, to, status, q.keep);
+    }
+  }
+  note(r, way, q, status, 0, start, where_);
+  return refuse(r, to, status, q.keep);
+}
+fn give[s, w, q](r: region, to: stream@s, way: Way@w, q: Request@q, a: HttpResponse@r, start: i64, where_: [u8]@w) -> bool uses write, clock {
+  let o: list [u8]@r = new(r, list [u8]); let more: list [u8]@r = new(r, list [u8]);
+  var kind: [u8]@r = header(a.head, "content-type");
+  if len(kind) == 0 { kind = "application/octet-stream"; }
+  append(more, kind); append(more, "\r\n"); add_headers(more, a.head, "content-type"); resize(more, len(more) - 2);
+  var size: i64 = len(a.body);
+  if equal(q.method, "HEAD") { size = int_or(header(a.head, "content-length"), 0); }
+  add_head(o, a.status, flat(more), size, q.keep);
+  append(o, a.body);
+  let good: bool = send_all(to, o) == 0;
+  note(r, way, q, a.status, len(a.body), start, where_);
+  return good;
+}

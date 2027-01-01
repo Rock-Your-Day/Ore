@@ -133,7 +133,8 @@ tar -xzf ore-linux-x86_64.tar.gz -C ore
 ```
 
 Check the bundled `docs/SPEC.md` for the features in your version. For example, macOS file and network support
-landed after `v2027.01.01`. On `main`, Mac programs run on one core and have no kernel permission sandbox.
+landed after `v2027.01.01`. On `main`, Mac programs run on one core with at most 2 GB of memory (`-H 2000000000`)
+and have no kernel permission sandbox.
 For HTTPS requests to arbitrary web servers, build for Linux with `ore build -t "arm64 linux" ...`.
 
 ### Try a development build
@@ -185,8 +186,18 @@ The language is described in [docs/SPEC.md](docs/SPEC.md), short enough to give 
 
 ## Programs you can run
 
-Whole programs in [examples/](examples/README.md), each one file. On a Mac all but `get.ore` and `sites.ore` work; those two call
-any web server over HTTPS, which so far needs Linux.
+Whole programs in [examples/](examples/README.md). The bigger ones are folders of a few files, each with a README:
+
+| Program | What it does |
+|---|---|
+| [query](examples/query/README.md) | SQL on CSV files, on every core: joins, groups and sorting over 5 million rows (213 MB) in 0.9 seconds |
+| [store](examples/store/README.md) | a database for keys and values with a web API. What it confirmed is there after a crash |
+| [search](examples/search/README.md) | full-text search over text and Markdown, as a command, a web page and JSON |
+| [agent](examples/agent/README.md) | an AI assistant that reads, searches, calculates and writes, within limits that do not depend on the model |
+| [gateway](examples/gateway/README.md) | one HTTPS address in front of several servers, with tokens, and without those that are down |
+
+They fit together: the gateway makes the others reachable over HTTPS, and the agent talks to the [server for open models](llm/README.md).
+The smaller ones are one file each:
 
 | Program | What it does |
 |---|---|
@@ -196,6 +207,9 @@ any web server over HTTPS, which so far needs Linux.
 | [notes.ore](examples/notes.ore) | a small web API that keeps notes in a file, behind a token |
 | [get.ore](examples/get.ore) | fetches a page from any web server over HTTPS: 17 lines |
 | [fetch.ore](examples/fetch.ore) | fetches a page, over HTTPS from a server whose key you know |
+
+On a Mac all work but `get.ore` and `sites.ore`, which call any web server over HTTPS; so does the agent if its model is not on
+the same machine. That needs Linux so far.
 
 ## What makes it different
 
@@ -431,7 +445,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
 | `tests/run.py` | output and exit status of every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
-| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
+| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, detection of unexpected exit codes, and the limit of memory on macOS |
 | `tests/bytes.py` | arithmetic on bytes in vectors, on every target |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
 | `tests/wasm.py` | files, arguments and permissions of WebAssembly programs; what a program may not do it does not import |
@@ -459,7 +473,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | Command | What it does |
 |---|---|
 | `tests/tamper.py` | corrupts the toolchain and checks that the build notices |
-| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption |
+| `tests/bare/boot64.py`, `tests/bare/machine.py` | bootable images: the 64-bit entry that Firecracker uses, faults, 1 to 32 cores, disks, calls, idle time, encryption, and a clock that pauses at the start do not upset |
 | `tests/net/lossy.py` | the TCP of bootable images over a cable that loses, repeats, delays and damages packets, and against forged ones |
 | `tests/tls/vectors.py`, and `tests/tls/rsa.py`, `tests/tls/p384.py` again | the cryptography against OpenSSL and the attack collection of Project Wycheproof |
 | `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |

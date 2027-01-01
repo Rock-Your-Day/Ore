@@ -1,0 +1,94 @@
+// gateway, part 1: the configuration, a JSON file. See README.md for all of its fields.
+//   {"port": 8443, "certificate": "server.pem",
+//    "routes": [{"path": "/files/", "to": ["127.0.0.1:8080"], "strip": true},
+//               {"path": "/", "to": ["127.0.0.1:8081", "127.0.0.1:8082"]}]}
+use text, json, io, net, tls, unicode;
+
+struct Backend@r { host: [u8]@r, port: i64, name: [u8]@r, number: i64 }
+// 'path': what the path of a request starts with. 'strip': the backend gets the path without it. 'token': "" or what a
+// request must have as "Authorization: Bearer ...".
+struct Route@r { path: [u8]@r, to: [Backend@r]@r, strip: bool, token: [u8]@r, ms: i64 }
+struct Gate@r { port: i64, address: [u8]@r, key: TlsKey@r, secure: bool, limit: i64, log_: bool, routes: list [Route@r]@r, backends: i64, bad: list [u8]@r }
+
+fn wrong[r](g: list [u8]@r, what: [u8]@static, which: [u8]@r) { if len(g) == 0 { append(g, what); append(g, which); } }
+fn small_file(r: region, path: [u8]@r) -> Option[[u8]@r]@r uses file {
+  let f: own stream = open_read(path);
+  var t: [u8]@r = ""; var n: i64 = 0;
+  borrow s: stream@b = f {
+    n = stream_error(s);
+    if n == 0 { n = file_size(s); }
+    if n > 1048576 { n = -27; }
+    if n > 0 { t = new(r, [u8], n); n = recv_all(s, t); }
+  }
+  drop(f);
+  if n < 0 { return Option.None; }
+  return Option.Some(part(t, 0, n));
+}
+// A misspelt field would silently do nothing, and that is the worst kind of mistake in a file like this.
+fn only[r](bad: list [u8]@r, j: Json@r, names: [u8]@static) {
+  match j {
+    Object(n, v) { for i in 0..len(n) { region w { let t: list [u8]@w = new(w, list [u8]); push(t, ' '); append(t, n[i]); push(t, ' '); if find(names, flat(t), 0) < 0 { wrong(bad, "unknown field: ", n[i]); } } } }
+    else { wrong(bad, "an object { } is expected", ""); }
+  }
+}
+fn whole[r](bad: list [u8]@r, j: Json@r, name: [u8]@static, other: i64, least: i64, most: i64) -> i64 {
+  match field(j, name) {
+    Null { return other; }
+    Number(v) { if ((v >= f64(least)) && (v <= f64(most))) && (v == f64(i64(v))) { return i64(v); } }
+    else { }
+  }
+  wrong(bad, "not a number that is possible here: ", name);
+  return other;
+}
+fn flag[r](bad: list [u8]@r, j: Json@r, name: [u8]@static, other: bool) -> bool {
+  match field(j, name) { Null { return other; } Bool(b) { return b; } else { wrong(bad, "must be true or false: ", name); return other; } }
+}
+fn backend(r: region, bad: list [u8]@r, t: [u8]@r, number: i64) -> Backend@r {
+  let c: i64 = find_byte(t, ':', 0);
+  let port: i64 = int_or(part(t, c + 1, len(t)), -1);
+  if (c < 1) || ((port < 1) || (port > 65535)) { wrong(bad, "a backend must be HOST:PORT: ", t); return Backend("", 0, t, number); }
+  return Backend(part(t, 0, c), port, t, number);
+}
+fn load_gate(r: region, path: [u8]@r) -> Gate@r uses file {
+  let bad: list [u8]@r = new(r, list [u8]);
+  let g: Gate@r = Gate(0, "", tls_key(r, ""), false, 0, false, new(r, list [Route@r]), 0, bad);
+  match small_file(r, path) {
+    None { wrong(bad, "cannot be read", ""); return g; }
+    Some(t) { match parse_json(r, t) { None { wrong(bad, "is not JSON", ""); return g; } Some(j) { return gate_of(r, j, bad); } } }
+  }
+}
+fn gate_of(r: region, j: Json@r, bad: list [u8]@r) -> Gate@r uses file {
+  only(bad, j, " port address certificate limit log routes ");
+  let port: i64 = whole(bad, j, "port", -1, 0, 65535);
+  if port < 0 { wrong(bad, "'port' is missing", ""); }
+  var address: [u8]@r = "127.0.0.1";
+  match field(j, "address") { Null { } Text(t) { address = t; if parse_ip(t) < 0 { wrong(bad, "not an address: ", t); } } else { wrong(bad, "'address' must be a text", ""); } }
+  var key: TlsKey@r = tls_key(r, ""); var secure: bool = false;
+  match field(j, "certificate") {
+    Null { }
+    Text(t) { secure = true; key = tls_key_file(r, t); if len(key.bad) > 0 { wrong(bad, "certificate: ", key.bad); } }
+    else { wrong(bad, "'certificate' must be the name of a file", ""); }
+  }
+  let limit: i64 = whole(bad, j, "limit", 8388608, 0, 268435456);
+  let routes: list [Route@r]@r = new(r, list [Route@r]);
+  var number: i64 = 0;
+  for i in 0..count_of(field(j, "routes")) {
+    let e: Json@r = item(field(j, "routes"), i);
+    only(bad, e, " path to strip token_file seconds ");
+    let path: [u8]@r = text_of(field(e, "path"));
+    if !starts(path, "/") || !ends(path, "/") { wrong(bad, "the path of a route starts and ends with '/': ", path); }
+    for k in 0..len(routes) { if equal(routes[k].path, path) { wrong(bad, "two routes with the same path: ", path); } }
+    let to: list [Backend@r]@r = new(r, list [Backend@r]);
+    for k in 0..count_of(field(e, "to")) { push(to, backend(r, bad, text_of(item(field(e, "to"), k)), number)); number = number + 1; }
+    if len(to) == 0 { wrong(bad, "a route without \"to\": [\"HOST:PORT\"]: ", path); }
+    var token: [u8]@r = "";
+    match field(e, "token_file") {
+      Null { }
+      Text(name) { match small_file(r, name) { Some(t) { token = trim(t); } None { } } if len(token) < 16 { wrong(bad, "not a file with a token of 16 characters or more: ", name); } }
+      else { wrong(bad, "'token_file' must be the name of a file", ""); }
+    }
+    push(routes, Route(path, flat(to), flag(bad, e, "strip", false), token, whole(bad, e, "seconds", 30, 1, 3600) * 1000));
+  }
+  if len(routes) == 0 { wrong(bad, "'routes' is missing", ""); }
+  return Gate(port, address, key, secure, limit, flag(bad, j, "log", true), routes, number, bad);
+}

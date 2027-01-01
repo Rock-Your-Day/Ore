@@ -1,0 +1,55 @@
+// gateway, part 3: one HTTPS address in front of several servers.
+//   tools/ore build -H 4000000000 -o gateway examples/gateway/*.ore
+//   ./gateway gateway.json                 what is in the file: README.md; -check before the name only looks at the file
+// Every core answers one connection at a time. One line per request on standard output, if the file does not say "log": false.
+use lock, crypto;
+
+fn add_ports[l, g](l: list [u8]@l, g: Gate@g) {
+  for i in 0..len(g.routes) { for k in 0..len(g.routes[i].to) { if len(l) > 0 { push(l, ':'); } add_int(l, g.routes[i].to[k].port); } }
+}
+fn names_needed[g](g: Gate@g) -> bool {
+  for i in 0..len(g.routes) { for k in 0..len(g.routes[i].to) { if resolve_here(g.routes[i].to[k].host) < 0 { return true; } } }
+  return false;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let n: i64 = arg_count();
+    let check: bool = (n == 3) && equal(arg(r, 1), "-check");
+    if (n != 2) && !check { log("usage: gateway [-check] CONFIG.json\n"); return 2; }
+    let g: Gate@r = load_gate(r, arg(r, n - 1));
+    if len(g.bad) > 0 { log("gateway: "); log(arg(r, n - 1)); log(": "); log(g.bad); log("\n"); return 2; }
+    if check { print("good: "); print_int(len(g.routes)); print(" routes, "); print_int(g.backends); print(" backends\n"); return 0; }
+    let door: own stream = listen(parse_ip(g.address), g.port);
+    var bad: i64 = 0;
+    borrow s: stream@b = door {
+      bad = stream_error(s);
+      if bad == 0 {
+        // from here on the program opens no file and connects only to the ports of the backends
+        let ports: list [u8]@r = new(r, list [u8]);
+        add_ports(ports, g);
+        var readable: [u8]@static = "";
+        if names_needed(g) { readable = "/etc/resolv.conf"; }
+        if (limit_files(readable, "") != 0) || (limit_ports("", flat(ports)) != 0) { log("note: this system cannot limit the program to its backends\n"); }
+        print("gateway on http"); if g.secure { print("s"); } print("://"); print(g.address); print(":"); print_int(local_port(s)); print("/\n");
+        parallel w in 0..128 {
+          region m {
+            let way: Way@m = way_of(m, g, w);
+            while true {
+              let c: own stream = accept(s, 10000);
+              borrow p: stream@q = c {
+                var good: bool = true;
+                if g.secure { good = secure(p, g.key, 5000) == 0; }
+                if good { serve_requests(p, g.limit, 30, way, answer); }
+                let _: i64 = finish(p, 1000);
+              }
+              drop(c);
+            }
+          }
+        }
+      }
+    }
+    drop(door);
+    log("cannot listen: error "); log_int(bad); log("\n");
+    return 1;
+  }
+}

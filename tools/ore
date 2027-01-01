@@ -123,7 +123,10 @@ while :; do case $1 in
   -t) target=$2; shift 2;; -H) heap=$2; shift 2;; -D) defs="$defs const ${2%%=*}: i64 = ${2#*=};"; shift 2;; -p) payload=$2; shift 2;; -o) out=$2; shift 2;; *) break;;
 esac; done
 mac=
-case $target in "arm64 macos") mac=1;; esac
+case $target in "arm64 macos") mac=1
+  # the heap is a part of the program there, and above it at 6 GB are the libraries of the system
+  if [ "$heap" -gt 2000000000 ]; then die "a program for macOS can have at most -H 2000000000"; fi;;
+esac
 [ -x "$orec" ] || die "no compiler at $orec; run ./bootstrap.sh first${host:+ with --hosts, on x86-64 Linux}"
 [ $# -gt 0 ] || die "no source file"
 run_dir=

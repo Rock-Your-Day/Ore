@@ -1,0 +1,97 @@
+// search, part 4: finds the sections of text and Markdown files that fit a question, as a command or as a web page.
+//   tools/ore build -H 8000000000 -o search examples/search/*.ore
+//   ./search -q 'memory "split view" -windows' docs/*.md README.md         the ten best; -json instead of -q for programs
+//   ./search 8080 docs/*.md README.md                                      http://127.0.0.1:8080/ and /search?q=WORDS&limit=10
+// The files are read once, at the start. Exit status of -q and -json: 0 found, 1 nothing found, 2 something is wrong.
+use io, net, lock;
+const QUESTION_LIMIT: i64 = 500;
+const HITS: i64 = 10;
+const PAGE: [u8]@static = "text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+// Bytes that are not UTF-8 become question marks.
+fn clean[t](t: [u8]@t) {
+  var i: i64 = 0;
+  while i < len(t) { if char_at(t, i) < 0 { t[i] = '?'; i = i + 1; } else { i = i + char_size(t, i); } }
+}
+fn read_text(r: region, to: list [Section@r]@r, name: [u8]@r) -> bool uses file {
+  let f: own stream = open_read(name);
+  var e: i64 = 0;
+  borrow s: stream@b = f {
+    e = stream_error(s);
+    if e == 0 { e = file_size(s); }
+    if e >= 0 {
+      let all: [u8]@r = new(r, [u8], e);
+      let n: i64 = recv_all(s, all);
+      if n < 0 { e = n; } else { let text: [u8]@r = sub(all, 0, n); clean(text); add_sections(r, to, name, text); }
+    }
+  }
+  drop(f);
+  if e < 0 { log("search: cannot read "); log(name); log(": error "); log_int(e); log("\n"); }
+  return e >= 0;
+}
+fn refuse[s](r: region, to: stream@s, status: i64, what: [u8]@static, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, status, "text/plain", what, keep);
+  return send_all(to, o) == 0;
+}
+fn answer[s, q, a](r: region, to: stream@s, q: Request@q, x: Index@a) -> bool {
+  let page: bool = equal(q.path, "/");
+  if !page && !equal(q.path, "/search") { return refuse(r, to, 404, "there are / and /search?q=WORDS&limit=10\n", q.keep); }
+  if !equal(q.method, "GET") { return refuse(r, to, 405, "only GET here\n", q.keep); }
+  var asked: [u8]@r = ""; var limit: i64 = HITS;
+  match query_value(r, q.query, "limit") { Some(t) { if len(t) > 0 { limit = int_or(t, 0); } } None { limit = 0; } }
+  match query_value(r, q.query, "q") { Some(t) { asked = t; } None { limit = 0; } }
+  if (len(asked) > QUESTION_LIMIT) || ((limit < 1) || (limit > 100)) { return refuse(r, to, 400, "the query is q=WORDS&limit=1 to 100, percent-encoded, with at most 500 bytes of words\n", q.keep); }
+  clean(asked);
+  let question: [Part@r]@r = parts_of(r, asked);
+  let found: Found@r = search(r, x, question, limit);
+  let body: list [u8]@r = new(r, list [u8]);
+  let o: list [u8]@r = new(r, list [u8]);
+  if page { add_page(body, x, found, question, asked); add_reply(o, 200, PAGE, flat(body), q.keep); }
+  else { add_json(body, x, found, question); add_reply(o, 200, "application/json", flat(body), q.keep); }
+  return send_all(to, o) == 0;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    let n: i64 = arg_count();
+    var json: bool = false; var once: bool = false; var port: i64 = -1;
+    if n > 1 { json = equal(arg(r, 1), "-json"); once = json || equal(arg(r, 1), "-q"); if !once { port = int_or(arg(r, 1), -1); } }
+    if (n < (3 + i64(once))) || (!once && ((port < 0) || (port > 65535))) {
+      log("usage: search -q QUESTION FILE...\n       search -json QUESTION FILE...\n       search PORT FILE...\n"); return 2;
+    }
+    let l: list [Section@r]@r = new(r, list [Section@r]);
+    for i in 2 + i64(once)..n { if !read_text(r, l, arg(r, i)) { return 2; } }
+    let x: Index@r = build_index(r, flat(l));
+    // from here on no file can be opened
+    if (limit_files("", "") != 0) && !once { log("note: this system cannot keep the program from opening files\n"); }
+    if once {
+      let asked: [u8]@r = copied(r, arg(r, 2));
+      clean(asked);
+      let question: [Part@r]@r = parts_of(r, asked);
+      let found: Found@r = search(r, x, question, HITS);
+      let o: list [u8]@r = new(r, list [u8]);
+      if json { add_json(o, x, found, question); } else { add_text(o, x, found, question); add_summary(o, x, found); push(o, '\n'); }
+      print(o);
+      return i64(found.count == 0);
+    }
+    let door: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow s: stream@b = door {
+      bad = stream_error(s);
+      if bad == 0 {
+        let _: i64 = limit_ports("", "");             // and no other connection made
+        print("search on http://127.0.0.1:"); print_int(local_port(s)); print("/ with "); print_int(len(x.sections)); print(" sections and "); print_int(size(x.words)); print(" words\n");
+        parallel w in 0..128 {                        // each core answers one connection at a time
+          while true {
+            let c: own stream = accept(s, 5000);
+            borrow p: stream@q = c { serve_requests(p, 16384, 5, x, answer); let _: i64 = finish(p, 1000); }
+            drop(c);
+          }
+        }
+      }
+    }
+    drop(door);
+    log("cannot listen: error "); log_int(bad); log("\n");
+    return 2;
+  }
+}

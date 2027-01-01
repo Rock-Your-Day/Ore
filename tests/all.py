@@ -22,6 +22,8 @@ for g in args or GROUPS:
         if lack: print(f"NOT TESTED: {line}, which needs {', '.join(lack)}"); bad.append(line); continue
         at = time.time(); r = subprocess.run([sys.executable, f"{here}/{name}.py"] + more, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         out = r.stdout.rstrip().split("\n")
-        if r.returncode: bad.append(line); print(f"FAIL {line}   exit {r.returncode}, {time.time() - at:.0f} s\n    " + "\n    ".join(x[:1500] for x in out[-40:]), flush=True)
+        # the end, and from before it what one needs to repeat a failure: the seed and the first thing that went wrong
+        first = next((i for i, x in enumerate(out[:-40]) if x.startswith("FAIL")), len(out)); early = [x for x in out[:-40] if x.startswith("seed")] + out[:-40][first:first + 12]
+        if r.returncode: bad.append(line); print(f"FAIL {line}   exit {r.returncode}, {time.time() - at:.0f} s\n    " + "\n    ".join(x[:1500] for x in early + out[-40:]), flush=True)
         else: print(f"ok   {line}   {time.time() - at:.0f} s: {out[-1][:150]}", flush=True)
 print(f"{'FAILED: ' + ', '.join(bad) if bad else 'all checks passed'}   ({time.time() - start:.0f} s)"); sys.exit(bool(bad))

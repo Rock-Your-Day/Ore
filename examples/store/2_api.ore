@@ -1,0 +1,185 @@
+// store, part 2: the web API. Every request needs "Authorization: Bearer TOKEN". A key in a path or query is
+// percent-encoded: 1 to 512 bytes of UTF-8 without control characters. Each change gives the whole store a new version.
+//   GET    /kv/KEY          200 and the value, with its version as ETag; HEAD is the same without the value
+//   PUT    /kv/KEY          201 if it is new, 200 if it was there; any bytes up to 4 MB
+//   DELETE /kv/KEY          200 {"version":8}
+//     With "If-Match: "7"" only if version 7 is still there, with "If-None-Match: *" only if there is none; otherwise 412.
+//   GET    /keys?prefix=user/&after=user/anna&limit=100
+//                           200 {"keys":[{"key":"user/bob","size":5,"version":3}],"more":false}, in the order of their bytes
+//   POST   /batch           [{"check":"a","version":7},{"put":"a","value":"text"},{"delete":"b"}]
+//                           all or nothing, also after a crash; 409 if a check fails; version 0 means that there is no such key
+//   GET    /stats           200 {"keys":2,"version":8,"file_bytes":310,"live_bytes":120}
+// Errors are {"error":"..."} with 400, 401, 404, 405, 409, 412, 413 or 500.
+use net, http, json, unicode, sort;
+const VALUE_LIMIT: i64 = 4194304;
+const REQUEST_LIMIT: i64 = 8388608;
+const CHANGES_LIMIT: i64 = 10000;
+struct App@r { store: Store@r, token: [u8]@r }
+
+fn reply[s, b](r: region, to: stream@s, status: i64, body: [u8]@b, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_reply(o, status, "application/json", body, keep);
+  return send_all(to, o) == 0;
+}
+// Only the head of an answer. 'kind' is the content type and can have more header lines behind it.
+fn reply_head[s, k](r: region, to: stream@s, status: i64, kind: [u8]@k, size: i64, keep: bool) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  add_head(o, status, kind, size, keep);
+  return send_all(to, o) == 0;
+}
+fn refuse[s, w](r: region, to: stream@s, status: i64, what: [u8]@w, keep: bool) -> bool {
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, "{\"error\":"); add_quoted(body, what); push(body, '}');
+  return reply(r, to, status, flat(body), keep);
+}
+fn say_version[s](r: region, to: stream@s, status: i64, version: i64, keep: bool) -> bool {
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, "{\"version\":"); add_int(body, version); push(body, '}');
+  return reply(r, to, status, flat(body), keep);
+}
+// Compared in a time that does not depend on how much of the token is right.
+fn allowed[h, t](head: [u8]@h, token: [u8]@t) -> bool {
+  let given: [u8]@h = header(head, "authorization");
+  if !starts(given, "Bearer ") || (len(given) != (len(token) + 7)) { return false; }
+  return same_secret(part(given, 7, len(given)), token);
+}
+fn good_text[k](key: [u8]@k) -> bool {
+  var i: i64 = 0;
+  while i < len(key) { let c: i64 = char_at(key, i); if (c < 32) || (c == 127) { return false; } i = i + char_size(key, i); }
+  return true;
+}
+fn good_key[k](key: [u8]@k) -> bool { return ((len(key) >= 1) && (len(key) <= 512)) && good_text(key); }
+fn version_of[a, k](s: Store@a, key: [u8]@k) -> i64 { match get(s.index, key) { Some(p) { return p.version; } None { return 0; } } }
+// 0 if the request may change this key, or the status that refuses it
+fn condition[h](head: [u8]@h, now: i64) -> i64 {
+  let only: [u8]@h = header(head, "if-match"); let none: [u8]@h = header(head, "if-none-match");
+  if len(only) > 0 {
+    if ((len(only) < 3) || (only[0] != '"')) || (only[len(only) - 1] != '"') { return 400; }
+    let v: i64 = int_or(part(only, 1, len(only) - 1), -1);
+    if v < 1 { return 400; }
+    if v != now { return 412; }
+  }
+  if len(none) > 0 { if !equal(none, "*") { return 400; } if now > 0 { return 412; } }
+  return 0;
+}
+// Writes the change and answers. After an error the store is opened again before the next connection.
+fn change[s, a, b](r: region, to: stream@s, app: App@a, status: i64, body: [u8]@b, keep: bool) -> bool uses file {
+  let v: i64 = write_change(app.store, body);
+  if v < 0 {
+    let what: list [u8]@r = new(r, list [u8]);
+    append(what, "the disk did not take the change, error "); add_int(what, v); append(what, "; look at the key before you try again");
+    return refuse(r, to, 500, flat(what), false);
+  }
+  return say_version(r, to, status, v, keep && !wants_compact(app.store));
+}
+
+fn on_key[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
+  var key: [u8]@r = "";
+  match url_decoded(r, part(q.path, 4, len(q.path))) { Some(k) { key = k; } None { } }
+  if !good_key(key) { return refuse(r, to, 400, "a key has 1 to 512 bytes of UTF-8 without control characters, percent-encoded", q.keep); }
+  let now: i64 = version_of(app.store, key);
+  let head: bool = equal(q.method, "HEAD");
+  if head || equal(q.method, "GET") {
+    if now == 0 { if head { return reply_head(r, to, 404, "application/json", 0, q.keep); } return refuse(r, to, 404, "there is no such key", q.keep); }
+    let tag: list [u8]@r = new(r, list [u8]);
+    append(tag, "application/octet-stream\r\nETag: \""); add_int(tag, now); push(tag, '"');
+    match get(app.store.index, key) {
+      Some(p) {
+        if head { return reply_head(r, to, 200, flat(tag), p.size, q.keep); }
+        let value: [u8]@r = new(r, [u8], p.size);
+        if !read_value(app.store, p, value) { return refuse(r, to, 500, "the value cannot be read", false); }
+        return reply_head(r, to, 200, flat(tag), p.size, q.keep) && ((send_all(to, value) == 0) && q.keep);
+      }
+      None { return false; }
+    }
+  }
+  let set: bool = equal(q.method, "PUT");
+  if !set && !equal(q.method, "DELETE") { return refuse(r, to, 405, "a key has GET, HEAD, PUT and DELETE", q.keep); }
+  let no: i64 = condition(q.head, now);
+  if no == 400 { return refuse(r, to, 400, "If-Match takes one version in double quotes, If-None-Match only *", q.keep); }
+  if no == 412 { return refuse(r, to, 412, "the key has another version", q.keep); }
+  let body: list [u8]@r = new(r, list [u8]);
+  if set {
+    if len(q.body) > VALUE_LIMIT { return refuse(r, to, 413, "a value has at most 4 MB", q.keep); }
+    add_put(body, key, q.body);
+    var status: i64 = 200; if now == 0 { status = 201; }
+    return change(r, to, app, status, flat(body), q.keep);
+  }
+  if now == 0 { return refuse(r, to, 404, "there is no such key", q.keep); }
+  add_delete(body, key);
+  return change(r, to, app, 200, flat(body), q.keep);
+}
+
+fn on_batch[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
+  let body: list [u8]@r = new(r, list [u8]);
+  var bad: [u8]@static = ""; var stale: bool = false;
+  match parse_json(r, copied(r, q.body)) {
+    None { bad = "not JSON"; }
+    Some(all) {
+      let n: i64 = count_of(all);
+      match all { Array(items) { if (n == 0) || (n > CHANGES_LIMIT) { bad = "a batch has 1 to 10000 entries"; } } else { bad = "a batch is a list"; } }
+      if len(bad) == 0 {
+        for i in 0..n {
+          let e: Json@r = item(all, i);
+          let set: [u8]@r = text_of(field(e, "put")); let gone: [u8]@r = text_of(field(e, "delete")); let check: [u8]@r = text_of(field(e, "check"));
+          if ((i64(len(set) > 0) + i64(len(gone) > 0)) + i64(len(check) > 0)) != 1 { bad = "an entry has one of put, delete and check"; break; }
+          if !((good_key(set) || good_key(gone)) || good_key(check)) { bad = "a key has 1 to 512 bytes without control characters"; break; }
+          if len(check) > 0 {
+            let v: f64 = number_of(field(e, "version"), -1.0);
+            if !(v >= 0.0) { bad = "a check needs a version, 0 for no such key"; break; }
+            stale = stale || (f64(version_of(app.store, check)) != v);
+          } else if len(set) > 0 {
+            match field(e, "value") { Text(value) { if len(value) > VALUE_LIMIT { bad = "a value has at most 4 MB"; break; } add_put(body, set, value); } else { bad = "a put needs a text as value"; break; } }
+          } else { add_delete(body, gone); }
+        }
+      }
+    }
+  }
+  if len(bad) > 0 { return refuse(r, to, 400, bad, q.keep); }
+  if stale { return refuse(r, to, 409, "a check failed: nothing was changed", q.keep); }
+  if len(body) == 0 { return say_version(r, to, 200, app.store.n[VERSION], q.keep); }
+  return change(r, to, app, 200, flat(body), q.keep);
+}
+
+fn text_after[a, b](x: [u8]@a, y: [u8]@b) -> bool { return compare(x, y) > 0; }
+fn on_keys[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool {
+  var prefix: [u8]@r = ""; var after: [u8]@r = ""; var limit: i64 = 100;
+  match query_value(r, q.query, "limit") { Some(t) { if len(t) > 0 { limit = int_or(t, 0); } } None { limit = 0; } }
+  match query_value(r, q.query, "prefix") { Some(t) { prefix = t; } None { limit = 0; } }
+  match query_value(r, q.query, "after") { Some(t) { after = t; } None { limit = 0; } }
+  if (limit < 1) || (limit > 1000) { return refuse(r, to, 400, "the query is prefix=TEXT&after=KEY&limit=1 to 1000, percent-encoded", q.keep); }
+  // the smallest keys so far, the largest of them on top; one more than asked for, to know whether there are more
+  let best: list [[u8]@a]@r = new(r, list [[u8]@a]);
+  for i in 0..size(app.store.index) {
+    let k: [u8]@a = key_at(app.store.index, i);
+    if !starts(k, prefix) || ((len(after) > 0) && (compare(k, after) <= 0)) { continue; }
+    if len(best) > limit { if compare(k, best[0]) > 0 { continue; } let _: [u8]@a = heap_pop(best, text_after); }
+    heap_push(best, k, text_after);
+  }
+  sort(best, text_before);
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, "{\"keys\":[");
+  for i in 0..min(len(best), limit) {
+    if i > 0 { push(body, ','); }
+    append(body, "{\"key\":"); add_quoted(body, best[i]);
+    match get(app.store.index, best[i]) { Some(p) { append(body, ",\"size\":"); add_int(body, p.size); append(body, ",\"version\":"); add_int(body, p.version); } None { } }
+    push(body, '}');
+  }
+  append(body, "],\"more\":"); if len(best) > limit { append(body, "true}"); } else { append(body, "false}"); }
+  return reply(r, to, 200, flat(body), q.keep);
+}
+fn on_stats[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool {
+  let body: list [u8]@r = new(r, list [u8]); let n: [i64]@a = app.store.n;
+  append(body, "{\"keys\":"); add_int(body, size(app.store.index)); append(body, ",\"version\":"); add_int(body, n[VERSION]);
+  append(body, ",\"file_bytes\":"); add_int(body, n[AT_END]); append(body, ",\"live_bytes\":"); add_int(body, n[LIVE]); push(body, '}');
+  return reply(r, to, 200, flat(body), q.keep);
+}
+fn answer[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file {
+  if !allowed(q.head, app.token) { return refuse(r, to, 401, "no or wrong token", q.keep); }
+  if starts(q.path, "/kv/") { return on_key(r, to, q, app); }
+  let read: bool = equal(q.method, "GET");
+  if equal(q.path, "/batch") { if !equal(q.method, "POST") { return refuse(r, to, 405, "a batch is a POST", q.keep); } return on_batch(r, to, q, app); }
+  if equal(q.path, "/keys") { if !read { return refuse(r, to, 405, "only GET here", q.keep); } return on_keys(r, to, q, app); }
+  if equal(q.path, "/stats") { if !read { return refuse(r, to, 405, "only GET here", q.keep); } return on_stats(r, to, q, app); }
+  return refuse(r, to, 404, "there are /kv/KEY, /keys, /batch and /stats", q.keep);
+}
