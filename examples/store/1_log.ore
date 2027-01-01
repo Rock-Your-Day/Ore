@@ -1,0 +1,198 @@
+// store, part 1: keys and values in one file that only ever grows at its end.
+//
+// Each change is a frame: 8 bytes MAGIC, the size of its body, its version, 16 bytes of the SHA-256 of all that and the
+// body, and the body: one or more puts and deletes. Frames are written with one call and have reached the disk before
+// the answer is sent. So after a crash only the last frame can be incomplete, and then nobody was told that it is there:
+// it is cut off. A frame that is wrong anywhere else is damage, and the program refuses to touch the file.
+//
+// In memory are only the keys and where their values are in the file.
+use io, text, map, crypto;
+const MAGIC: [u8]@static = "orelog1\n";
+const FRAME_HEAD: i64 = 40;
+const BODY_LIMIT: i64 = 16777216;
+const CHANGE_HEAD: i64 = 7;              // 1 byte: put or delete; 2: size of the key; 4: size of the value
+
+struct Place { at: i64, size: i64, version: i64 }
+struct Store@r { dir: [u8]@r, file: [u8]@r, index: Map[[u8]@r, Place]@r, keys: list [u8]@r, n: [i64]@r, what: list [u8]@r }
+// the numbers of a store
+const AT_END: i64 = 0;                   // size of the file
+const VERSION: i64 = 1;                  // of the last change
+const LIVE: i64 = 2;                     // bytes in the file that are still needed
+const TORN: i64 = 3;                     // bytes at the end that belong to no whole frame
+const AGAIN: i64 = 4;                    // 1: read the file again before anything else
+const NUMBERS: i64 = 5;
+
+fn add_bytes[l](l: list [u8]@l, v: i64, size: i64) { for i in 0..size { push(l, v >> (8 * i)); } }
+fn number_at[b](b: [u8]@b, at: i64, size: i64) -> i64 { var v: i64 = 0; for i in 0..size { v = v | (b[at + i] << (8 * i)); } return v; }
+fn frame_check[h, b, o](head: [u8]@h, body: [u8]@b, out: [u8]@o) {
+  region r {
+    let s: Sha@r = sha_new(r); let all: [u8]@r = new(r, [u8], 32);
+    sha_add(s, sub(head, 0, 24)); sha_add(s, body); sha_sum(s, all);
+    copy(out, sub(all, 0, 16));
+  }
+}
+fn add_frame[l, b](out: list [u8]@l, version: i64, body: [u8]@b) {
+  let from: i64 = len(out);
+  append(out, MAGIC); add_bytes(out, len(body), 8); add_bytes(out, version, 8);
+  region r { let check: [u8]@r = new(r, [u8], 16); frame_check(sub(flat(out), from, 24), body, check); append(out, check); }
+  append(out, body);
+}
+fn add_put[l, k, v](body: list [u8]@l, key: [u8]@k, value: [u8]@v) {
+  push(body, 1); add_bytes(body, len(key), 2); add_bytes(body, len(value), 4); append(body, key); append(body, value);
+}
+fn add_delete[l, k](body: list [u8]@l, key: [u8]@k) { push(body, 0); add_bytes(body, len(key), 2); add_bytes(body, 0, 4); append(body, key); }
+// The size of the body of the frame that these 40 bytes start, or -1.
+fn frame_size[h](head: [u8]@h) -> i64 {
+  if (len(head) < FRAME_HEAD) || !equal(sub(head, 0, 8), MAGIC) { return -1; }
+  let size: i64 = number_at(head, 8, 8);
+  if (size < 0) || (size > BODY_LIMIT) { return -1; }
+  return size;
+}
+fn frame_good[h, b](head: [u8]@h, body: [u8]@b) -> bool {
+  region r { let check: [u8]@r = new(r, [u8], 16); frame_check(head, body, check); return equal(check, sub(head, 24, 16)); }
+}
+fn cost(key: i64, value: i64) -> i64 { return CHANGE_HEAD + key + value; }
+
+// Brings the index up to date with a frame whose body starts at 'at' in the file. The index keeps its keys in s.keys: a list
+// grows by itself, so whoever has the store can add a key, also a function that answers one request.
+fn apply[r, b](s: Store@r, body: [u8]@b, at: i64, version: i64) {
+  var i: i64 = 0;
+  while i < len(body) {
+    let k: i64 = number_at(body, i + 1, 2); let v: i64 = number_at(body, i + 3, 4);
+    let key: [u8]@b = sub(body, i + CHANGE_HEAD, k);
+    match get(s.index, key) { Some(old) { s.n[LIVE] = s.n[LIVE] - cost(k, old.size); } None { } }
+    if body[i] == 1 {
+      let p: Place = Place(at + i + CHANGE_HEAD + k, v, version);
+      s.n[LIVE] = s.n[LIVE] + cost(k, v);
+      let from: i64 = len(s.keys);
+      append(s.keys, key);
+      put(s.index, sub(flat(s.keys), from, k), p);
+    } else { let _: bool = remove(s.index, key); }
+    i = i + cost(k, v);
+  }
+  s.n[VERSION] = max(s.n[VERSION], version);
+}
+// Reads the file from start to end. s.what says what is wrong, if it cannot be used.
+fn open_store[d](r: region, dir: [u8]@d) -> Store@r uses file {
+  let file: list [u8]@r = new(r, list [u8]);
+  append(file, dir); append(file, "/store.log");
+  let s: Store@r = Store(copied(r, dir), flat(file), new_map[[u8]@r, Place](r), new(r, list [u8]), new(r, [i64], NUMBERS), new(r, list [u8]));
+  let f: own stream = open_read(s.file);
+  borrow p: stream@b = f {
+    let e: i64 = stream_error(p);
+    if (e != 0) && (e != -2) { append(s.what, "cannot read the file: error "); add_int(s.what, e); }
+    if e == 0 { read_frames(r, s, p); }
+  }
+  drop(f);
+  return s;
+}
+fn read_frames[p](r: region, s: Store@r, p: stream@p) uses file {
+  let size: i64 = file_size(p);
+  let head: [u8]@r = new(r, [u8], FRAME_HEAD);
+  let body: list [u8]@r = new(r, list [u8]);
+  var at: i64 = 0;
+  while at < size {
+    let n: i64 = frame_size(sub(head, 0, max(recv_all(p, head), 0)));
+    var good: bool = (n >= 0) && (((at + FRAME_HEAD) + n) <= size);
+    if good { resize(body, n); good = (recv_all(p, flat(body)) == n) && frame_good(head, flat(body)); }
+    if !good { break; }
+    apply(s, flat(body), at + FRAME_HEAD, number_at(head, 16, 8));
+    at = at + FRAME_HEAD + n;
+  }
+  s.n[AT_END] = at; s.n[TORN] = size - at;
+  if at == size { return; }
+  // What follows is a change that a crash interrupted, unless there is a whole frame later: then the file is damaged.
+  var later: bool = (size - at) > (FRAME_HEAD + BODY_LIMIT);
+  if !later {
+    region w {
+      let rest: [u8]@w = new(w, [u8], size - at);
+      if (seek(p, at) != at) || (recv_all(p, rest) != len(rest)) { later = true; }
+      var i: i64 = find(rest, MAGIC, 0);
+      while (i >= 0) && !later {
+        let n: i64 = frame_size(part(rest, i, i + FRAME_HEAD));
+        if (n >= 0) && (((i + FRAME_HEAD) + n) <= len(rest)) { later = frame_good(sub(rest, i, FRAME_HEAD), sub(rest, i + FRAME_HEAD, n)); }
+        i = find(rest, MAGIC, i + 1);
+      }
+    }
+  }
+  if later { append(s.what, "the file is damaged at byte "); add_int(s.what, at); append(s.what, "; nothing was changed. Restore a copy, or cut it there to keep what comes before"); return; }
+  region w {
+    let first: [u8]@w = new(w, [u8], min(len(MAGIC), size));          // a file without one whole change must at least start like one
+    if (at == 0) && (((seek(p, 0) != 0) || (recv_all(p, first) != len(first))) || !starts(MAGIC, first)) { append(s.what, "the file is not one that this program wrote; nothing was changed"); }
+  }
+}
+// Reads a value from the file; false if that fails.
+fn read_value[s, o](s: Store@s, p: Place, out: [u8]@o) -> bool uses file requires (len(out) == p.size) {
+  let f: own stream = open_read(s.file);
+  var good: bool = false;
+  borrow q: stream@b = f { good = (seek(q, p.at) == p.at) && (recv_all(q, out) == p.size); }
+  drop(f);
+  return good;
+}
+// Waits until a new name in the directory is on the disk too.
+fn sync_dir[d](dir: [u8]@d) uses file {
+  let f: own stream = open_read(dir);
+  borrow s: stream@b = f { let _: i64 = sync(s); }
+  drop(f);
+}
+// Writes one change and waits for the disk. Returns its version, or an error; then the store must be opened again, as
+// part of the change may be in the file.
+fn write_change[s, b](s: Store@s, body: [u8]@b) -> i64 uses file {
+  let version: i64 = s.n[VERSION] + 1;
+  if s.n[TORN] > 0 { s.n[AGAIN] = 1; return -5; }         // nothing can be added behind half a frame
+  var e: i64 = 0;
+  region w {
+    let out: list [u8]@w = new(w, list [u8]);
+    add_frame(out, version, body);
+    let f: own stream = open_append(s.file);
+    borrow p: stream@b = f {
+      e = stream_error(p);
+      if (e == 0) && (file_size(p) != s.n[AT_END]) { e = -11; }        // another program wrote to the file
+      if e == 0 { e = send_all(p, out); }
+      if e == 0 { e = sync(p); }
+    }
+    drop(f);
+  }
+  if e < 0 { s.n[AGAIN] = 1; return e; }
+  if s.n[AT_END] == 0 { sync_dir(s.dir); }
+  apply(s, body, s.n[AT_END] + FRAME_HEAD, version);
+  s.n[AT_END] = s.n[AT_END] + FRAME_HEAD + len(body);
+  return version;
+}
+// Most of the file is old values, or its end was cut by a crash: time to write a new one.
+fn wants_compact[s](s: Store@s) -> bool { return (s.n[TORN] > 0) || ((s.n[AT_END] - s.n[LIVE]) > (s.n[LIVE] + 4194304 + (FRAME_HEAD * size(s.index)))); }
+// Writes what is needed to a new file that then takes the place of the old one in one step. Returns 0 or an error, and
+// then the old file is still there. Versions stay as they are, and the first frame, without changes, keeps the last one.
+fn compact[s](s: Store@s) -> i64 uses file {
+  var e: i64 = 0;
+  region r {
+    let name: list [u8]@r = new(r, list [u8]);
+    append(name, s.file); append(name, ".new");
+    let to: own stream = open_write(name);
+    let from: own stream = open_read(s.file);
+    borrow o: stream@a = to {
+      borrow i: stream@b = from {
+        e = min(stream_error(o), stream_error(i));
+        let out: list [u8]@r = new(r, list [u8]); let body: list [u8]@r = new(r, list [u8]);
+        add_frame(out, s.n[VERSION], flat(body));
+        for k in 0..size(s.index) {
+          let p: Place = value_at(s.index, k); let key: [u8]@s = key_at(s.index, k);
+          if e < 0 { break; }
+          resize(body, 0);
+          push(body, 1); add_bytes(body, len(key), 2); add_bytes(body, p.size, 4); append(body, key);
+          let at: i64 = len(body);
+          resize(body, at + p.size);
+          if (seek(i, p.at) != p.at) || (recv_all(i, sub(flat(body), at, p.size)) != p.size) { e = -5; break; }
+          add_frame(out, p.version, flat(body));
+          if len(out) > 1048576 { e = send_all(o, out); resize(out, 0); }
+        }
+        if e == 0 { e = send_all(o, out); }
+        if e == 0 { e = sync(o); }
+      }
+    }
+    drop(from); drop(to);
+    if e == 0 { e = rename_file(name, s.file); }
+    if e == 0 { sync_dir(s.dir); } else { let _: i64 = remove_file(name); }
+  }
+  return e;
+}
