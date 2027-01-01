@@ -35,13 +35,28 @@ for call in re.findall(r"^fn (https?_\w+)", read("lib/http_client.ore"), re.M):
     if not call.startswith(("http_client_", "http_open_")) and not re.search(rf"\b{call}\(", spec): bad.append(f"{call} of lib/http_client.ore is not described in docs/SPEC.md")
 
 # every test is run by tests/all.py, used by one that is, or named where people look
-runner = read("tests/all.py"); named = "".join(read(p) for p in ["README.md", "CLAUDE.md", "docs/SPEC.md", "bench/README.md", ".github/workflows/checks.yml"])
+runner = read("tests/all.py"); night = read("tests/nightly.py"); checks = read(".github/workflows/checks.yml")
+named = "".join(read(p) for p in ["README.md", "CLAUDE.md", "docs/SPEC.md", "bench/README.md"]) + checks + night
 for p in files("tests/*.py") + files("tests/*/*.py"):
     n = name(p)
     if n.startswith("_") or n in ("all", "targets"): continue
     run = p.startswith("tests/apps/") or (p.count("/") == 1 and n.startswith("fuzz")) or f'"{p[6:-3]}"' in runner
     used = re.search(rf"^\s*(from|import) [\w, ]*\b{n}\b", tests, re.M)
     if not run and not used and os.path.basename(p) not in named: bad.append(f"{p} is not run by tests/all.py, used by a test or named in the documentation")
+
+# the README says for each test when it runs, and that is true
+def pull(p): return f'"{p[6:-3]}"' in runner or p in checks or re.match(r"tests/(apps/|fuzz)", p)
+def nightly(p): return f'test("{p[6:-3]}"' in night or f'"{p}"' in night or (p in ("tests/tls/rsa.py", "tests/tls/p384.py") and f'"{p[6:-3]}"' in night)
+lists = re.split(r"\*\*(For every pull request|Every night|By hand)\*\*", read("README.md").split("All the tests, one by one")[1].split("</details>")[0])
+lists = {lists[i]: set(re.findall(r"`((?:tests|lm|llm)/[\w/]+\.py)", lists[i + 1])) for i in range(1, len(lists), 2)}
+for p in sorted(lists["For every pull request"]):
+    if not pull(p): bad.append(f"README.md: says that {p} runs for every pull request, but neither tests/all.py nor checks.yml runs it")
+for p in sorted(lists["Every night"]):
+    if not nightly(p): bad.append(f"README.md: says that {p} runs every night, but tests/nightly.py does not run it")
+for p in sorted(lists["By hand"]):
+    if pull(p) or nightly(p): bad.append(f"README.md: says that {p} runs by hand, but it runs by itself")
+for g in re.findall(r"group: (\w+), name", read(".github/workflows/nightly.yml")) + re.findall(r'"(\w+)"', night.split("GROUPS = [")[1].split("]")[0]):
+    if not (f"def {g}()" in night and f"group: {g}," in read(".github/workflows/nightly.yml")): bad.append(f"tests/nightly.py and nightly.yml do not have the same groups: {g}")
 
 # the hooks are well formed and point at files that are there
 TRIGGERS = {"PreToolUse", "PermissionRequest", "PostToolUse", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit", "PreTaskExec", "PostTaskExec", "PreCompact", "PostCompact", "PostFileCreate", "PostFileSave", "PostFileDelete"}
