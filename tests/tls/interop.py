@@ -32,14 +32,26 @@ def server():
         r = run(["openssl", "s_client", "-connect", "127.0.0.1:" + port, "-servername", "localhost", "-CAfile", T + "/a.crt", "-verify_return_error", "-quiet", *args], data)
         body = r[1].split(b"\r\n\r\n", 1)[-1]; check("OpenSSL: " + name, (body == want(20000) if good else (r[1] == b"" and seen in r[2])), (r[0], r[1][:80], r[2][-300:]))
     s_client("plain"); s_client("asks for a retry with X25519", "-groups", "P-256:X25519"); s_client("small records", "-max_send_frag", "512"); s_client("no old-equipment messages", "-no_middlebox"); s_client("offers ALPN and status", "-alpn", "h2,http/1.1", "-status")
-    s_client("only P-256 refused", "-groups", "P-256", good=False, seen=b"handshake failure"); s_client("only TLS 1.2 refused", "-tls1_2", good=False, seen=b"protocol version"); s_client("only AES refused", "-ciphersuites", "TLS_AES_128_GCM_SHA256", good=False, seen=b"handshake failure"); s_client("only RSA signatures refused", "-sigalgs", "RSA-PSS+SHA256", good=False, seen=b"handshake failure")
+    s_client("only P-256 refused", "-groups", "P-256", good=False, seen=b"handshake failure"); s_client("only TLS 1.2 refused", "-tls1_2", good=False, seen=b"protocol version"); s_client("only AES-256 refused", "-ciphersuites", "TLS_AES_256_GCM_SHA384", good=False, seen=b"handshake failure"); s_client("only RSA signatures refused", "-sigalgs", "RSA-PSS+SHA256", good=False, seen=b"handshake failure")
+    AES = "TLS_AES_128_GCM_SHA256"; s_client("only AES-128", "-ciphersuites", AES); s_client("AES and a retry with X25519", "-groups", "P-256:X25519", "-ciphersuites", AES); s_client("AES, small records", "-max_send_frag", "512", "-ciphersuites", AES)
+    for a, seen in ((AES, AES), (AES + ":TLS_CHACHA20_POLY1305_SHA256", "TLS_CHACHA20_POLY1305_SHA256")): r = run(["openssl", "s_client", "-connect", "127.0.0.1:" + port, "-CAfile", T + "/a.crt", "-ciphersuites", a], GET("/9")); check(f"{a} offered, {seen} taken", b"Cipher is " + seen.encode() in r[1], r)
     # key changes: "K" asks the server for a new key too, "k" changes only the client's
-    c = subprocess.Popen(["openssl", "s_client", "-connect", "127.0.0.1:" + port, "-CAfile", T + "/a.crt"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=die); got = 0
-    for i in range(12):
+    for a in ("TLS_CHACHA20_POLY1305_SHA256", AES):
+      c = subprocess.Popen(["openssl", "s_client", "-connect", "127.0.0.1:" + port, "-CAfile", T + "/a.crt", "-ciphersuites", a], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=die)
+      for i in range(12):
         c.stdin.write((b"K\n", b"k\n")[i % 2]); c.stdin.flush(); time.sleep(0.05); c.stdin.write(GET("/3000", i == 11)); c.stdin.flush(); time.sleep(0.05)
-    out = c.communicate(timeout=20)[0]; check("OpenSSL: 12 key changes", out.count(want(3000)) == 12 and out.count(b"KEYUPDATE") == 12, (out.count(want(3000)), out[-300:]))
+      out = c.communicate(timeout=20)[0]; check(f"OpenSSL: 12 key changes, {a}", out.count(want(3000)) == 12 and out.count(b"KEYUPDATE") == 12, (out.count(want(3000)), out[-300:]))
     r = run(["curl", "-sS", "--cacert", T + "/a.crt", "--pinnedpubkey", "sha256//" + pin("a"), url + "/5000000"]); check("curl: 5 MB", r[1] == want(5000000), (len(r[1]), r[2]))
     up = os.urandom(20000000); r = run(["curl", "-sS", "--cacert", T + "/a.crt", "--data-binary", "@-", url + "/x"], up); check("curl: 20 MB there and back", r[1] == up, (len(r[1]), r[2]))
+    r = run(["curl", "-sS", "--cacert", T + "/a.crt", "--tls13-ciphers", AES, "--data-binary", "@-", url + "/x"], up); check("curl: 20 MB there and back with AES", r[1] == up, (len(r[1]), r[2]))
+    # an AES key is for a limited number of records, here 40 instead of 8 million
+    os.makedirs(T + "/few/build"); shutil.copytree(root + "/lib", T + "/few/lib"); shutil.copytree(root + "/tools", T + "/few/tools"); shutil.copytree(root + "/tests/tls", T + "/few/tests/tls"); shutil.copy(root + "/build/orec", T + "/few/build/")
+    f = T + "/few/lib/tls.ore"; s = open(f).read(); assert s.count("TLS_AES_MOST: i64 = 8388608;") == 1; open(f, "w").write(s.replace("TLS_AES_MOST: i64 = 8388608;", "TLS_AES_MOST: i64 = 40;"))
+    subprocess.run([T + "/few/tools/ore", "build", "-o", T + "/few/echo", T + "/few/tests/tls/echo.ore"], check=True); q, l = start([T + "/few/echo", "0", T + "/a.pem"])
+    for a, k in ((AES, 8), ("TLS_CHACHA20_POLY1305_SHA256", 0)):
+        r = run(["openssl", "s_client", "-connect", "127.0.0.1:" + l.split()[1], "-CAfile", T + "/a.crt", "-quiet", "-msg", "-msgfile", T + "/msg", "-ciphersuites", a], GET("/5000000"))
+        u = open(T + "/msg", "rb").read().count(b"KeyUpdate"); check(f"{a}: {k} new keys for 5 MB", r[1].endswith(want(5000000)) and u == k, (u, len(r[1]), r[2][-200:]))
+    q.kill()
     r = run(["curl", "-sS", "--cacert", T + "/a.crt", "-Z", "--parallel-max", "50"] + [url + f"/{i}" for i in range(1, 401)], t=60); check("curl: 400 requests, 50 at a time", len(r[1]) == 400 * 401 // 2 and r[0] == 0, (len(r[1]), r[2]))
     x = ssl.create_default_context(cafile=T + "/a.crt")
     def conn(): return x.wrap_socket(socket.create_connection(("127.0.0.1", int(port)), 10), server_hostname="localhost")
@@ -73,19 +85,22 @@ def caller():
     def client(port, name="a", path="/", host="localhost"): return run([T + "/client", host, str(port).strip(), path, pin(name)], t=20)
     def s_server(*a, crt="a", data=None):
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-        p = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", f"{T}/{crt}.crt", "-key", f"{T}/{crt}.key", *a], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=die)
+        p = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", f"{T}/{crt}.crt", "-key", f"{T}/{crt}.key", *a], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=T, preexec_fn=die)
         for _ in range(100):
             if any(f":{port:04X} 00000000:0000 0A" in l for l in open("/proc/net/tcp")): break
             time.sleep(0.02)
         return p, port
     p, port = s_server("-www"); r = fetch(port); check("OpenSSL", r[0] == 0 and b"TLS_CHACHA20_POLY1305_SHA256" in r[1] and b"TLSv1.3" in r[1], r)
     r = fetch(port, "b"); check("another key than the pinned one refused", r[0] == 1 and b"not the server" in r[2] and r[1] == b"", r); r = run([T + "/fetch", "localhost", str(port), "/", ""]); check("empty pin refused", r[0] == 1, r); p.kill()
-    for name, a, crt, why in (("RSA certificate", (), "rsa", b"-10"), ("TLS 1.2 only", ("-tls1_2",), "a", b"-10"), ("retry for another kind of key", ("-groups", "P-256"), "a", b"error"), ("a server that wants our certificate", ("-Verify", "1"), "a", b"error"), ("AES only", ("-ciphersuites", "TLS_AES_128_GCM_SHA256"), "a", b"error")):
+    for name, a, crt, why in (("RSA certificate", (), "rsa", b"-10"), ("TLS 1.2 only", ("-tls1_2",), "a", b"-10"), ("retry for another kind of key", ("-groups", "P-256"), "a", b"error"), ("a server that wants our certificate", ("-Verify", "1"), "a", b"error"), ("AES-256 only", ("-ciphersuites", "TLS_AES_256_GCM_SHA384"), "a", b"error")):
         p, port = s_server("-www", *a, crt=crt); r = fetch(port, crt); check(f"OpenSSL: {name}: refused", r[0] == 1 and r[1] == b"" and why in r[2], r); p.kill()
-    p, port = s_server()         # typed text goes to the caller; K changes both keys
-    c = subprocess.Popen([T + "/fetch", "localhost", str(port), "/", pin("a")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=die); time.sleep(0.4)
-    for i in range(6): p.stdin.write(b"K\n"); p.stdin.flush(); time.sleep(0.05); p.stdin.write(b"line %d\n" % i); p.stdin.flush(); time.sleep(0.05)
-    p.stdin.write(b"Q\n"); p.stdin.flush(); o, e = c.communicate(timeout=10); check("OpenSSL: 6 key changes", all(b"line %d\n" % i in o for i in range(6)), (o, e)); p.kill()
+    p, port = s_server("-www", "-ciphersuites", "TLS_AES_128_GCM_SHA256"); r = fetch(port); check("OpenSSL: AES-128 only", r[0] == 0 and b"Cipher is TLS_AES_128_GCM_SHA256" in r[1], r); p.kill()
+    open(T + "/big", "wb").write(want(5000000)); p, port = s_server("-WWW", "-ciphersuites", "TLS_AES_128_GCM_SHA256"); r = run([T + "/fetch", "localhost", str(port), "/big", pin("a")]); check("OpenSSL: 5 MB with AES", r[0] == 0 and r[1].endswith(want(5000000)), (r[0], len(r[1]), r[2])); p.kill()
+    for a in ("TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256"):
+      p, port = s_server("-ciphersuites", a)         # typed text goes to the caller; K changes both keys
+      c = subprocess.Popen([T + "/fetch", "localhost", str(port), "/", pin("a")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=die); time.sleep(0.4)
+      for i in range(6): p.stdin.write(b"K\n"); p.stdin.flush(); time.sleep(0.05); p.stdin.write(b"line %d\n" % i); p.stdin.flush(); time.sleep(0.05)
+      p.stdin.write(b"Q\n"); p.stdin.flush(); o, e = c.communicate(timeout=10); check(f"OpenSSL: 6 key changes, {a}", all(b"line %d\n" % i in o for i in range(6)), (o, e)); p.kill()
     big = os.urandom(3000000)
     def py(end):
         x = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); x.load_cert_chain(T + "/a.crt", T + "/a.key"); x.num_tickets = 4; l = socket.create_server(("127.0.0.1", 0)); seen = []; x.sni_callback = lambda s, n, c: seen.append(n)

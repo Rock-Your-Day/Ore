@@ -131,4 +131,5 @@ A new optimization needs a fuzzer that really produces its pattern: check that i
 3. The Apple Silicon macOS target is compute-only so far: files, network and threads are not implemented. There is no
    target for iOS, Android or BSD. On real ARM and Windows machines only the programs of `tests/elsewhere.py` run
    (no files, network or measurements); RISC-V and the bootable images have only run in QEMU.
-4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review; no calls into C libraries.
+4. Networking is TCP over IPv4 with one connection per core at a time; the encryption had no outside review, and its AES
+   uses no AES instructions of the processor (180 MB/s); no calls into C libraries.

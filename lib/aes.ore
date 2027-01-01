@@ -1,0 +1,277 @@
+//@lib/aes.ore
+// AES-128-GCM: the cipher that every server with TLS 1.3 has to offer, for those that do not offer ChaCha20. The rules of
+// lib/crypto.ore hold here too: no branch, no index and no division depends on a secret. So there are no tables.
+use crypto;
+
+// ---- AES ----
+// It works on 32 * VL blocks at once, bit by bit. Plane number (8 * i) + b holds bit b of byte i of each block: block n in
+// bit n / VL of lane n % VL. Looking up a byte becomes a formula for its bits, and to move bytes is to read other planes.
+
+// A key is 11 numbers, as for ChaCha20: 4 words of key, 4 that are not used, 3 of the start value ("nonce").
+fn aes_key[k, a, b](k: [i64]@k, key: [u8]@a, nonce: [u8]@b) requires (((len(k) == 11) && (len(key) == 16)) && (len(nonce) == 12)) {
+  for i in 0..4 { k[i] = le32(key, i * 4); k[4 + i] = 0; }
+  for i in 0..3 { k[8 + i] = le32(nonce, i * 4); }
+}
+const AES_BYTE: i64 = 8 * VL; const AES_WORD: i64 = 32 * VL; const AES_STATE: i64 = 128 * VL;     // the planes of one byte, of 4, of all 16
+global AES_COUNT: [i64: 5] = [0xaaaaaaaa, 0xcccccccc, 0xf0f0f0f0, 0xff00ff00, 0xffff0000];     // bit 0 to 4 of the numbers 0 to 31
+
+// Replaces a byte of every block by S(byte) ^ 0x63. The formula is the one of Boyar and Peralta, "A new combinational logic
+// minimization technique with applications to cryptology", without its negations: the round keys make up for them.
+fn aes_sub[s](s: [f32: AES_BYTE]@s) {
+  let x7: vf32 = vload(s, 0); let x6: vf32 = vload(s, VL); let x5: vf32 = vload(s, 2 * VL); let x4: vf32 = vload(s, 3 * VL);
+  let x3: vf32 = vload(s, 4 * VL); let x2: vf32 = vload(s, 5 * VL); let x1: vf32 = vload(s, 6 * VL); let x0: vf32 = vload(s, 7 * VL);
+  let y14: vf32 = vxor(x3, x5); let y13: vf32 = vxor(x0, x6); let y9: vf32 = vxor(x0, x3); let y8: vf32 = vxor(x0, x5); let t0: vf32 = vxor(x1, x2);
+  let y1: vf32 = vxor(t0, x7); let y4: vf32 = vxor(y1, x3); let y12: vf32 = vxor(y13, y14); let y2: vf32 = vxor(y1, x0); let y5: vf32 = vxor(y1, x6);
+  let y3: vf32 = vxor(y5, y8); let t1: vf32 = vxor(x4, y12); let y15: vf32 = vxor(t1, x5); let y20: vf32 = vxor(t1, x1); let y6: vf32 = vxor(y15, x7);
+  let y10: vf32 = vxor(y15, t0); let y11: vf32 = vxor(y20, y9); let y7: vf32 = vxor(x7, y11); let y17: vf32 = vxor(y10, y11);
+  let y19: vf32 = vxor(y10, y8); let y16: vf32 = vxor(t0, y11); let y21: vf32 = vxor(y13, y16); let y18: vf32 = vxor(x0, y16);
+  let t2: vf32 = vand(y12, y15); let t3: vf32 = vand(y3, y6); let t4: vf32 = vxor(t3, t2); let t5: vf32 = vand(y4, x7); let t6: vf32 = vxor(t5, t2);
+  let t7: vf32 = vand(y13, y16); let t8: vf32 = vand(y5, y1); let t9: vf32 = vxor(t8, t7); let t10: vf32 = vand(y2, y7);
+  let t11: vf32 = vxor(t10, t7); let t12: vf32 = vand(y9, y11); let t13: vf32 = vand(y14, y17); let t14: vf32 = vxor(t13, t12);
+  let t15: vf32 = vand(y8, y10); let t16: vf32 = vxor(t15, t12); let t17: vf32 = vxor(t4, t14); let t18: vf32 = vxor(t6, t16);
+  let t19: vf32 = vxor(t9, t14); let t20: vf32 = vxor(t11, t16); let t21: vf32 = vxor(t17, y20); let t22: vf32 = vxor(t18, y19);
+  let t23: vf32 = vxor(t19, y21); let t24: vf32 = vxor(t20, y18);
+  let t25: vf32 = vxor(t21, t22); let t26: vf32 = vand(t21, t23); let t27: vf32 = vxor(t24, t26); let t28: vf32 = vand(t25, t27);
+  let t29: vf32 = vxor(t28, t22); let t30: vf32 = vxor(t23, t24); let t31: vf32 = vxor(t22, t26); let t32: vf32 = vand(t31, t30);
+  let t33: vf32 = vxor(t32, t24); let t34: vf32 = vxor(t23, t33); let t35: vf32 = vxor(t27, t33); let t36: vf32 = vand(t24, t35);
+  let t37: vf32 = vxor(t36, t34); let t38: vf32 = vxor(t27, t36); let t39: vf32 = vand(t29, t38); let t40: vf32 = vxor(t25, t39);
+  let t41: vf32 = vxor(t40, t37); let t42: vf32 = vxor(t29, t33); let t43: vf32 = vxor(t29, t40); let t44: vf32 = vxor(t33, t37);
+  let t45: vf32 = vxor(t42, t41); let z0: vf32 = vand(t44, y15); let z1: vf32 = vand(t37, y6); let z2: vf32 = vand(t33, x7);
+  let z3: vf32 = vand(t43, y16); let z4: vf32 = vand(t40, y1); let z5: vf32 = vand(t29, y7); let z6: vf32 = vand(t42, y11);
+  let z7: vf32 = vand(t45, y17); let z8: vf32 = vand(t41, y10); let z9: vf32 = vand(t44, y12); let z10: vf32 = vand(t37, y3);
+  let z11: vf32 = vand(t33, y4); let z12: vf32 = vand(t43, y13); let z13: vf32 = vand(t40, y5); let z14: vf32 = vand(t29, y2);
+  let z15: vf32 = vand(t42, y9); let z16: vf32 = vand(t45, y14); let z17: vf32 = vand(t41, y8);
+  let t46: vf32 = vxor(z15, z16); let t47: vf32 = vxor(z10, z11); let t48: vf32 = vxor(z5, z13); let t49: vf32 = vxor(z9, z10);
+  let t50: vf32 = vxor(z2, z12); let t51: vf32 = vxor(z2, z5); let t52: vf32 = vxor(z7, z8); let t53: vf32 = vxor(z0, z3);
+  let t54: vf32 = vxor(z6, z7); let t55: vf32 = vxor(z16, z17); let t56: vf32 = vxor(z12, t48); let t57: vf32 = vxor(t50, t53);
+  let t58: vf32 = vxor(z4, t46); let t59: vf32 = vxor(z3, t54); let t60: vf32 = vxor(t46, t57); let t61: vf32 = vxor(z14, t57);
+  let t62: vf32 = vxor(t52, t58); let t63: vf32 = vxor(t49, t58); let t64: vf32 = vxor(z4, t59); let t65: vf32 = vxor(t61, t62);
+  let t66: vf32 = vxor(z1, t63);
+  let s0: vf32 = vxor(t59, t63); let s6: vf32 = vxor(t56, t62); let s7: vf32 = vxor(t48, t60); let t67: vf32 = vxor(t64, t65);
+  let s3: vf32 = vxor(t53, t66); let s4: vf32 = vxor(t51, t66); let s5: vf32 = vxor(t47, t65); let s1: vf32 = vxor(t64, s3);
+  let s2: vf32 = vxor(t55, t67);
+  vstore(s7, s, 0); vstore(s6, s, VL); vstore(s5, s, 2 * VL); vstore(s4, s, 3 * VL);
+  vstore(s3, s, 4 * VL); vstore(s2, s, 5 * VL); vstore(s1, s, 6 * VL); vstore(s0, s, 7 * VL);
+}
+fn aes_byte[s](s: [f32: AES_STATE]@s, i: i64) -> [f32: AES_BYTE]@s requires ((i >= 0) && (i < 16)) { return fix(sub(flat(s), i * AES_BYTE, AES_BYTE), [f32: AES_BYTE]); }
+// Where byte i of a block comes from when its rows are shifted.
+fn aes_from(i: i64) -> i64 { return (i + ((i & 3) * 4)) & 15; }
+// The steps of a round but the first: shifts the rows, mixes the columns, adds the key.
+fn aes_mix[a, b, m](a: [f32: AES_STATE]@a, to: [f32: AES_STATE]@b, m: [f32: 128]@m) {
+  for i in 0..16 {
+    // the new byte is 2 (p ^ q) ^ q ^ r ^ s for the four bytes of a column, beginning with its own row
+    let p: [f32: AES_BYTE]@a = aes_byte(a, aes_from(i)); let q: [f32: AES_BYTE]@a = aes_byte(a, aes_from((i & 12) | ((i + 1) & 3)));
+    let r: [f32: AES_BYTE]@a = aes_byte(a, aes_from((i & 12) | ((i + 2) & 3))); let s: [f32: AES_BYTE]@a = aes_byte(a, aes_from((i & 12) | ((i + 3) & 3)));
+    let o: [f32: AES_BYTE]@b = aes_byte(to, i); let k: [f32: 8]@m = fix(sub(flat(m), i * 8, 8), [f32: 8]);
+    let p0: vf32 = vload(p, 0); let p1: vf32 = vload(p, VL); let p2: vf32 = vload(p, 2 * VL); let p3: vf32 = vload(p, 3 * VL);
+    let p4: vf32 = vload(p, 4 * VL); let p5: vf32 = vload(p, 5 * VL); let p6: vf32 = vload(p, 6 * VL);
+    let top: vf32 = vxor(vload(p, 7 * VL), vload(q, 7 * VL));
+    vstore(aes_sum(top, q, r, s, 0, k[0]), o, 0);
+    vstore(aes_sum(vxor(top, vxor(p0, vload(q, 0))), q, r, s, VL, k[1]), o, VL);
+    vstore(aes_sum(vxor(p1, vload(q, VL)), q, r, s, 2 * VL, k[2]), o, 2 * VL);
+    vstore(aes_sum(vxor(top, vxor(p2, vload(q, 2 * VL))), q, r, s, 3 * VL, k[3]), o, 3 * VL);
+    vstore(aes_sum(vxor(top, vxor(p3, vload(q, 3 * VL))), q, r, s, 4 * VL, k[4]), o, 4 * VL);
+    vstore(aes_sum(vxor(p4, vload(q, 4 * VL)), q, r, s, 5 * VL, k[5]), o, 5 * VL);
+    vstore(aes_sum(vxor(p5, vload(q, 5 * VL)), q, r, s, 6 * VL, k[6]), o, 6 * VL);
+    vstore(aes_sum(vxor(p6, vload(q, 6 * VL)), q, r, s, 7 * VL, k[7]), o, 7 * VL);
+  }
+}
+fn aes_sum[a](x: vf32, q: [f32: AES_BYTE]@a, r: [f32: AES_BYTE]@a, s: [f32: AES_BYTE]@a, at: i64, k: f32) -> vf32 requires ((at >= 0) && (at <= (7 * VL))) {
+  return vxor(vxor(vxor(x, splat(k)), vload(q, at)), vxor(vload(r, at), vload(s, at)));
+}
+// 32 * VL blocks of the key stream, for the start value n and the counters from 'count', a multiple of 32 * VL. Word w of
+// block b is at s[(w * 32 * VL) + b]. GCM has no use for counter 0: its place is for the block that is all 0, the hash key.
+// m: each bit of the round keys as a mask; t: room.
+fn aes_blocks[s, t, m, n](s: [f32: AES_STATE]@s, t: [f32: AES_STATE]@t, m: [f32: 11, 128]@m, n: [i64: 3]@n, count: i64) {
+  for i in 0..96 {
+    let bit: i64 = (n[i >> 5] >> (i & 31)) & 1;
+    vstore(vxor(lanes(0 - bit), splat(m[0, i])), s, i * VL);
+    if count == 0 { s[i * VL] = from_bits(bits(s[i * VL]) ^ bit); }
+  }
+  for i in 0..32 {
+    // the counter has its highest byte first; its lowest bits are the number of the lane, the next five that of the bit
+    let j: i64 = i ^ 24; let low: i64 = trailing_zeros(VL);
+    var c: vf32 = lanes(0 - ((count >> j) & 1));
+    if j < low { for l in 0..VL { t[l] = from_bits(0 - ((l >> j) & 1)); } c = vload(t, 0); }
+    else if j < (low + 5) { c = lanes(AES_COUNT[j - low]); }
+    vstore(vxor(c, splat(m[0, 96 + i])), s, (96 + i) * VL);
+  }
+  for k in 0..5 {
+    for i in 0..16 { aes_sub(aes_byte(s, i)); }
+    aes_mix(s, t, row(m, (k * 2) + 1));
+    for i in 0..16 { aes_sub(aes_byte(t, i)); }
+    if k < 4 { aes_mix(t, s, row(m, (k * 2) + 2)); }
+  }
+  for i in 0..16 {
+    let a: [f32: AES_BYTE]@t = aes_byte(t, aes_from(i)); let o: [f32: AES_BYTE]@s = aes_byte(s, i);
+    for b in 0..8 { vstore(vxor(vload(a, b * VL), splat(m[10, (i * 8) + b])), o, b * VL); }
+  }
+  for w in 0..4 { aes_turn(fix(sub(flat(s), (w * 32) * VL, 32 * VL), [f32: AES_WORD])); }
+}
+// Turns 32 planes with bit b of each word into 32 vectors of words: for every lane, rows of bits become columns.
+fn aes_turn[s](s: [f32: AES_WORD]@s) {
+  let m16: vf32 = lanes(0x0000ffff); let m8: vf32 = lanes(0x00ff00ff); let m4: vf32 = lanes(0x0f0f0f0f); let m2: vf32 = lanes(0x33333333); let m1: vf32 = lanes(0x55555555);
+  for i in 0..8 {
+    var a: vf32 = vload(s, i * VL); var b: vf32 = vload(s, (i + 8) * VL); var c: vf32 = vload(s, (i + 16) * VL); var d: vf32 = vload(s, (i + 24) * VL);
+    var x: vf32 = vand(vxor(vrotl(a, 16), c), m16); c = vxor(c, x); a = vxor(a, vrotl(x, 16));
+    x = vand(vxor(vrotl(b, 16), d), m16); d = vxor(d, x); b = vxor(b, vrotl(x, 16));
+    x = vand(vxor(vrotl(a, 24), b), m8); b = vxor(b, x); a = vxor(a, vrotl(x, 8));
+    x = vand(vxor(vrotl(c, 24), d), m8); d = vxor(d, x); c = vxor(c, vrotl(x, 8));
+    vstore(a, s, i * VL); vstore(b, s, (i + 8) * VL); vstore(c, s, (i + 16) * VL); vstore(d, s, (i + 24) * VL);
+  }
+  for i in 0..8 {
+    let j: i64 = ((i >> 1) * 8) + (i & 1);
+    var a: vf32 = vload(s, j * VL); var b: vf32 = vload(s, (j + 2) * VL); var c: vf32 = vload(s, (j + 4) * VL); var d: vf32 = vload(s, (j + 6) * VL);
+    var x: vf32 = vand(vxor(vrotl(a, 28), c), m4); c = vxor(c, x); a = vxor(a, vrotl(x, 4));
+    x = vand(vxor(vrotl(b, 28), d), m4); d = vxor(d, x); b = vxor(b, vrotl(x, 4));
+    x = vand(vxor(vrotl(a, 30), b), m2); b = vxor(b, x); a = vxor(a, vrotl(x, 2));
+    x = vand(vxor(vrotl(c, 30), d), m2); d = vxor(d, x); c = vxor(c, vrotl(x, 2));
+    vstore(a, s, j * VL); vstore(b, s, (j + 2) * VL); vstore(c, s, (j + 4) * VL); vstore(d, s, (j + 6) * VL);
+  }
+  for i in 0..16 {
+    var a: vf32 = vload(s, (i * 2) * VL); var b: vf32 = vload(s, ((i * 2) + 1) * VL);
+    let x: vf32 = vand(vxor(vrotl(a, 31), b), m1); b = vxor(b, x); a = vxor(a, vrotl(x, 1));
+    vstore(a, s, (i * 2) * VL); vstore(b, s, ((i * 2) + 1) * VL);
+  }
+}
+// Makes the 11 round keys, each bit of them as a mask: a word that is 0 or all ones. s: room.
+fn aes_masks[m, k, s](m: [f32: 11, 128]@m, key: [i64]@k, s: [f32: AES_BYTE]@s) requires (len(key) == 11) {
+  let one: vf32 = lanes(1); let all: vf32 = lanes(M32); let f: [f32]@m = flat(m);
+  region r {
+    let w: [i64]@r = new(r, [i64], 44);
+    for i in 0..4 { w[i] = key[i]; }
+    var add: i64 = 1;
+    for i in 4..44 {
+      var x: i64 = w[i - 1];
+      if (i & 3) == 0 {
+        // the four bytes, turned by one, as bits 0 to 3 of the first lane
+        for b in 0..8 { s[b * VL] = from_bits(((x >> (b + 8)) & 1) | (((x >> (b + 15)) & 2) | (((x >> (b + 22)) & 4) | (((x >> b) & 1) << 3)))); }
+        aes_sub(s);
+        x = 0x63636363 ^ add;
+        for b in 0..8 { let y: i64 = bits(s[b * VL]); x = x ^ ((((y & 1) | ((y & 2) << 7)) | (((y & 4) << 14) | ((y & 8) << 21))) << b); }
+        add = add << 1; if add == 256 { add = 27; }
+      }
+      w[i] = w[i - 4] ^ x;
+    }
+    let b: [f32: 32]@r = fix(new(r, [f32], 32), [f32: 32]);
+    for i in 0..32 { b[i] = from_bits(1 << i); }
+    for i in 0..44 {
+      // all but the first also turn S(byte) ^ 0x63 into S(byte)
+      if i > 3 { w[i] = w[i] ^ 0x63636363; }
+      let x: vf32 = lanes(w[i]); let o: [f32: 32]@m = fix(sub(f, i * 32, 32), [f32: 32]);
+      for j in 0..32 step VL {
+        // y is 0 where the bit is set; then y - 1 has the highest bit, which becomes 1 and then -1
+        let y: vf32 = vxor(vand(x, vload(b, j)), vload(b, j));
+        vstore(vaddi(vxor(vand(vrotl(vaddi(y, all), 1), one), all), one), o, j);
+      }
+      w[i] = 0;
+    }
+  }
+}
+
+// ---- GHASH: polynomials whose coefficients are bits, modulo x^128 + x^7 + x^2 + x + 1, in the order of bits that GCM has ----
+fn swap64(x: i64) -> i64 {
+  let a: i64 = ((x & 0x00ff00ff00ff00ff) << 8) | (lshr(x, 8) & 0x00ff00ff00ff00ff);
+  let b: i64 = ((a & 0x0000ffff0000ffff) << 16) | (lshr(a, 16) & 0x0000ffff0000ffff);
+  return (b << 32) | lshr(b, 32);
+}
+fn mirror64(x: i64) -> i64 {
+  let a: i64 = ((x & 0x5555555555555555) << 1) | (lshr(x, 1) & 0x5555555555555555);
+  let b: i64 = ((a & 0x3333333333333333) << 2) | (lshr(a, 2) & 0x3333333333333333);
+  return swap64(((b & 0x0f0f0f0f0f0f0f0f) << 4) | (lshr(b, 4) & 0x0f0f0f0f0f0f0f0f));
+}
+const G1: i64 = 0x1111111111111111; const G2: i64 = 0x2222222222222222; const G4: i64 = 0x4444444444444444;
+// The low 64 bits of x times the number at h[at], added without carries: of both only every fourth bit at a time, so that
+// the carries of a usual multiplication fall into the gaps. h has four numbers for each, one for each choice of bits.
+fn g_mul[h](x: i64, h: [i64: 24]@h, at: i64) -> i64 requires ((at >= 0) && (at <= 20)) {
+  let a: i64 = x & G1; let b: i64 = x & G2; let c: i64 = x & G4; let d: i64 = x & (G1 << 3);
+  let p: i64 = h[at]; let q: i64 = h[at + 1]; let r: i64 = h[at + 2]; let s: i64 = h[at + 3];
+  return ((((((a * p) ^ (b * s)) ^ ((c * r) ^ (d * q))) & G1) | ((((a * q) ^ (b * p)) ^ ((c * s) ^ (d * r))) & G2))
+    | ((((a * r) ^ (b * q)) ^ ((c * p) ^ (d * s))) & G4)) | ((((a * s) ^ (b * r)) ^ ((c * q) ^ (d * p))) & (G1 << 3));
+}
+fn ghash_key[h](h: [i64: 24]@h, h1: i64, h0: i64) {
+  region r {
+    let w: [i64]@r = new(r, [i64], 6);
+    w[0] = h0; w[1] = h1; w[2] = h0 ^ h1; for i in 0..3 { w[3 + i] = mirror64(w[i]); }
+    for i in 0..24 { h[i] = w[i >> 2] & (G1 << (i & 3)); }
+    for i in 0..6 { w[i] = 0; }
+  }
+}
+// Adds data, filled up with zeros to a multiple of 16 bytes.
+fn ghash_add[y, h, d](y: [i64: 2]@y, h: [i64: 24]@h, data: [u8]@d) {
+  let full: i64 = len(data) & -16;
+  ghash_blocks(y, h, words_of(sub(data, 0, full)));
+  if full < len(data) { region r { let t: [u8]@r = new(r, [u8], 16); copy(sub(t, 0, len(data) - full), sub(data, full, len(data) - full)); ghash_blocks(y, h, words_of(t)); wipe(t); } }
+}
+fn ghash_blocks[y, h, d](y: [i64: 2]@y, h: [i64: 24]@h, d: [i64]@d) requires ((len(d) & 1) == 0) {
+  var y1: i64 = y[0]; var y0: i64 = y[1];
+  for i in 0..len(d) step 2 {
+    y1 = y1 ^ swap64(d[i]); y0 = y0 ^ swap64(d[i + 1]);
+    let m1: i64 = mirror64(y1); let m0: i64 = mirror64(y0);
+    // three products instead of four; the high half of each is the low half of the mirrored numbers, mirrored
+    let a: i64 = g_mul(y0, h, 0); let b: i64 = g_mul(y1, h, 4); let c: i64 = (g_mul(y0 ^ y1, h, 8) ^ a) ^ b;
+    let d0: i64 = g_mul(m0, h, 12); let e: i64 = g_mul(m1, h, 16); let f: i64 = (g_mul(m0 ^ m1, h, 20) ^ d0) ^ e;
+    let p0: i64 = a; let p1: i64 = lshr(mirror64(d0), 1) ^ c; let p2: i64 = b ^ lshr(mirror64(f), 1); let p3: i64 = lshr(mirror64(e), 1);
+    // one bit to the left, then what is above x^127 comes back in
+    let v3: i64 = (p3 << 1) | lshr(p2, 63); var v2: i64 = (p2 << 1) | lshr(p1, 63); var v1: i64 = (p1 << 1) | lshr(p0, 63); let v0: i64 = p0 << 1;
+    v2 = v2 ^ ((v0 ^ lshr(v0, 1)) ^ (lshr(v0, 2) ^ lshr(v0, 7)));
+    v1 = v1 ^ (((v0 << 63) ^ (v0 << 62)) ^ (v0 << 57));
+    y1 = v3 ^ ((v1 ^ lshr(v1, 1)) ^ (lshr(v1, 2) ^ lshr(v1, 7)));
+    y0 = v2 ^ (((v1 << 63) ^ (v1 << 62)) ^ (v1 << 57));
+  }
+  y[0] = y1; y[1] = y0;
+}
+
+// ---- GCM: both together, used like seal and unseal of lib/crypto.ore ----
+const AES_LONGEST: i64 = 68719476704;      // with more, the counter of 32 bits would begin again
+// Encrypts data in place and gives its tag. A key may be used once with each 'seq'.
+fn aes_seal[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t) requires (((len(k) == 11) && (len(tag) == 16)) && (len(data) <= AES_LONGEST)) { let _: bool = aes_gcm(k, seq, also, data, tag, true); }
+// Decrypts data in place if the tag fits it and 'also'; otherwise data stays as it was.
+fn aes_unseal[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t) -> bool requires (((len(k) == 11) && (len(tag) == 16)) && (len(data) <= AES_LONGEST)) {
+  region r { let t: [u8]@r = new(r, [u8], 16); copy(t, tag); return aes_gcm(k, seq, also, data, t, false); }
+}
+fn aes_gcm[k, a, d, t](k: [i64]@k, seq: i64, also: [u8]@a, data: [u8]@d, tag: [u8]@t, out: bool) -> bool requires (((len(k) == 11) && (len(tag) == 16)) && (len(data) <= AES_LONGEST)) {
+  region r {
+    let s: [f32: AES_STATE]@r = fix(new(r, [f32], AES_STATE), [f32: AES_STATE]); let t: [f32: AES_STATE]@r = fix(new(r, [f32], AES_STATE), [f32: AES_STATE]);
+    let m: [f32: 11, 128]@r = fix(new(r, [f32], 1408), [f32: 11, 128]); let n: [i64: 3]@r = fix(new(r, [i64], 3), [i64: 3]);
+    let y: [i64: 2]@r = fix(new(r, [i64], 2), [i64: 2]); let h: [i64: 24]@r = fix(new(r, [i64], 24), [i64: 24]);
+    n[0] = k[8]; n[1] = k[9] ^ swap32(seq >> 32); n[2] = k[10] ^ swap32(seq);
+    aes_masks(m, k, aes_byte(s, 0));
+    aes_blocks(s, t, m, n, 0);
+    // block 0 is the hash key, 1 is for the tag, the data begins with 2
+    ghash_key(h, swap64(aes_word(flat(s), 0, 0)), swap64(aes_word(flat(s), 1, 0)));
+    let e: [i64]@r = new(r, [i64], 2); let sum: [u8]@r = new(r, [u8], 16);
+    for i in 0..2 { e[i] = aes_word(flat(s), i, 1); }
+    var good: bool = true;
+    if !out { aes_tag(y, h, also, data, e, sum); good = same_secret(sum, tag); }
+    if good {
+      var at: i64 = 0; var b: i64 = 2; var count: i64 = 0;
+      while at < len(data) {
+        if b == (32 * VL) { count = count + b; aes_blocks(s, t, m, n, count); b = 0; }
+        let size: i64 = min(((32 * VL) - b) * 16, len(data) - at);
+        aes_add(sub(data, at, size), flat(s), b);
+        at = at + size; b = b + ((size + 15) >> 4);
+      }
+    }
+    if out { aes_tag(y, h, also, data, e, tag); }
+    for i in 0..AES_STATE { s[i] = 0.0; t[i] = 0.0; } let f: [f32]@r = flat(m); for i in 0..1408 { f[i] = 0.0; } for i in 0..24 { h[i] = 0; }
+    for i in 0..2 { e[i] = 0; }
+    return good;
+  }
+}
+fn aes_tag[y, h, a, d, e, o](y: [i64: 2]@y, h: [i64: 24]@h, also: [u8]@a, data: [u8]@d, e: [i64]@e, out: [u8]@o) requires ((len(e) == 2) && (len(out) == 16)) {
+  ghash_add(y, h, also); ghash_add(y, h, data);
+  region r { let n: [u8]@r = new(r, [u8], 16); put_be(n, 0, len(also) * 8, 8); put_be(n, 8, len(data) * 8, 8); ghash_add(y, h, n); }
+  for i in 0..2 { put_le(out, i * 8, swap64(y[i]) ^ e[i], 8); }
+}
+// 8 bytes of the key stream in s: half i of block b.
+fn aes_word[s](s: [f32]@s, i: i64, b: i64) -> i64 requires (((i == 0) || (i == 1)) && ((len(s) == AES_STATE) && ((b >= 0) && (b < AES_WORD)))) {
+  return (bits(s[((i * 2) * AES_WORD) + b]) & M32) | (bits(s[(((i * 2) + 1) * AES_WORD) + b]) << 32);
+}
+// Adds the key stream in s from block b on.
+fn aes_add[d, s](d: [u8]@d, s: [f32]@s, b: i64) requires (((len(s) == AES_STATE) && (b >= 0)) && ((len(d) + (b * 16)) <= (16 * AES_WORD))) {
+  let full: i64 = len(d) >> 4;
+  let w: [i64]@d = words_of(sub(d, 0, full * 16));
+  for i in 0..full { w[i * 2] = w[i * 2] ^ aes_word(s, 0, b + i); w[(i * 2) + 1] = w[(i * 2) + 1] ^ aes_word(s, 1, b + i); }
+  for i in (full * 16)..len(d) { d[i] = d[i] ^ (aes_word(s, (i >> 3) & 1, b + full) >> ((i & 7) * 8)); }
+}

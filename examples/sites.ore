@@ -19,7 +19,7 @@ fn why(e: i64) -> [u8]@static {
   if e == -1045 { return "certificate expired or not yet valid"; }
   if e == -1042 { return "certificate is for another name"; }
   if e == -1043 { return "certificate cannot be used"; }
-  if (e == -104) || (e == -1070) || (e == -1040) { return "no TLS 1.3 with ChaCha20, or the connection was cut"; }
+  if (e == -104) || (e == -1070) || (e == -1040) { return "no TLS 1.3 with X25519, or the connection was cut"; }
   if e == -2 { return "name not found"; }
   if e == -11 { return "no answer in time"; }
   if e == -111 { return "connection refused"; }

@@ -1,6 +1,6 @@
 //@lib/tls.ore
-use io, net, text, crypto;
-// TLS 1.3 (RFC 8446), nothing older: X25519, ChaCha20-Poly1305 with SHA-256, certificates with P-256 keys.
+use io, net, text, crypto, aes;
+// TLS 1.3 (RFC 8446), nothing older: X25519, ChaCha20-Poly1305 or else AES-128-GCM, SHA-256, certificates with P-256 keys.
 //   let key: TlsKey@r = tls_key(r, pem);           // the text of a PEM file with the key and its certificates
 //   if secure(s, key, 5000) == 0 { ... }            // from here on everything sent and received is encrypted
 // A stream whose handshake failed gives errors from then on; nothing ever leaves it unencrypted.
@@ -27,6 +27,9 @@ const TH_RKEY: i64 = 16; const TH_WKEY: i64 = 27; const TH_RSEC: i64 = 38; const
 const TH_HEAD: i64 = 46; const TH_VALUE: i64 = 47; const TH_LEFT: i64 = 48;     // a message after the handshake: bytes of its head, the head, bytes of its body to come
 const TH_CALLER: i64 = 49; const TH_DUMMY: i64 = 50;    // this side called; whether the meaningless "change cipher spec" may come
 const TH_UNTIL: i64 = 51;                               // after the handshake: when everything must be over (set_deadline), or 0
+const TH_SUITE: i64 = 52;                               // the cipher: TLS_CHACHA or TLS_AES
+const TLS_CHACHA: i64 = 0x1303; const TLS_AES: i64 = 0x1301;
+const TLS_AES_MOST: i64 = 8388608;                      // records with one AES key; RFC 8446 allows 2^24.5, then the key gives away too much
 struct Link@r { h: [i64]@r, in_: [u8]@r, out: [u8]@r }        // always in memory of its own: @static
 fn tls_link(p: i64) -> Link@static {
   raw { return Link(forge([i64]@static, p, 64), forge([u8]@static, p + 512, TLS_IN), forge([u8]@static, (p + 512) + TLS_IN, TLS_OUT)); }
@@ -46,9 +49,11 @@ fn tls_turn[s](l: Link@static, reading: bool, secret: [u8]@s) requires (len(secr
   var k: i64 = TH_WKEY; var s: i64 = TH_WSEC; var q: i64 = TH_WSEQ; var on: i64 = TH_WON;
   if reading { k = TH_RKEY; s = TH_RSEC; q = TH_RSEQ; on = TH_RON; }
   region r {
-    let key: [u8]@r = new(r, [u8], 32); let iv: [u8]@r = new(r, [u8], 12);
+    let aes: bool = l.h[TH_SUITE] == TLS_AES;
+    let room: [u8]@r = new(r, [u8], 32); var key: [u8]@r = room; let iv: [u8]@r = new(r, [u8], 12);
+    if aes { key = sub(room, 0, 16); }
     tls_label(secret, "key", "", key); tls_label(secret, "iv", "", iv);
-    cipher_key(sub(l.h, k, 11), key, iv);
+    if aes { aes_key(sub(l.h, k, 11), key, iv); } else { cipher_key(sub(l.h, k, 11), key, iv); }
     wipe(key);
   }
   copy(bytes(sub(l.h, s, 4)), secret);
@@ -111,7 +116,8 @@ fn tls_put[d](l: Link@static, type: i64, data: [u8]@d) -> i64 uses net, clock re
   if l.h[TH_WON] == 0 { o[0] = type; put_be(o, 3, n, 2); return tls_system_send(l.h[TH_ID], sub(o, 0, n + 5), tls_until(l)); }
   o[0] = 23; put_be(o, 3, n + 17, 2);
   o[n + 5] = type;
-  seal(sub(l.h, TH_WKEY, 11), l.h[TH_WSEQ], sub(o, 0, 5), sub(o, 5, n + 1), sub(o, n + 6, 16));
+  if l.h[TH_SUITE] == TLS_AES { aes_seal(sub(l.h, TH_WKEY, 11), l.h[TH_WSEQ], sub(o, 0, 5), sub(o, 5, n + 1), sub(o, n + 6, 16)); }
+  else { seal(sub(l.h, TH_WKEY, 11), l.h[TH_WSEQ], sub(o, 0, 5), sub(o, 5, n + 1), sub(o, n + 6, 16)); }
   l.h[TH_WSEQ] = l.h[TH_WSEQ] + 1;
   return tls_system_send(l.h[TH_ID], sub(o, 0, n + 22), tls_until(l));
 }
@@ -169,7 +175,10 @@ fn tls_next(l: Link@static) -> i64 uses net, clock {
     }
     else {
       if n < 17 { return -1020; }
-      if !unseal(sub(h, TH_RKEY, 11), h[TH_RSEQ], sub(in_, at, 5), sub(in_, at + 5, n - 16), sub(in_, (at + n) - 11, 16)) {
+      var good: bool = false;
+      if h[TH_SUITE] == TLS_AES { good = aes_unseal(sub(h, TH_RKEY, 11), h[TH_RSEQ], sub(in_, at, 5), sub(in_, at + 5, n - 16), sub(in_, (at + n) - 11, 16)); }
+      else { good = unseal(sub(h, TH_RKEY, 11), h[TH_RSEQ], sub(in_, at, 5), sub(in_, at + 5, n - 16), sub(in_, (at + n) - 11, 16)); }
+      if !good {
         if h[TH_SKIP] < n { return -1020; }
         h[TH_SKIP] = h[TH_SKIP] - n;
         continue;
@@ -253,6 +262,7 @@ fn tls_later(l: Link@static) -> i64 {
   }
   return h[TH_OWE] - owed;
 }
+// Tells the other side that a new key follows, and uses it.
 fn tls_reply(l: Link@static) -> i64 uses net, clock {
   l.h[TH_OWE] = 0;
   region r {
@@ -267,7 +277,7 @@ fn tls_write[d](l: Link@static, data: [u8]@d) -> i64 uses net, clock {
   if l.h[TH_BROKEN] != 0 { return l.h[TH_BROKEN]; }
   if len(data) == 0 { return 0; }
   var e: i64 = 0;
-  if l.h[TH_OWE] == 1 { e = tls_reply(l); }
+  if (l.h[TH_OWE] == 1) || ((l.h[TH_SUITE] == TLS_AES) && (l.h[TH_WSEQ] >= TLS_AES_MOST)) { e = tls_reply(l); }
   let n: i64 = min(len(data), TLS_PART);
   if e == 0 { e = tls_put(l, 23, sub(data, 0, n)); }
   if e < 0 { l.h[TH_BROKEN] = e; return e; }                 // a part of a record may have left
@@ -494,19 +504,19 @@ fn tls_signed[t, o](t: Sha@t, out: [u8]@o) {
   region r { let c: [u8]@r = new(r, [u8], 130); tls_context(t, c); sha256(c, out); }
 }
 fn add16[l](l: list [u8]@l, v: i64) { push(l, v >> 8); push(l, v); }
-struct Hello { bad: i64, share: i64, session: i64 }          // where the X25519 key is (-1: not sent yet), where the session number is
+struct Hello { bad: i64, share: i64, suite: i64 }            // where the X25519 key is (-1: not sent yet), the cipher to use
 fn tls_hello[m](m: [u8]@m, second: bool) -> Hello {
   // m: a ClientHello with its head of 4 bytes
   let no: i64 = -1; let n: i64 = len(m);
-  if n < 39 { return Hello(TLS_DECODE, no, no); }
-  if (m[4] != 3) || (m[5] == 0) { return Hello(TLS_VERSION, no, no); }
+  if n < 39 { return Hello(TLS_DECODE, no, 0); }
+  if (m[4] != 3) || (m[5] == 0) { return Hello(TLS_VERSION, no, 0); }
   let session_end: i64 = part_end(m, 38, 1);
   let suites: i64 = part_end(m, session_end, 2);
   let pressing: i64 = part_end(m, suites, 1);
-  if (pressing < 0) || (m[38] > 32) { return Hello(TLS_DECODE, no, no); }
-  if (((suites - session_end) & 1) != 0) || (((suites - session_end) < 4) || ((pressing - suites) < 2)) { return Hello(TLS_DECODE, no, no); }
-  if pressing == n { return Hello(TLS_VERSION, no, no); }
-  if part_end(m, pressing, 2) != n { return Hello(TLS_DECODE, no, no); }
+  if (pressing < 0) || (m[38] > 32) { return Hello(TLS_DECODE, no, 0); }
+  if (((suites - session_end) & 1) != 0) || (((suites - session_end) < 4) || ((pressing - suites) < 2)) { return Hello(TLS_DECODE, no, 0); }
+  if pressing == n { return Hello(TLS_VERSION, no, 0); }
+  if part_end(m, pressing, 2) != n { return Hello(TLS_DECODE, no, 0); }
   var share: i64 = no; var late: i64 = 0;
   var versions: i64 = 0; var groups: i64 = 0; var signs: i64 = 0; var shares: i64 = 0; var modes: i64 = 0; var early: i64 = 0;        // 1: there, 2: with what is needed
   region r {
@@ -514,55 +524,56 @@ fn tls_hello[m](m: [u8]@m, second: bool) -> Hello {
     var at: i64 = pressing + 2;
     while at < n {
       let end: i64 = part_end(m, at + 2, 2);
-      if end < 0 { return Hello(TLS_DECODE, no, no); }
+      if end < 0 { return Hello(TLS_DECODE, no, 0); }
       let kind: i64 = (m[at] << 8) | m[at + 1]; let from: i64 = at + 4;
-      if ((seen[kind >> 3] >> (kind & 7)) & 1) == 1 { return Hello(TLS_ILLEGAL, no, no); }
+      if ((seen[kind >> 3] >> (kind & 7)) & 1) == 1 { return Hello(TLS_ILLEGAL, no, 0); }
       seen[kind >> 3] = seen[kind >> 3] | (1 << (kind & 7));
-      if late != 0 { return Hello(TLS_ILLEGAL, no, no); }    // something after the one that must be last
+      if late != 0 { return Hello(TLS_ILLEGAL, no, 0); }    // something after the one that must be last
       if kind == 43 {
-        if ((part_end(m, from, 1) != end) || (((end - from) & 1) == 0)) || ((end - from) < 3) { return Hello(TLS_DECODE, no, no); }
+        if ((part_end(m, from, 1) != end) || (((end - from) & 1) == 0)) || ((end - from) < 3) { return Hello(TLS_DECODE, no, 0); }
         versions = 1; if has16(m, from + 1, end, 0x304) { versions = 2; }
       }
       if (kind == 10) || (kind == 13) {
-        if ((part_end(m, from, 2) != end) || (((end - from) & 1) != 0)) || ((end - from) < 4) { return Hello(TLS_DECODE, no, no); }
+        if ((part_end(m, from, 2) != end) || (((end - from) & 1) != 0)) || ((end - from) < 4) { return Hello(TLS_DECODE, no, 0); }
         if kind == 10 { groups = 1; if has16(m, from + 2, end, 29) { groups = 2; } }
         else { signs = 1; if has16(m, from + 2, end, 0x403) { signs = 2; } }
       }
       if kind == 51 {
-        if part_end(m, from, 2) != end { return Hello(TLS_DECODE, no, no); }
+        if part_end(m, from, 2) != end { return Hello(TLS_DECODE, no, 0); }
         shares = 1;
         var k: i64 = from + 2;
         while k < end {
           let to: i64 = part_end(m, k + 2, 2);
-          if ((to < 0) || (to > end)) || (to == (k + 4)) { return Hello(TLS_DECODE, no, no); }
+          if ((to < 0) || (to > end)) || (to == (k + 4)) { return Hello(TLS_DECODE, no, 0); }
           if (m[k] == 0) && (m[k + 1] == 29) {
-            if (shares == 2) || ((to - k) != 36) { return Hello(TLS_ILLEGAL, no, no); }
+            if (shares == 2) || ((to - k) != 36) { return Hello(TLS_ILLEGAL, no, 0); }
             shares = 2; share = k + 4;
           }
           k = to;
         }
       }
       if kind == 45 { modes = 1; }
-      if kind == 42 { if end != from { return Hello(TLS_DECODE, no, no); } early = 1; }
+      if kind == 42 { if end != from { return Hello(TLS_DECODE, no, 0); } early = 1; }
       if kind == 41 { late = 1; }
       at = end;
     }
   }
-  if versions != 2 { return Hello(TLS_VERSION, no, no); }
-  if ((pressing - suites) != 2) || (m[suites + 1] != 0) { return Hello(TLS_ILLEGAL, no, no); }
-  if !has16(m, session_end + 2, suites, 0x1303) { return Hello(TLS_NONE, no, no); }
-  if (signs == 0) || ((groups == 0) || (shares == 0)) { return Hello(TLS_MISSING, no, no); }
-  if (late == 1) && (modes == 0) { return Hello(TLS_MISSING, no, no); }
-  if (signs == 1) || (groups == 1) { return Hello(TLS_NONE, no, no); }
-  if second && ((share < 0) || (early == 1)) { return Hello(TLS_ILLEGAL, no, no); }
-  return Hello(early, share, 38);
+  if versions != 2 { return Hello(TLS_VERSION, no, 0); }
+  if ((pressing - suites) != 2) || (m[suites + 1] != 0) { return Hello(TLS_ILLEGAL, no, 0); }
+  var suite: i64 = TLS_CHACHA;                              // without tables it is much faster than AES
+  if !has16(m, session_end + 2, suites, TLS_CHACHA) { if !has16(m, session_end + 2, suites, TLS_AES) { return Hello(TLS_NONE, no, 0); } suite = TLS_AES; }
+  if (signs == 0) || ((groups == 0) || (shares == 0)) { return Hello(TLS_MISSING, no, 0); }
+  if (late == 1) && (modes == 0) { return Hello(TLS_MISSING, no, 0); }
+  if (signs == 1) || (groups == 1) { return Hello(TLS_NONE, no, 0); }
+  if second && ((share < 0) || (early == 1)) { return Hello(TLS_ILLEGAL, no, 0); }
+  return Hello(early, share, suite);
 }
 // The answer to a ClientHello: with our key, or a request for the right kind of key.
-fn tls_server_hello[o, c, q, p](o: list [u8]@o, random: [u8]@c, hello: [u8]@q, public: [u8]@p) {
+fn tls_server_hello[o, c, q, p](o: list [u8]@o, suite: i64, random: [u8]@c, hello: [u8]@q, public: [u8]@p) {
   resize(o, 0);
   append(o, "\0\0\0\0"); o[0] = 2;
   add16(o, 0x303); append(o, random); append(o, sub(hello, 38, 1 + hello[38]));
-  add16(o, 0x1303); push(o, 0);
+  add16(o, suite); push(o, 0);
   let again: bool = len(public) == 0;
   let at: i64 = len(o);
   add16(o, 0); add16(o, 43); add16(o, 2); add16(o, 0x304); add16(o, 51);
@@ -587,6 +598,7 @@ fn tls_server[k, c](l: Link@static, own: [u8]@k, certs: [u8]@c) -> i64 uses net,
     if c.bad < 0 { return c.bad; }
     if !tls_empty(t) { return TLS_UNEXPECTED; }
     if c.bad == 1 { l.h[TH_SKIP] = 32768; }                  // early data, for a server that knew this caller
+    l.h[TH_SUITE] = c.suite;
     sha_add(t.t, t.m);
     if c.share < 0 {
       // the first message counts by its hash from now on
@@ -595,7 +607,7 @@ fn tls_server[k, c](l: Link@static, own: [u8]@k, certs: [u8]@c) -> i64 uses net,
       append(o, "\0\0\0\0"); o[0] = 254; o[3] = 32; append(o, hash);
       sha_add(t.t, o);
       sha256("HelloRetryRequest", hash);
-      tls_server_hello(o, hash, flat(t.m), "");
+      tls_server_hello(o, c.suite, hash, flat(t.m), "");
       e = tls_say(t, o);
       if (e == 0) && (t.m[38] > 0) { e = tls_dummy(l); }
       if e < 0 { return e; }
@@ -605,13 +617,14 @@ fn tls_server[k, c](l: Link@static, own: [u8]@k, certs: [u8]@c) -> i64 uses net,
       l.h[TH_SKIP] = 0;
       c = tls_hello(flat(t.m), true);
       if c.bad < 0 { return c.bad; }
+      if c.suite != l.h[TH_SUITE] { return TLS_ILLEGAL; }
       if !tls_empty(t) { return TLS_UNEXPECTED; }
       sha_add(t.t, t.m);
     }
     let _: bool = x25519(public, mine, X25519_BASE);
     if !x25519(shared, mine, sub(flat(t.m), c.share, 32)) { return TLS_ILLEGAL; }
     let again: bool = len(o) > 0;
-    tls_server_hello(o, random, flat(t.m), public);
+    tls_server_hello(o, c.suite, random, flat(t.m), public);
     e = tls_say(t, o);
     if ((e == 0) && !again) && (t.m[38] > 0) { e = tls_dummy(l); }
     if e < 0 { return e; }
@@ -694,7 +707,7 @@ fn tls_client[n, p, o](l: Link@static, name: [u8]@n, data: [u8]@p, offer: [u8]@o
     let _: bool = x25519(public, mine, X25519_BASE);
     append(o, "\0\0\0\0"); o[0] = 1; add16(o, 0x303); append(o, sub(random, 0, 32));
     push(o, 32); append(o, sub(random, 32, 32));             // a session number, only for old network equipment
-    add16(o, 2); add16(o, 0x1303); push(o, 1); push(o, 0);
+    add16(o, 4); add16(o, TLS_CHACHA); add16(o, TLS_AES); push(o, 1); push(o, 0);
     let at: i64 = len(o);
     add16(o, 0);
     if (len(name) > 0) && (parse_ip(name) < 0) { add16(o, 0); add16(o, len(name) + 5); add16(o, len(name) + 3); push(o, 0); add16(o, len(name)); append(o, name); }
@@ -708,10 +721,12 @@ fn tls_client[n, p, o](l: Link@static, name: [u8]@n, data: [u8]@p, offer: [u8]@o
     e = tls_message(t, 16384);
     if e < 0 { return e; }
     if e != 2 { return TLS_UNEXPECTED; }
-    // the answer can only be one: our session number, our cipher, version 1.3 and an X25519 key
+    // the answer can only be one: our session number, one of our ciphers, version 1.3 and an X25519 key
     let a: [u8]@q = flat(t.m);
     if (len(a) < 76) || (part_end(a, 74, 2) != len(a)) { if (len(a) > 6) && (part_end(a, 38, 1) > 0) { return TLS_VERSION; } return TLS_DECODE; }
-    if !equal(sub(a, 38, 33), sub(flat(o), 38, 33)) || ((a[71] != 0x13) || ((a[72] != 3) || (a[73] != 0))) { return TLS_ILLEGAL; }
+    if !equal(sub(a, 38, 33), sub(flat(o), 38, 33)) || (a[73] != 0) { return TLS_ILLEGAL; }
+    l.h[TH_SUITE] = (a[71] << 8) | a[72];
+    if (l.h[TH_SUITE] != TLS_CHACHA) && (l.h[TH_SUITE] != TLS_AES) { return TLS_ILLEGAL; }
     sha256("HelloRetryRequest", hash);
     if equal(sub(a, 6, 32), hash) { return TLS_ILLEGAL; }
     var share: i64 = -1; var version: bool = false; var k: i64 = 76;
