@@ -3,6 +3,7 @@ import os, shutil, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 if sys.platform == "darwin":
     RUN = {"wasm wasi": ["node", os.path.dirname(here) + "/tools/wasm.mjs"]}
+    if os.uname().machine == "arm64": RUN["arm64 macos"] = []
 else:
     RUN = {"x86_avx512 linux": [], "x86_avx2 linux": [], "x86_sse2 linux": ["qemu-x86_64", "-cpu", "qemu64,-sse3,-cx16,-svm"], "arm64 linux": ["qemu-aarch64", "-cpu", "max"], "riscv64 linux": ["qemu-riscv64", "-cpu", "sifive-u54"],
            "wasm wasi": ["node", os.path.dirname(here) + "/tools/wasm.mjs"]}

@@ -1,0 +1,22 @@
+//@tests/ok/static_offsets.ore
+// Addresses computed from the address of a global, as the TLS library does. On macOS the program is loaded at a new
+// place every time, and each such address must move with it: the sum "global + offset" once did not, and crashed.
+use io;
+global TABLE: [i64: 8] = [10, 11, 12, 13, 14, 15, 16, 17];
+global WORDS: [u8: 16] = "0123456789abcdef";
+fn main() -> i64 uses write, read {
+  let i: i64 = arg_count() + 1;                  // 2, but not known when compiling
+  raw {
+    let p: i64 = addr(TABLE) + (i * 8);
+    print_int(peek(i64, p)); print(" ");
+    print_int(peek(i64, (i * 8) + addr(TABLE))); print(" ");
+    print_int(peek(i64, (addr(TABLE) + (i * 8)) + 8)); print(" ");
+    print_int(peek(i64, addr(TABLE) - (0 - (i * 16)))); print(" ");
+    print_int(peek(u8, addr_ro(WORDS) + i)); print(" ");
+    print_int(i64(p > addr(TABLE))); print(" "); print_int(p - addr(TABLE)); print(" ");
+    for k in 0..i { print_int(peek(i64, addr(TABLE) + ((k & 7) * 8))); print(" "); }
+    print_int(peek(u8, addr_ro("xyz") + i)); print("\n");
+  }
+  return 0;
+}
+//= 12 12 13 14 50 1 16 10 11 122
