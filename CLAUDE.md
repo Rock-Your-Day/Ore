@@ -78,8 +78,7 @@ the tag (`tests/release.py`), installs it on three real machines (`tests/install
 suffix (`v2027.01.31-rc1`) makes a pre-release from any branch, which `install.sh` does not pick unless asked. A published release
 is never replaced: make a new one.
 
-## Which tests for which change
-
+## Checks that run by themselves
 
 `tests/repo.py` (Python only, any system, part of `tests/all.py`) fails when an example is not listed or not built by a test, a
 library or HTTP client call is missing from `docs/SPEC.md`, a documented file does not exist, a test is reachable by nobody, or a
