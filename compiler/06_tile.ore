@@ -194,7 +194,7 @@ fn newlab(l: i64) -> i64 { if TLB[l] < 0 { TLB[l] = label(); TDN[TLB[l]] = 1; } 
 fn newname(v: i64) -> i64 {
   if v < 0 { return v; }
   if no(within(v)) { return v; }
-  if RNM[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VM[r] = VM[v]; VPIN[r] = VPIN[v]; RNM[v] = r; }
+  if RNM[v] < 0 { let r: i64 = nv(VC[v]); VLO[r] = VLO[v]; VHI[r] = VHI[v]; VST[r] = VST[v]; VM[r] = VM[v]; VPIN[r] = VPIN[v]; RNM[v] = r; }
   return RNM[v];
 }
 fn tile(st: i64) {

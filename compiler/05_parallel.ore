@@ -15,6 +15,7 @@ global CPK: [i64: 32768];    // 0 value, followed by an entry of kind 4 for each
 global CPT: [i64: 32768];    // type
 global CPO: [i64: 32768];    // offset in the context block, or -1 for a constant
 global CPV: [i64: 32768];    // constant value; region id
+global CPS: [i64: 32768];    // 1 if the constant is a static address (macOS PIE)
 global CPR: [i64: 32768];    // piece: region name
 global CPL: [i64: 32768];    // known range of an integer
 global CPH: [i64: 32768];
@@ -38,7 +39,7 @@ fn bodyfn(at: i64) -> i64 {
 fn capture(n: i64, k: i64, t: i64) -> i64 {
   if NCP > 32700 { fail(22); }
   CPN[NCP] = n; CPK[NCP] = k; CPT[NCP] = t;
-  CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0;
+  CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0; CPS[NCP] = 0;
   CPL[NCP] = 0 - INF; CPH[NCP] = INF;
   NCP = NCP + 1;
   return NCP - 1;
@@ -92,7 +93,7 @@ fn unreached(t: i64, depth: i64, ns: i64) {
     if (CLST == 1) && (PSS[i] == 0) {
       // only references to static memory are left, and those cannot be told apart by their type
       PSS[i] = 1;
-      apart(PSP[i], PSQ[i], kc(DBASE), kc(staticlen()));
+      apart(PSP[i], PSQ[i], kcs(DBASE), kc(staticlen()));
     }
     i = i + 1;
   }
@@ -212,7 +213,7 @@ fn s_parallel() {
             let y: i64 = valty(leafty(t, j));
             let r: i64 = part(t, LR[l], LS[l], j);
             let q: i64 = capture(n, 4, y);
-            if VK[r] == 1 { CPV[q] = VLO[r]; }
+            if VK[r] == 1 { CPV[q] = VLO[r]; CPS[q] = VST[r]; }
             else {
               if y == Y_VF { off = (off + 63) & (0 - 64); }
               CPO[q] = off;
@@ -261,7 +262,7 @@ fn s_parallel() {
   if PASS == 1 { fxcall(f); }
   else {
     i = 0;
-    while i < ns { apart(PSP[i], PSQ[i], kc(DBASE), kc(LITN)); i = i + 1; }
+    while i < ns { apart(PSP[i], PSQ[i], kcs(DBASE), kc(LITN)); i = i + 1; }
     // globals the body or its callees name, now that they are known
     var g: i64 = 0;
     while g < NV {
@@ -271,7 +272,7 @@ fn s_parallel() {
         if YK[VT[g]] == Y_TENSOR { m = count(VT[g]) * esize(YE[VT[g]]); d = 0; }
         unreached(VT[g], d, ns);
         i = 0;
-        while i < ns { apart(PSP[i], PSQ[i], kc(VA[g]), kc(m)); i = i + 1; }
+        while i < ns { apart(PSP[i], PSQ[i], kcs(VA[g]), kc(m)); i = i + 1; }
       }
       g = g + 1;
     }
@@ -311,7 +312,7 @@ fn enterbody(f: i64) {
       while j < n {
         i = i + 1;
         var r: i64 = 0;
-        if CPO[i] < 0 { r = kc(CPV[i]); VC[r] = cls(CPT[i]); }
+        if CPO[i] < 0 { if CPS[i] == 1 { r = kcs(CPV[i]); } else { r = kc(CPV[i]); } VC[r] = cls(CPT[i]); }
         else {
           r = ctxld(ctx, CPO[i], CPT[i]);
           if VC[r] == 0 { VLO[r] = CPL[i]; VHI[r] = CPH[i]; }

@@ -142,7 +142,7 @@ fn s_name() {
     var m: i64 = 0;
     if YK[VT[g]] == Y_TENSOR {
       if is('=') { P = P - 1; fail(6); }
-      setv(VT[g], kc(VA[g]));
+      setv(VT[g], kcs(VA[g]));
       m = postfix(0);
     }
     else { globalplace(g); m = postfix(1); }
@@ -1253,6 +1253,7 @@ fn putval(t: i64, at: i64) {
     let v: i64 = part(t, ER, ES, j);
     if VK[v] == 0 { P = P - 1; fail(5); }
     DN = at + leafat(t, j);
+    if (OSV == 4) && (VST[v] == 1) && (esize(leafty(t, j)) == 8) { mac_reloc(DN); }
     put(VLO[v], esize(leafty(t, j)));
     j = j + 1;
   }
@@ -1521,6 +1522,7 @@ fn d_target() {
   else if isk(K_BARE) { OSV = 1; AMXV = 0; }
   else if ARCHV == 4 { OSV = 2; }
   else if isk(K_WINDOWS) && (ARCHV == 0) { OSV = 3; AMXV = 0; }
+  else if isk(K_MACOS) && (ARCHV == 1) { OSV = 4; AMXV = 0; }
   else { fail(1); }
   P = P + 1;
   bases();

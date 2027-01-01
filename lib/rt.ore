@@ -25,6 +25,7 @@ fn rt_start(sp: i64) uses read, write, clock, sys, file, net {
     if OS == 1 { bare_start(sp); }
     if OS == 2 { wasi_start(); }
     if OS == 3 { win_start(); }
+    if OS == 4 { darwin_start(); }
   }
   exit(main());
 }
@@ -726,6 +727,7 @@ fn rt_thread(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 uses sys { raw { if 
 fn rt_helpers() -> i64 uses sys {
   raw {
     if RT_JOB[1] > 0 { return RT_JOB[1] - 1; }
+    if OS == 4 { RT_JOB[1] = 1; return 0; }      // one core: items run in order
     if OS == 1 { RT_JOB[1] = 1; return bare_cores(); }
     // cores this process may use
     region r {
