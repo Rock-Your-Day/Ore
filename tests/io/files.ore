@@ -19,6 +19,54 @@ fn check[p](path: [u8]@p) uses write, file {
   }
   drop(f);
 }
+fn contents[s, a](s: stream@s, expected: [u8]@a) {
+  region r {
+    assert(file_size(s) == len(expected));
+    let buf: [u8]@r = new(r, [u8], len(expected));
+    assert(recv_all(s, buf) == len(expected));
+    assert(equal(buf, expected));
+  }
+}
+fn replacement() uses file {
+  assert(save_file("d/doc.tmp", "unrelated") == 0);
+  assert(save_file("d/doc", "old") == 0);
+  let sibling: own stream = open_read("d/doc.tmp");
+  borrow s: stream@b = sibling { contents(s, "unrelated"); }
+  drop(sibling);
+  assert(remove_file("d/doc.tmp") == 0);
+  // Replacing a name, then removing it, must leave existing readers on their original files.
+  if OS != 3 {
+    let before: own stream = open_read("d/doc");
+    let writer: own stream = open_append("d/doc");
+    assert(save_file("d/doc", "new contents") == 0);
+    borrow s: stream@b = writer { assert(send_all(s, "!") == 0); }
+    drop(writer);
+    borrow s: stream@b = before { contents(s, "old!"); }
+    drop(before);
+    let after: own stream = open_read("d/doc");
+    assert(remove_file("d/doc") == 0);
+    borrow s: stream@b = after { contents(s, "new contents"); }
+    drop(after);
+  } else { assert(remove_file("d/doc") == 0); }
+  // The rename fails. The caller checks that no staging file was left behind.
+  assert(save_file("d", "a directory") < 0);
+  if OS == 0 {
+    parallel i in 0..8 {
+      if (i & 1) == 0 { assert(save_file("d/race", "alpha") == 0); }
+      else { assert(save_file("d/race", "bravo") == 0); }
+    }
+    let result: own stream = open_read("d/race");
+    borrow s: stream@b = result {
+      region r {
+        let buf: [u8]@r = new(r, [u8], 6);
+        assert(recv_all(s, buf) == 5);
+        assert(equal(sub(buf, 0, 5), "alpha") || equal(sub(buf, 0, 5), "bravo"));
+      }
+    }
+    drop(result);
+    assert(remove_file("d/race") == 0);
+  }
+}
 fn main() -> i64 uses read, write, file {
   region r {
     for i in 1..arg_count() { let a: [u8]@r = arg(r, i); show(a, len(a)); }
@@ -34,6 +82,7 @@ fn main() -> i64 uses read, write, file {
     drop(g);
     show("dir", make_dir("d"));
     show("dir", make_dir("d"));
+    replacement();
     show("rename", rename_file("a.txt", "d/b.txt"));
     check("d/b.txt");
     check("d");

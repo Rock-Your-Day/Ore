@@ -112,20 +112,38 @@ fn rename_file[a, b](from: [u8]@a, to: [u8]@b) -> i64 uses file {
     raw { return path_call(rt_nr(316, 276), from, -100, addr_ro(z)); }
   }
 }
-// Replaces a file in one step: readers see the old contents or the new, never a part, even after a
-// power cut. Returns 0, or the error.
+// Stage in the same directory. Only the writer that created a file may rename or remove it.
 fn save_file[p, d](path: [u8]@p, data: [u8]@d) -> i64 uses file {
   region r {
-    let t: [u8]@r = new(r, [u8], len(path) + 4);
-    copy(sub(t, 0, len(path)), path);
-    copy(sub(t, len(path), 4), ".tmp");
-    let f: own stream = open_write(t);
-    var e: i64 = 0;
-    borrow s: stream@b = f { e = send_all(s, data); if e == 0 { e = sync(s); } }
-    drop(f);
-    if e == 0 { e = rename_file(t, path); }
-    if e < 0 { let _: i64 = remove_file(t); }
-    return e;
+    var dir: i64 = 0;
+    for i in 0..len(path) {
+      if path[i] == 0 { return -22; }
+      if (path[i] == '/') || ((OS == 3) && ((path[i] == '\\') || (path[i] == ':'))) { dir = i + 1; }
+    }
+    // A short name also works for long destination names. Keep its length different from the destination.
+    let prefix: i64 = 5 + i64((len(path) - dir) == 21);
+    let t: [u8]@r = new(r, [u8], (dir + prefix) + 16);
+    copy(sub(t, 0, dir), sub(path, 0, dir));
+    copy(sub(t, dir, prefix), sub(".ore--", 0, prefix));
+    let seed: i64 = hash(path);
+    for attempt in 0..128 {
+      let tag: i64 = hash(seed + attempt);
+      for j in 0..16 { t[dir + prefix + j] = "0123456789abcdef"[lshr(tag, j * 4) & 15]; }
+      let f: own stream = open_new(t);
+      var opened: i64 = 0;
+      var e: i64 = 0;
+      borrow s: stream@b = f {
+        opened = stream_error(s);
+        if opened == 0 { e = send_all(s, data); if e == 0 { e = sync(s); } }
+      }
+      drop(f);
+      if opened == -17 { continue; }
+      if opened < 0 { return opened; }
+      if e == 0 { e = rename_file(t, path); }
+      if e < 0 { let _: i64 = remove_file(t); }
+      return e;
+    }
+    return -17;
   }
 }
 

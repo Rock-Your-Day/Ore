@@ -14,8 +14,27 @@ export function host({ args = ['program'], stdin = '', files = {}, write } = {})
   let memory; const input = bytesOf(stdin); let at = 0; const open = new Map(); let out = '';
   const text = new TextDecoder(); const mem = () => new DataView(memory.buffer); const part = (p, n) => new Uint8Array(memory.buffer, p >>> 0, n >>> 0);
   const isMap = files instanceof Map; const dirs = new Set(['']);
-  const get = (k) => { const v = isMap ? files.get(k) : Object.hasOwn(files, k) ? files[k] : undefined; return v === undefined ? undefined : bytesOf(v); };
-  const set = (k, v) => { if (isMap) files.set(k, v); else files[k] = v; }; const del = (k) => { if (isMap) files.delete(k); else delete files[k]; };
+  // A handle refers to a file, even if its name is removed or replaced. All opens share its contents.
+  const entries = new Map();
+  const get = (name) => {
+    if (entries.has(name)) return entries.get(name);
+    const data = isMap ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined;
+    if (data === undefined) return undefined;
+    const file = { name, data: bytesOf(data) };
+    entries.set(name, file);
+    return file;
+  };
+  const store = (file, data) => {
+    file.data = data;
+    if (file.name === null) return;
+    if (isMap) files.set(file.name, data);
+    else Object.defineProperty(files, file.name, { value: data, writable: true, enumerable: true, configurable: true });
+  };
+  const unlink = (file) => {
+    entries.delete(file.name);
+    if (isMap) files.delete(file.name); else delete files[file.name];
+    file.name = null;
+  };
   const keys = () => isMap ? [...files.keys()] : Object.keys(files);
   const path = (p, n) => { const parts = []; for (const s of new TextDecoder().decode(part(p, n)).split('/')) { if (s === '..') parts.pop(); else if (s !== '' && s !== '.') parts.push(s); } return parts.join('/'); };
   const isDir = (k) => dirs.has(k) || keys().some((f) => f.startsWith(k + '/')); const parent = (k) => k.includes('/') ? k.slice(0, k.lastIndexOf('/')) : '';
@@ -25,42 +44,53 @@ export function host({ args = ['program'], stdin = '', files = {}, write } = {})
   const wasi = {
     fd_write(fd, list, count, done) {
       if (fd === 1 || fd === 2) return pieces(list, count, done, (b) => { print(fd, b.slice()); return b.length; });
-      const f = open.get(fd); if (!f || !f.writes) return 8;
+      const f = open.get(fd); if (!f || !f.writes) return 8; if (f.dir) return 31;
       return pieces(list, count, done, (b) => {
-        const old = get(f.name); if (f.appends) f.at = old.length;
+        const old = f.file.data; if (f.appends) f.at = old.length;
         const now = f.at + b.length > old.length ? new Uint8Array(f.at + b.length) : old.slice(); if (now.length > old.length) now.set(old);
-        now.set(b, f.at); f.at += b.length; set(f.name, now); return b.length;
+        now.set(b, f.at); f.at += b.length; store(f.file, now); return b.length;
       });
     },
     fd_read(fd, list, count, done) {
       if (fd === 0) return pieces(list, count, done, (b) => { const n = Math.min(b.length, input.length - at); b.set(input.subarray(at, at + n)); at += n; return n; });
       const f = open.get(fd); if (!f || !f.reads) return 8; if (f.dir) return 31;
-      return pieces(list, count, done, (b) => { const d = get(f.name).subarray(f.at, f.at + b.length); b.set(d); f.at += d.length; return d.length; });
+      return pieces(list, count, done, (b) => { const d = f.file.data.subarray(f.at, f.at + b.length); b.set(d); f.at += d.length; return d.length; });
     },
     fd_close: (fd) => open.delete(fd) ? 0 : 8,
     fd_seek(fd, by, from, result) {
-      const f = open.get(fd); if (!f) return fd < 3 ? 70 : 8;
-      const to = Number(by) + (from === 0 ? 0 : from === 1 ? f.at : get(f.name).length); if (to < 0) return 28;
+      const f = open.get(fd); if (!f) return fd < 3 ? 70 : 8; if (f.dir) return 31;
+      const to = Number(by) + (from === 0 ? 0 : from === 1 ? f.at : f.file.data.length); if (to < 0) return 28;
       f.at = to; mem().setBigUint64(result, BigInt(to), true); return 0;
     },
     fd_sync: (fd) => open.has(fd) ? 0 : 8,
-    fd_filestat_get(fd, p) { const f = open.get(fd); if (!f) return 8; part(p, 64).fill(0); mem().setUint8(p + 16, f.dir ? 3 : 4); mem().setBigUint64(p + 32, BigInt(f.dir ? 0 : get(f.name).length), true); return 0; },
+    fd_filestat_get(fd, p) { const f = open.get(fd); if (!f) return 8; part(p, 64).fill(0); mem().setUint8(p + 16, f.dir ? 3 : 4); mem().setBigUint64(p + 32, BigInt(f.dir ? 0 : f.file.data.length), true); return 0; },
     path_open(dir, look, p, n, how, rights, more, flags, result) {
       const name = path(p, n); let old = get(name); const folder = old === undefined && isDir(name); const writes = (rights & 64n) !== 0n;
       if (folder && (writes || how & 1)) return 31; if (how & 2 && !folder) return old === undefined ? 44 : 54;
       if (old !== undefined && (how & 5) === 5) return 20;
       if (old === undefined && !folder) { if (!(how & 1) || !isDir(parent(name))) return 44; }
-      if (!folder && (old === undefined || how & 8)) set(name, new Uint8Array(0));
+      if (!folder && (old === undefined || how & 8)) {
+        if (!old) { old = { name }; entries.set(name, old); }
+        store(old, new Uint8Array(0));
+      }
       let fd = 4; while (open.has(fd)) fd++;
-      open.set(fd, { name, at: 0, dir: folder, reads: (rights & 2n) !== 0n, writes, appends: (flags & 1) !== 0 }); mem().setUint32(result, fd, true); return 0;
+      open.set(fd, { file: old, at: 0, dir: folder, reads: (rights & 2n) !== 0n, writes, appends: (flags & 1) !== 0 }); mem().setUint32(result, fd, true); return 0;
     },
-    path_unlink_file(dir, p, n) { const k = path(p, n); if (get(k) === undefined) return isDir(k) ? 31 : 44; del(k); return 0; },
+    path_unlink_file(dir, p, n) { const k = path(p, n), file = get(k); if (!file) return isDir(k) ? 31 : 44; unlink(file); return 0; },
     path_remove_directory(dir, p, n) { const k = path(p, n); if (get(k) !== undefined) return 54; if (keys().some((f) => f.startsWith(k + '/')) || [...dirs].some((d) => d.startsWith(k + '/'))) return 55; return dirs.delete(k) ? 0 : 44; },
     path_create_directory(dir, p, n) { const k = path(p, n); if (get(k) !== undefined || isDir(k)) return 20; if (!isDir(parent(k))) return 44; dirs.add(k); return 0; },
     path_rename(dir, p, n, dir2, q, m) {
       const from = path(p, n), to = path(q, m); const d = get(from);
       if (d === undefined) return isDir(from) ? 58 : 44; if (!isDir(parent(to))) return 44; if (get(to) === undefined && isDir(to)) return 31;
-      if (from !== to) { del(from); set(to, d); } return 0;
+      if (from !== to) {
+        const replaced = get(to);
+        if (replaced) unlink(replaced);
+        unlink(d);
+        d.name = to;
+        entries.set(to, d);
+        store(d, d.data);
+      }
+      return 0;
     },
     clock_time_get(id, precision, p) { const ms = id === 0 ? Date.now() : performance.now(); mem().setBigUint64(p, BigInt(Math.round(ms * 1e6)), true); return 0; },
     random_get(p, n) { for (let i = 0; i < n; i += 65536) crypto.getRandomValues(part(p + i, Math.min(65536, n - i))); return 0; },
@@ -86,8 +116,7 @@ export async function run(program, options) {
 if (typeof process !== 'undefined' && process.versions?.node && process.argv[1]?.endsWith('wasm.mjs')) {
   // Node: the real input, output and files. Its functions are wrapped, because Node 22 crashes when a program with a
   // large memory calls them directly.
-  // Optimized code from the start: V8 cannot change from its quick first version to the better one inside a running loop.
-  (await import('node:v8')).setFlagsFromString('--no-liftoff');
+  // Leave tiering to Node. Forcing --no-liftoff can abort V8 when it compiles an indirect call.
   const { readFileSync } = await import('node:fs'); process.removeAllListeners('warning'); process.on('warning', () => {});
   const { WASI } = await import('node:wasi'); const args = process.argv.slice(2);
   const wasi = new WASI({ version: 'preview1', args, preopens: { '.': '.', '/': '/' }, returnOnExit: true });
