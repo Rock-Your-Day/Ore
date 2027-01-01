@@ -32,7 +32,7 @@ fn win_start() uses sys {
     RT_ROOM = room;
     let _: i64 = rt_machine(11, win(0, win_out(), 8, 2)); RT_SEED = peek(i64, win_out());
     if (PERMS & 10) != 0 { WIN_PAGE = win_low(rt_machine(9, win(0, 0, 0, 0))); if WIN_PAGE != 65001 { let _: i64 = rt_machine(10, win(65001, 0, 0, 0)); } }       // text is UTF-8
-    if (PERMS & 9) != 0 { win_words(rt_machine(6, win(0, 0, 0, 0))); }
+    if (PERMS & 9) != 0 { win_words(rt_machine(6, win(0, 0, 0, 0))); win_environment(rt_machine(49, win(0, 0, 0, 0))); }
   }
 }
 fn win_grow(top: i64) -> bool uses sys {
@@ -84,6 +84,36 @@ fn win_words(line: i64) uses sys {
     }
     poke(i64, list, count);
     RT_SP = list;
+  }
+}
+fn win_environment(block: i64) uses sys {
+  // the environment after the arguments, as on a Linux stack. Windows gives "NAME=value" in UTF-16, each with a 0 at
+  // its end, and an empty one last.
+  raw {
+    if block == 0 { return; }
+    var units: i64 = 0;
+    while (peek(u32, block + (units * 2)) & 65535) != 0 {
+      while (peek(u32, block + (units * 2)) & 65535) != 0 { units = units + 1; }
+      units = units + 1;
+    }
+    let n: i64 = win_low(rt_machine(8, win_more(win(65001, 0, block, units + 1), 0, 0, 0, 0)));
+    let text: i64 = rt_alloc(n + 8);
+    let _: i64 = rt_machine(8, win_more(win(65001, 0, block, units + 1), text, n, 0, 0));
+    var m: i64 = 0; var i: i64 = 0;
+    while peek(u8, text + i) != 0 { while peek(u8, text + i) != 0 { i = i + 1; } i = i + 1; m = m + 1; }
+    let argc: i64 = peek(i64, RT_SP);
+    let all: i64 = rt_alloc(((argc + m) + 3) * 8);
+    poke(i64, all, argc);
+    for k in 0..argc { poke(i64, all + (8 + (k * 8)), peek(i64, RT_SP + (8 + (k * 8)))); }
+    poke(i64, all + (8 + (argc * 8)), 0);
+    i = 0;
+    for k in 0..m {
+      poke(i64, all + (16 + ((argc + k) * 8)), text + i);
+      while peek(u8, text + i) != 0 { i = i + 1; }
+      i = i + 1;
+    }
+    poke(i64, all + (16 + ((argc + m) * 8)), 0);
+    RT_SP = all;
   }
 }
 fn win_handle(f: i64) -> i64 uses sys {

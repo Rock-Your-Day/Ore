@@ -102,7 +102,8 @@ def run(d, only=None, front=()):
         if want.get("folder") and exe.endswith(".exe") and os.name != "nt": return exe, ""      # Wine has no junctions
         more, there_ = (["."], folder()) if want.get("folder") else ([], None)
         for _ in range(want.get("times", 1)):
-            try: r = subprocess.run([*front, p, *more], cwd=there_, stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120)
+            try: r = subprocess.run([*front, p, *more], cwd=there_, stdin=open(f"{d}/{want['in']}", "rb") if "in" in want else subprocess.DEVNULL, capture_output=True, timeout=120,
+                               env=dict(os.environ, ORE_TEST_SET="a value \u00e9", ORE_TEST_EMPTY=""))       # for tests/ok/env.ore, as in targets.py
             except Exception as e: return exe, f"{type(e).__name__}: {e}"
             if "sha256" in want: res = "" if hashlib.sha256(r.stdout).hexdigest() == want["sha256"] and r.returncode == 0 else f"other bytes ({len(r.stdout)}), exit {r.returncode} {r.stderr[-200:]}"
             else:

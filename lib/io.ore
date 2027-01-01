@@ -240,6 +240,40 @@ fn entry_kind(f: i64, name: i64) -> i64 uses file {
   }
   return 12;
 }
+// ---- environment ----
+// The value of an environment variable, as a copy in r. None if it is not set, so a variable that is set to nothing is
+// Some(""). There is no variable with an empty name, or with '=' or a zero byte in it. On Windows the ASCII letters of a
+// name may be capital or small. Bare machines have no environment.
+fn env[n](r: region, name: [u8]@n) -> Option[[u8]@r]@r uses read {
+  if len(name) == 0 { return Option.None; }
+  for i in 0..len(name) { if (name[i] == 0) || (name[i] == '=') { return Option.None; } }
+  raw {
+    if (OS == 1) || (RT_SP == 0) { return Option.None; }
+    // as on a Linux stack: the number of arguments, them and a 0, then "NAME=value" and a 0 at the end
+    var p: i64 = RT_SP + ((peek(i64, RT_SP) + 2) * 8);
+    while peek(i64, p) != 0 {
+      let s: i64 = peek(i64, p);
+      var i: i64 = 0;
+      while i < len(name) {
+        var there: i64 = peek(u8, s + i);
+        var wanted: i64 = name[i];
+        if OS == 3 { there = lower(there); wanted = lower(wanted); }
+        if there != wanted { break; }
+        i = i + 1;
+      }
+      if (i == len(name)) && (peek(u8, s + i) == '=') {
+        let from: i64 = (s + i) + 1;
+        var m: i64 = 0;
+        while peek(u8, from + m) != 0 { m = m + 1; }
+        let v: [u8]@r = new(r, [u8], m);
+        for j in 0..m { v[j] = peek(u8, from + j); }
+        return Option.Some(v);
+      }
+      p = p + 8;
+    }
+  }
+  return Option.None;
+}
 // ---- command line ----
 fn arg_count() -> i64 uses read { raw { if RT_SP == 0 { return 0; } return peek(i64, RT_SP); } }
 // Argument i as a copy in r; 0 is the program's own name.

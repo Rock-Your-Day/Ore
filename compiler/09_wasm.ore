@@ -37,9 +37,9 @@ global WTB: [i64: 4096];    // functions whose address is taken
 global WHU: [i64: 64];      // host functions in use, their number + 1
 global WFV: i64;            // the function that does fma on vectors is needed
 global SBN: i64;            // bytes in SPH, where the sections are put together
-const HOSTN: i64 = 20;
+const HOSTN: i64 = 22;
 // name, parameters (i: 32 bits, l: 64), result: the host functions by number
-global HOSTF: [u8: 379] = "fd_write iiii r,fd_read iiii r,fd_close i r,fd_seek ilii r,fd_sync i r,fd_filestat_get ii r,path_open iiiiillii r,path_unlink_file iii r,path_remove_directory iii r,path_create_directory iii r,path_rename iiiiii r,clock_time_get ili r,random_get ii r,args_sizes_get ii r,args_get ii r,proc_exit i n,sched_yield  r,fd_prestat_get ii r,fd_prestat_dir_name iii r,fd_readdir iiili r,";
+global HOSTF: [u8: 419] = "fd_write iiii r,fd_read iiii r,fd_close i r,fd_seek ilii r,fd_sync i r,fd_filestat_get ii r,path_open iiiiillii r,path_unlink_file iii r,path_remove_directory iii r,path_create_directory iii r,path_rename iiiiii r,clock_time_get ili r,random_get ii r,args_sizes_get ii r,args_get ii r,proc_exit i n,sched_yield  r,fd_prestat_get ii r,fd_prestat_dir_name iii r,fd_readdir iiili r,environ_sizes_get ii r,environ_get ii r,";
 global HOSTM: [u8: 22] = "wasi_snapshot_preview1";
 
 fn wa_u(v0: i64) {
