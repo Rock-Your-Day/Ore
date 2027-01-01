@@ -2,6 +2,7 @@
 """WebAssembly in a real browser: every program of tests/ok in Chromium (if Playwright is there), and in Node with the
 same host functions of tools/wasm.mjs; what programs import; files that exist only in memory. Usage: tests/wasm.py"""
 import base64, concurrent.futures as cf, glob, json, os, re, shutil, subprocess, sys, tempfile
+from targets import TEST_ENV
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); tmp = tempfile.mkdtemp(); fails = 0
 def ok(good, what, got=""):
     global fails
@@ -19,7 +20,7 @@ const one = async (url, job) => {
   const { run } = await import(url); const bytes = Uint8Array.from(atob(job.wasm), (c) => c.charCodeAt(0));
   const files = job.map ? new Map(Object.entries(job.files)) : { ...job.files };
   try {
-    const r = await run(bytes, { args: ['program', ...(job.args || [])], stdin: job.stdin || '', files });
+    const r = await run(bytes, { args: ['program', ...(job.args || [])], env: job.env, stdin: job.stdin || '', files });
     const text = {};
     for (const [k, v] of job.map ? files : Object.entries(files)) text[k] = typeof v === 'string' ? v : v.length > 1000 ? v.length : new TextDecoder().decode(v);
     return { ...r, files: text };
@@ -43,7 +44,7 @@ def job(src, expect, **k): jobs.append(dict(wasm=src, **k)); want.append(expect)
 srcs = sorted(glob.glob(root + "/tests/ok/*.ore"))
 with cf.ThreadPoolExecutor(4) as ex: built = list(ex.map(build, srcs))
 for s, b in zip(srcs, built):
-    text = open(s).read(); job(b, (0, "\n".join(re.findall(r"^//= ?(.*)$", text, re.M)), os.path.basename(s)))
+    text = open(s).read(); job(b, (0, "\n".join(re.findall(r"^//= ?(.*)$", text, re.M)), os.path.basename(s)), env=TEST_ENV)
 sys.argv = [sys.argv[0]]; io = open(root + "/tests/io.py").read(); ns = {}; exec(io[io.index("FILES ="):io.index("def dns")], ns)
 files = build(root + "/tests/io/files.ore")
 for use_map in (False, True):
@@ -80,7 +81,7 @@ def imports(f):
         p = end
     return set()
 ALWAYS = {"fd_write", "proc_exit", "random_get"}      # messages of errors, the end, and a seed
-for perm, may in [("", set()), (" uses write", set()), (" uses clock", {"clock_time_get"}), (" uses read", {"fd_read", "args_get", "args_sizes_get"}), (" uses file", FILE | {"fd_read"}), (" uses net", set())]:
+for perm, may in [("", set()), (" uses write", set()), (" uses clock", {"clock_time_get"}), (" uses read", {"fd_read", "args_get", "args_sizes_get", "environ_get", "environ_sizes_get"}), (" uses file", FILE | {"fd_read"}), (" uses net", set())]:
     f = tmp + "/p.ore"; open(f, "w").write(f"fn main() -> i64{perm} {{ return 0; }}\n"); got = imports(build(f))
     ok(got == ALWAYS | may, f"a program with{perm or ' no permissions'} asks for: {' '.join(sorted(got))}", ALWAYS | may)
 shutil.rmtree(tmp)

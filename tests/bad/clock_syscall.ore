@@ -1,0 +1,5 @@
+//@tests/bad/clock_syscall.ore
+// "uses clock" allows clock_gettime and nothing else.
+fn f() -> i64 uses clock { raw { return syscall(228 + 1, 0, 0, 0); } }
+fn main() -> i64 uses clock { return f(); }
+//! E12

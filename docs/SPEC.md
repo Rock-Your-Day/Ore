@@ -291,7 +291,7 @@ fn percent(x: i64, all: i64) -> i64
 }
 ```
 
-Permissions: `read` (standard input, arguments), `write` (standard output), `file` (open, change or delete
+Permissions: `read` (standard input, arguments, environment variables), `write` (standard output), `file` (open, change or delete
 files), `net` (connections), `clock`, `sys` (any system call). A function must list every permission that it or
 anything it calls needs, so its first line shows all it can do. Using a stream that someone else
 opened needs no permission: the stream parameter shows it. `log(text)` (error output), `assert(condition)`
@@ -313,7 +313,7 @@ files can be opened and folders listed only in these), `limit_ports(listening, c
 | `equal(a, b)` `hash(a)` | content of numbers, text, structs and enums; `hash` differs from run to run |
 | `len copy sub row fix flat bytes new push pop append resize` | see Memory |
 | `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error |
-| `clock()` | nanoseconds since some start; needs `clock` |
+| `clock()` | nanoseconds since some start; needs `clock`. For the time of day there is `now()` of `use date` |
 | `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64`. Which bits a calculated "not a number" has depends on the processor; everything else is the same everywhere |
 | `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit product of two numbers without a sign |
 | `trailing_zeros(x)` `leading_zeros(x)` `count_ones(x)` | bits of an i64: zeros below the lowest 1 and above the highest 1 (64 if there is none), number of ones |
@@ -370,6 +370,30 @@ Text keys must live in the region of the map: `put(m, copied(r, k), v)` for othe
 | `exp64 ln64 sin64 cos64 tan64 atan64 atan2 pow64 floor ceil round` `PI` | f64 |
 | `exp ln softmax` | f32 |
 | `rng_next(s)` | next random state from a state that is not 0; `rng_f32(s)`: that state as 0.0 .. 1.0 |
+
+| `use date` | UTC only; see below |
+|---|---|
+| `now()` | seconds since 1970-01-01T00:00:00Z by the system's clock; needs `clock`; -38 on bare machines |
+| `date_of(s)` | `Date { year month day hour minute second weekday }` of any `i64` of seconds; weekday 1 is Monday, 7 Sunday |
+| `seconds_of(year, month, day, hour, minute, second)` | `Option[i64]`; `None` if there is no such moment, or the year is beyond ±1000000000 |
+| `month_days(year, month)` | 28 to 31 |
+| `add_date(l, s)` `add_http_date(l, s)` | add `2027-01-31T09:30:00Z` (RFC 3339) or `Sun, 31 Jan 2027 09:30:00 GMT` (HTTP); `s` in the years 0000 to 9999, which `DATE_FIRST` and `DATE_LAST` bound |
+| `parse_date(t)` `parse_http_date(t)` | `Option[i64]`: the seconds, from exactly these two forms |
+```ore
+use date;
+fn year_of[t](sent: [u8]@t) -> i64 {                 // "2027-01-31T09:30:00Z" gives 2027
+  match parse_date(sent) {
+    Some(s) { return date_of(s).year; }
+    None { return -1; }
+  }
+}
+fn age(sent: i64) -> i64 uses clock { return now() - sent; }    // in seconds
+```
+- There are no time zones: everything is UTC. There are no leap seconds: every day has 86400 seconds, and second 60 is
+  refused. The calendar is the Gregorian one, also for years before it was used.
+- Reading refuses what is not a real date, such as 30 February, and an HTTP date with the wrong day of the week. It takes
+  the two forms exactly as written: other spellings that RFC 3339 allows (fractions of a second, offsets such as `+00:00`,
+  small letters) and the two older forms of HTTP give `None`.
 
 `use json`: `parse_json(r, text)` gives `Option[Json@r]@r` with
 `enum Json@r { Null, Bool(bool), Number(f64), Text([u8]@r), Array([Json@r]@r), Object([[u8]@r]@r, [Json@r]@r) }`;
@@ -435,6 +459,7 @@ fn server() uses net, clock {
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
 | `list_dir(r, path)` | `Dir@r`: the names in a folder, see below |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
+| `env(r, name)` | `Option[[u8]@r]@r`: an environment variable, see below |
 `list_dir(r, path)` needs `file` and gives a `Dir@r` with `error` and `entries`. Each entry has a `name` and a `kind`, which is
 `FileKind.File`, `FileKind.Folder` or `FileKind.Other` (a link, a pipe, a device). `.` and `..` are left out. The entries are
 sorted by the bytes of their names, so every system gives the same order.
@@ -458,6 +483,19 @@ fn count_folders[p](path: [u8]@p) -> i64 uses file {
   with U+FFFD in it and cannot be opened by that name.
 - WebAssembly: a folder whose names take more than about 8 MB is -22.
 - With `use lock`, `limit_files` also limits listing: only the folders named, and those in them, can be listed.
+
+`env(r, name)` needs `read` and gives the value of an environment variable: `None` if it is not set, so a variable that is set
+to nothing is `Some` of an empty text.
+```ore
+use io;
+fn token(r: region) -> [u8]@r uses read {
+  match env(r, "GITHUB_TOKEN") { Some(v) { return v; } None { return ""; } }
+}
+```
+- A name that is empty or has `=` or a zero byte in it is never set.
+- On Windows the ASCII letters of a name may be capital or small; everywhere else the name must be written as it is.
+- Bare machines have no environment: always `None`. A WebAssembly program sees what its host gives it; `tools/wasm.mjs`
+  gives the environment of Node, and in a browser the `env` that you pass.
 | `use net` | TCP over IPv4 |
 |---|---|
 | `connect(address, port, ms)` | `own stream`; `ms` limits this and every later step, 0 means no limit |

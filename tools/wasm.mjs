@@ -2,15 +2,16 @@
 // program imports; what a program does not import it cannot do.
 //
 //   import { run } from './wasm.mjs';
-//   const { code, out } = await run(bytes, { args, stdin, files, write });
+//   const { code, out } = await run(bytes, { args, env, stdin, files, write });
 //
-// bytes: the program (or a compiled WebAssembly.Module). args: texts. stdin, and files by name: Uint8Array or text.
+// bytes: the program (or a compiled WebAssembly.Module). args: texts. env: the environment, names and values.
+// stdin, and files by name: Uint8Array or text.
 // write(fd, bytes): takes the output; without it, everything written comes back as out, a text. files is a Map or an
 // object and holds the new contents afterwards. In Node: node tools/wasm.mjs PROGRAM ARGUMENT...
 const bytesOf = (x) => typeof x === 'string' ? new TextEncoder().encode(x) : x;
 class Exit { constructor(code) { this.code = code; } }
 
-export function host({ args = ['program'], stdin = '', files = {}, write } = {}) {
+export function host({ args = ['program'], env = {}, stdin = '', files = {}, write } = {}) {
   let memory; const input = bytesOf(stdin); let at = 0; const open = new Map(); let out = '';
   const text = new TextDecoder(); const mem = () => new DataView(memory.buffer); const part = (p, n) => new Uint8Array(memory.buffer, p >>> 0, n >>> 0);
   const isMap = files instanceof Map; const dirs = new Set(['']);
@@ -117,6 +118,8 @@ export function host({ args = ['program'], stdin = '', files = {}, write } = {})
     random_get(p, n) { for (let i = 0; i < n; i += 65536) crypto.getRandomValues(part(p + i, Math.min(65536, n - i))); return 0; },
     args_sizes_get(count, size) { mem().setUint32(count, args.length, true); mem().setUint32(size, args.reduce((s, a) => s + bytesOf(a).length + 1, 0), true); return 0; },
     args_get(list, p) { args.forEach((a, i) => { const b = bytesOf(a); mem().setUint32(list + 4 * i, p, true); part(p, b.length).set(b); mem().setUint8(p + b.length, 0); p += b.length + 1; }); return 0; },
+    environ_sizes_get(count, size) { const e = Object.entries(env); mem().setUint32(count, e.length, true); mem().setUint32(size, e.reduce((s, [k, v]) => s + bytesOf(`${k}=${v}`).length + 1, 0), true); return 0; },
+    environ_get(list, p) { Object.entries(env).forEach(([k, v], i) => { const b = bytesOf(`${k}=${v}`); mem().setUint32(list + 4 * i, p, true); part(p, b.length).set(b); mem().setUint8(p + b.length, 0); p += b.length + 1; }); return 0; },
     proc_exit(code) { throw new Exit(code); },
     sched_yield: () => 0,
     // one directory, called "/": all files are in it; and the same as "."
@@ -140,7 +143,7 @@ if (typeof process !== 'undefined' && process.versions?.node && process.argv[1]?
   // Leave tiering to Node. Forcing --no-liftoff can abort V8 when it compiles an indirect call.
   const { readFileSync } = await import('node:fs'); process.removeAllListeners('warning'); process.on('warning', () => {});
   const { WASI } = await import('node:wasi'); const args = process.argv.slice(2);
-  const wasi = new WASI({ version: 'preview1', args, preopens: { '.': '.', '/': '/' }, returnOnExit: true });
+  const wasi = new WASI({ version: 'preview1', args, env: process.env, preopens: { '.': '.', '/': '/' }, returnOnExit: true });
   const imports = Object.fromEntries(Object.entries(wasi.wasiImport).map(([k, f]) => [k, (...a) => f(...a)]));
   process.exitCode = wasi.start(new WebAssembly.Instance(new WebAssembly.Module(readFileSync(args[0])), { wasi_snapshot_preview1: imports }));
 }

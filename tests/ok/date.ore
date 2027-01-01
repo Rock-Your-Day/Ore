@@ -1,0 +1,80 @@
+//@tests/ok/date.ore
+// Dates on every target: to the calendar and back, the two forms of text, what is refused, every day from 1600 to 2400
+// after the day before, and the clock. tests/floats.py compares the same days and damaged texts with Python.
+//= 1970-01-01T00:00:00Z Thu, 01 Jan 1970 00:00:00 GMT 4
+//= 2027-01-31T09:30:00Z Sun, 31 Jan 2027 09:30:00 GMT 7
+//= 1969-12-31T23:59:59Z Wed, 31 Dec 1969 23:59:59 GMT 3
+//= 2000-02-29T12:00:00Z Tue, 29 Feb 2000 12:00:00 GMT 2
+//= 0000-01-01T00:00:00Z Sat, 01 Jan 0000 00:00:00 GMT 6
+//= 9999-12-31T23:59:59Z Fri, 31 Dec 9999 23:59:59 GMT 5
+//= date ok
+use date, text;
+fn check[w](what: [u8]@w, good: bool) -> i64 uses write {
+  if good { return 0; }
+  print("wrong: "); print(what); print("\n");
+  return 1;
+}
+fn show(s: i64) uses write {
+  region r {
+    let l: list [u8]@r = new(r, list [u8]);
+    add_date(l, s); push(l, ' '); add_http_date(l, s); push(l, ' '); add_int(l, date_of(s).weekday); push(l, '\n');
+    print(l);
+  }
+}
+fn is(found: Option[i64], want: i64) -> bool { match found { Some(s) { return s == want; } None { return false; } } }
+fn none(found: Option[i64]) -> bool { match found { Some(s) { return false; } None { return true; } } }
+fn back(d: Date) -> Option[i64] { return seconds_of(d.year, d.month, d.day, d.hour, d.minute, d.second); }
+// Both forms written and read again.
+fn round_trip(s: i64) -> bool {
+  var good: bool = false;
+  region r {
+    let a: list [u8]@r = new(r, list [u8]);
+    add_date(a, s);
+    let b: list [u8]@r = new(r, list [u8]);
+    add_http_date(b, s);
+    good = is(parse_date(flat(a)), s) && (is(parse_http_date(flat(b)), s) && is(back(date_of(s)), s));
+  }
+  return good;
+}
+// Every day follows the one before it, in the calendar and in the week, and comes back to its seconds.
+fn days(first: i64, last: i64) -> bool {
+  var before: Date = date_of(first - 86400);
+  var s: i64 = first;
+  var good: bool = true;
+  while s <= last {
+    let d: Date = date_of(s);
+    var year: i64 = before.year;
+    var month: i64 = before.month;
+    var day: i64 = before.day + 1;
+    if day > month_days(year, month) { day = 1; month = month + 1; }
+    if month > 12 { month = 1; year = year + 1; }
+    if ((d.year != year) || (d.month != month)) || ((d.day != day) || (d.weekday != ((before.weekday % 7) + 1))) { good = false; }
+    if !is(back(d), s) { good = false; }
+    before = d;
+    s = s + 86400;
+  }
+  return good && ((before.year == 2400) && ((before.month == 12) && (before.day == 31)));
+}
+fn main() -> i64 uses write, clock {
+  show(0); show(1801387800); show(-1); show(951825600); show(DATE_FIRST); show(DATE_LAST);
+  var bad: i64 = check("every day from 1600 to 2400", days(-11676096000, 13601001600));
+  var i: i64 = DATE_FIRST;
+  var trips: bool = true;
+  while i <= DATE_LAST { if !round_trip(i) { trips = false; } i = i + 157998877; }
+  bad = bad + check("texts written and read again", trips && (round_trip(DATE_LAST) && round_trip(-1)));
+  bad = bad + check("read", is(parse_date("2027-01-31T09:30:00Z"), 1801387800) && is(parse_http_date("Sun, 31 Jan 2027 09:30:00 GMT"), 1801387800));
+  bad = bad + check("no 29 February", none(parse_date("2027-02-29T00:00:00Z")) && none(parse_date("1900-02-29T00:00:00Z")));
+  bad = bad + check("no such month or day", none(parse_date("2027-13-01T00:00:00Z")) && (none(parse_date("2027-00-10T00:00:00Z")) && none(parse_date("2027-01-00T00:00:00Z"))));
+  bad = bad + check("no such time", none(parse_date("2027-01-01T24:00:00Z")) && (none(parse_date("2027-01-01T23:60:00Z")) && none(parse_date("2016-12-31T23:59:60Z"))));
+  bad = bad + check("other spellings", none(parse_date("2027-01-31t09:30:00z")) && (none(parse_date("2027-01-31 09:30:00Z")) && none(parse_date("2027-01-31T09:30:00+00:00"))));
+  bad = bad + check("no number", none(parse_date("-027-01-31T09:30:00Z")) && (none(parse_date("2027-1 -31T09:30:00Z")) && none(parse_date(""))));
+  bad = bad + check("wrong day of the week", none(parse_http_date("Mon, 31 Jan 2027 09:30:00 GMT")));
+  bad = bad + check("damaged HTTP date", none(parse_http_date("Sun, 31 jan 2027 09:30:00 GMT")) && (none(parse_http_date("Sun, 31 Jan 2027 09:30:00 UTC")) && none(parse_http_date("Sun, 31 Feb 2027 09:30:00 GMT"))));
+  bad = bad + check("parts out of range", none(seconds_of(2027, 13, 1, 0, 0, 0)) && (none(seconds_of(2027, 1, 1, -1, 0, 0)) && none(seconds_of(DATE_YEARS + 1, 1, 1, 0, 0, 0))));
+  bad = bad + check("far years", is(back(date_of(DATE_YEARS * 31000000)), DATE_YEARS * 31000000) && (date_of(-9223372036854775807).year < -DATE_YEARS));
+  let t: i64 = now();
+  if OS == 1 { bad = bad + check("no clock on a bare machine", t == -38); }
+  else { bad = bad + check("the time of day", (t > 1700000000) && (t < 4102444800)); }
+  if bad == 0 { print("date ok\n"); }
+  return bad;
+}
