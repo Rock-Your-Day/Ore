@@ -1,12 +1,23 @@
 //@tests/ok/http_client.ore
 // Bad arguments are refused before any name lookup or connection.
+// An answer to HEAD has no body, whatever its fields say.
 use http, http_client;
 fn main() -> i64 uses write, file, net, clock {
   region r {
     let a: HttpResponse@r = http_get(r, "", 0, "", 0, 10);
     let b: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/", "", 1000, 10);
     print_int(a.error); print(" "); print_int(b.error); print("\n");
+    let c: HttpResponse@r = http_request(r, "OPTIONS", "example.org", 80, "/", "", "", 1000, 10);
+    let d: HttpResponse@r = http_request(r, "POST", "example.org", 80, "/", "Host: other\r\n", "x", 1000, 10);
+    let e: HttpResponse@r = http_request(r, "GET", "example.org", 80, "/", "", "x", 1000, 10);
+    print_int(c.error); print(" "); print_int(d.error); print(" "); print_int(e.error); print("\n");
+    let h: HttpResponse@r = http_head_response(r, "HTTP/1.1 200 OK\r\nContent-Length: 12345\r\n\r\n");
+    print_int(h.error); print(" "); print_int(h.status); print(" "); print_int(len(h.body)); print(" "); print(h.head); print("\n");
+    print_int(http_head_size("HTTP/1.1 200 OK\r\nContent-")); print("\n");
   }
   return 0;
 }
 //= -10005 -10005
+//= -10005 -10005 -10005
+//= 0 200 0 Content-Length: 12345
+//= 0

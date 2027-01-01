@@ -198,5 +198,46 @@ def target(t):
     ok((c1, o1, c2, o2) == (0, "0 200 5\nhello", 0, "0 200 9\nWikipedia"), f"{t}: HTTP client", (c1, o1, c2, o2))
     ok(len(seen) == 2 and all(q.startswith(b"GET /first HTTP/1.1\r\n") or q.startswith(b"GET /second HTTP/1.1\r\n") for q in seen)
        and all(q.count(b"\r\nHost: ") == 1 and b"Connection: close\r\n" in q for q in seen), f"{t}: HTTP client request", seen)
+    # Other methods, the caller's own header lines and a body; nothing can slip a further line into a request.
+    send = build(t, "http_send")
+    l = socket.create_server(("127.0.0.1", 0)); l.listen(8); l.settimeout(30); port = l.getsockname()[1]; seen = []
+    def take(replies):
+        for answer in replies:
+            c, _ = l.accept(); c.settimeout(20); q = b""
+            while b"\r\n\r\n" not in q: q += c.recv(65536)
+            head, body = q.split(b"\r\n\r\n", 1)
+            size = next((int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.lower().startswith(b"content-length:")), 0)
+            while len(body) < size: body += c.recv(65536)
+            seen.append((head.split(b"\r\n"), body)); c.sendall(answer); c.close()
+    def exchange(reply, method, path, headers="", body=""):
+        seen.clear(); th = threading.Thread(target=take, args=([reply],)); th.start()
+        c, o = run(send, method, "127.0.0.1", str(port), path, headers, body); th.join()
+        return (c, o), seen[0] if seen else ([], b"")
+    done = b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok"
+    got, (head, body) = exchange(done, "POST", "/items", "Content-Type: application/json\r\nAuthorization: Bearer abc.def\r\n", '{"n":1}')
+    ok(got == (0, "0 201 2\nok") and head[0] == b"POST /items HTTP/1.1" and body == b'{"n":1}'
+       and head[1:] == [f"Host: 127.0.0.1:{port}".encode(), b"User-Agent: ore", b"Accept: */*", b"Content-Type: application/json", b"Authorization: Bearer abc.def", b"Content-Length: 7", b"Connection: close"], f"{t}: POST with headers and a body", (got, head, body))
+    got, (head, body) = exchange(done, "PUT", "/a", "user-agent: me\r\nAccept: text/plain\r\n", "@300000")
+    ok(got == (0, "0 201 2\nok") and body == bytes(i & 255 for i in range(300000)) and b"User-Agent: ore" not in head and b"Accept: */*" not in head
+       and b"user-agent: me" in head and b"Content-Length: 300000" in head, f"{t}: PUT of 300000 bytes, own User-Agent and Accept", (got, head, len(body)))
+    for method, body_, length in (("POST", "", True), ("PATCH", "x", True), ("DELETE", "", False), ("DELETE", "x", True)):
+        got, (head, body) = exchange(done, method, "/x", "", body_)
+        ok(got[0] == 0 and head[:1] == [f"{method} /x HTTP/1.1".encode()] and body == body_.encode() and any(x.startswith(b"Content-Length:") for x in head) == length, f"{t}: {method} with body {body_!r}", (got, head))
+    got, (head, _) = exchange(b"HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\nX-A: b\r\n\r\n", "HEAD", "/big")
+    ok(got == (0, "0 200 0\n") and head[0] == b"HEAD /big HTTP/1.1", f"{t}: HEAD of a large resource", (got, head))
+    got, _ = exchange(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nreal", "POST", "/x", "", "y")
+    ok(got == (0, "0 200 4\nreal"), f"{t}: interim answers skipped", got)
+    got, _ = exchange(b"HTTP/1.1 100 Continue\r\n\r\n" * 20, "POST", "/x", "", "y")
+    ok(got == (0, "-10001 0 0\n"), f"{t}: endless interim answers refused", got)
+    bad = [("TRACE", "", ""), ("get", "", ""), ("GET /y HTTP/1.1\r\nX:", "", ""), ("GET", "", "body"), ("HEAD", "", "body"),
+           ("POST", "Host: other\r\n", ""), ("POST", "content-length: 5\r\n", "x"), ("POST", "Transfer-Encoding: chunked\r\n", "x"), ("POST", "Connection: keep-alive\r\n", ""),
+           ("POST", "Expect: 100-continue\r\n", "x"), ("POST", "Upgrade: h2c\r\n", ""), ("GET", "X: a", ""), ("GET", "X: a\nY: b\r\n", ""), ("GET", "X: a\rY: b\r\n", ""),
+           ("GET", "\r\n", ""), ("GET", "X: a\r\n\r\nGET /y HTTP/1.1\r\n", ""), ("GET", "X : a\r\n", ""), ("GET", "no colon\r\n", ""), ("GET", "X: \x07\r\n", "")]
+    got = [run(send, m, "127.0.0.1", str(port), "/", h, b) for m, h, b in bad]
+    l.settimeout(0.2)
+    try: l.accept(); reached = True
+    except (socket.timeout, BlockingIOError): reached = False
+    ok(all(g == (0, "-10005 0 0\n") for g in got) and not reached, f"{t}: {len(bad)} requests refused before connecting", ([g for g in zip(bad, got) if g[1] != (0, "-10005 0 0\n")], reached))
+    l.close()
 for t in sys.argv[1:] or T: target(t)
 sys.exit(fails > 0)

@@ -1,0 +1,19 @@
+//@tests/io/http_send.ore
+// client for tests/io.py: http_send METHOD HOST PORT PATH HEADERS BODY
+// A body "@N" stands for N bytes that count up, longer than an argument may be.
+use io, text, http, http_client;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 7 { log("usage: http_send METHOD HOST PORT PATH HEADERS BODY\n"); return 2; }
+    var body: [u8]@r = arg(r, 6);
+    if starts(body, "@") {
+      let big: [u8]@r = new(r, [u8], int_or(sub(body, 1, len(body) - 1), 0));
+      for i in 0..len(big) { big[i] = i; }
+      body = big;
+    }
+    let x: HttpResponse@r = http_request(r, arg(r, 1), arg(r, 2), int_or(arg(r, 3), 0), arg(r, 4), arg(r, 5), body, 10000, 1000000);
+    print_int(x.error); print(" "); print_int(x.status); print(" "); print_int(len(x.body)); print("\n");
+    if x.error == 0 { print(x.body); }
+  }
+  return 0;
+}

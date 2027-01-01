@@ -194,8 +194,8 @@ fn http_status[l](l: [u8]@l) -> i64 {
   }
   return ((l[9] - '0') * 100) + ((l[10] - '0') * 10) + (l[11] - '0');
 }
-// The framing of one answer. head_end is 0 while the head is incomplete.
-fn http_meta[a](t: [u8]@a, limit: i64) -> HttpMeta {
+// The framing of one answer. head_end is 0 while the head is incomplete. 'bodiless' is for the answer to HEAD.
+fn http_meta[a](t: [u8]@a, limit: i64, bodiless: bool) -> HttpMeta {
   let e: i64 = find(t, "\r\n\r\n", 0);
   if e < 0 { if len(t) > 16384 { return HttpMeta(HTTP_TOO_LARGE, 0, 0, 0, false, 0); } return HttpMeta(0, 0, 0, 0, false, 0); }
   if e > 16384 { return HttpMeta(HTTP_TOO_LARGE, 0, 0, 0, false, 0); }
@@ -230,6 +230,7 @@ fn http_meta[a](t: [u8]@a, limit: i64) -> HttpMeta {
   if (lengths > 1) || ((lengths > 0) && (encodings > 0)) { return HttpMeta(HTTP_BAD_RESPONSE, 0, 0, 0, false, 0); }
   if encodings > 1 { return HttpMeta(HTTP_UNSUPPORTED, 0, 0, 0, false, 0); }
   let body_from: i64 = e + 4;
+  if bodiless { return HttpMeta(0, body_from, body_from, 0, false, status); }
   // No body is allowed for these, whatever the fields say; a body on any other answer needs framing.
   if ((status < 200) || (status == 204) || (status == 304)) && (encodings == 0) { return HttpMeta(0, body_from, body_from, 0, false, status); }
   if encodings == 0 {
@@ -291,7 +292,7 @@ fn http_chunks[a, d](t: [u8]@a, from: i64, limit: i64, decoded: [i64]@d) -> i64 
 // the body after chunk decoding; the head and trailers have their own fixed limits.
 fn http_response_size[a](t: [u8]@a, limit: i64) -> i64 {
   if limit < 0 { return HTTP_INVALID; }
-  let m: HttpMeta = http_meta(t, limit);
+  let m: HttpMeta = http_meta(t, limit, false);
   if m.error < 0 { return m.error; }
   if m.head_end == 0 { return 0; }
   if !m.chunked {
@@ -300,12 +301,26 @@ fn http_response_size[a](t: [u8]@a, limit: i64) -> i64 {
   }
   region r { let decoded: [i64]@r = new(r, [i64], 1); return http_chunks(t, m.body_from, limit, decoded); }
 }
+// The same two for the answer to a HEAD request: it has no body, whatever its fields say.
+fn http_head_size[a](t: [u8]@a) -> i64 {
+  let m: HttpMeta = http_meta(t, 0, true);
+  if m.error < 0 { return m.error; }
+  return m.head_end;
+}
+fn http_head_response[a](r: region, t: [u8]@a) -> HttpResponse@r {
+  let size: i64 = http_head_size(t);
+  if size < 0 { return HttpResponse(size, 0, "", ""); }
+  if size == 0 { return HttpResponse(HTTP_TRUNCATED, 0, "", ""); }
+  let m: HttpMeta = http_meta(t, 0, true);
+  let first: i64 = find(t, "\r\n", 0);
+  return HttpResponse(0, m.status, copied(r, part(t, first + 2, m.head_end - 4)), "");
+}
 // Takes one complete answer apart; use http_response_size first, or pass exactly what it measured.
 fn http_response[a](r: region, t: [u8]@a, limit: i64) -> HttpResponse@r {
   let size: i64 = http_response_size(t, limit);
   if size < 0 { return HttpResponse(size, 0, "", ""); }
   if size == 0 { return HttpResponse(HTTP_TRUNCATED, 0, "", ""); }
-  let m: HttpMeta = http_meta(t, limit);
+  let m: HttpMeta = http_meta(t, limit, false);
   if m.error < 0 { return HttpResponse(m.error, 0, "", ""); }
   let first: i64 = find(t, "\r\n", 0);
   let head: [u8]@r = copied(r, part(t, first + 2, m.head_end - 4));

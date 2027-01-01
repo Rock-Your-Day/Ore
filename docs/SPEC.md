@@ -445,24 +445,35 @@ fn server() uses net, clock {
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. See `examples/http.ore`.
 
 `use http_client` has the other direction, one request per call:
-
-```
-use http_client;
-fn fetch_example[p](r: region, pin: [u8]@p) uses file, net, clock {
-  let a: HttpResponse@r = http_get(r, "example.org", 80, "/data", 10000, 1048576);
-  let b: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/data", pin, 10000, 1048576);
+```ore
+use io, net, http, http_client, webtls;
+fn calls(r: region) uses file, net, clock {
+  let trust: Trust@r = trust_system(r);
+  let a: HttpResponse@r = https_get(r, "example.org", 443, "/data", trust, 10000, 1048576);
+  let b: HttpResponse@r = https_request(r, "POST", "example.org", 443, "/items",
+      "Content-Type: application/json\r\nAuthorization: Bearer TOKEN\r\n", "{\"name\":\"x\"}", trust, 10000, 1048576);
+  let c: HttpResponse@r = http_request(r, "DELETE", "example.org", 80, "/items/1", "", "", 10000, 1048576);
+  let d: HttpResponse@r = http_get(r, "example.org", 80, "/data", 10000, 1048576);
 }
 ```
-
-`http_get` is plain HTTP. `https_get_pinned` uses TLS and requires the base64 SHA-256 hash of the server's
-public key, the same text as for `curl --pinnedpubkey sha256//PIN`. Both take the host, port, path, time limit
-in milliseconds and a limit for the body after chunk decoding. `HttpResponse` has `error status head body`;
-`error == 0` means a complete answer, including an HTTP error status. `error` is a system or TLS error, or one of
-`HTTP_INVALID` (bad arguments), `HTTP_BAD_RESPONSE`, `HTTP_TOO_LARGE`, `HTTP_UNSUPPORTED` (no safe framing, such as
-a close-delimited body), `HTTP_TRUNCATED`. A response with both `Content-Length` and `Transfer-Encoding`, repeated
-lengths, or a body larger than the limit is refused. There are no redirects, cookies, proxies, authentication
-helpers or connection reuse.
-
+| Call | What it does |
+|---|---|
+| `https_request(r, method, host, port, path, headers, body, trust, ms, limit)` | any method over TLS, certificates checked against `trust` |
+| `https_get(r, host, port, path, trust, ms, limit)` | `GET` of the same |
+| `https_get_pinned(r, host, port, path, pin, ms, limit)` | `GET` from the one server whose public key has this SHA-256 pin, base64 as for `curl --pinnedpubkey sha256//PIN` |
+| `http_request(r, method, host, port, path, headers, body, ms, limit)` `http_get(r, host, port, path, ms, limit)` | plain HTTP, for a network you trust |
+- `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. `path` starts with `/` and includes the query. `ms` limits each
+  step, `limit` the body of the answer after chunk decoding.
+- `headers` is `""` or lines `Name: value`, each ended by `\r\n`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
+  `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own. Header values
+  made from outside text are safe to pass: a line that could start another line is refused.
+- `body` goes with `POST`, `PUT`, `PATCH` and `DELETE`; `GET` and `HEAD` must have none. The answer to `HEAD` has no body.
+- `HttpResponse` has `error status head body`; `error == 0` means a complete answer, including an HTTP error status.
+  `header(a.head, "content-type")` reads a header. Otherwise `error` is a system or TLS error, or one of `HTTP_INVALID`
+  (bad arguments), `HTTP_BAD_RESPONSE`, `HTTP_TOO_LARGE`, `HTTP_UNSUPPORTED` (no safe framing, such as a close-delimited
+  body), `HTTP_TRUNCATED`. A response with both `Content-Length` and `Transfer-Encoding`, repeated lengths, or a body larger
+  than the limit is refused.
+- There are no redirects, cookies, proxies or connection reuse. For authentication, give the header yourself.
 ## Encryption
 
 `use tls` adds TLS 1.3 to a connection. After `secure` returns 0, everything that is sent and received through the
@@ -500,8 +511,8 @@ fn ask_web[s](to: stream@s) -> i64 uses file, net, clock {
 
 The certificates must lead to one of the authorities, name the host and be within their time; see `use x509` below for
 what is checked. **Revocation is not checked.** It needs Linux (for the date and the list of authorities; elsewhere
-it returns -38 or finds none). `https_get(r, host, 443, path, trust, ms, limit)` in `use http_client` is one request
-with it, and `examples/get.ore` a small program. A server can be reached only if it offers TLS 1.3 with X25519 and
+it returns -38 or finds none). `https_request` and `https_get` in `use http_client` make one request
+with it, and `examples/get.ore` is a small program. A server can be reached only if it offers TLS 1.3 with X25519 and
 ChaCha20-Poly1305: there is no AES, so some servers (Microsoft's own site is one) refuse.
 
 - **Supported:** TLS 1.3 only; X25519, ChaCha20-Poly1305 with SHA-256; an Ore server needs a P-256 key (ECDSA). The PEM file holds

@@ -268,6 +268,7 @@ Language model, 1.8 million parameters:
 | `tests/tls/vectors.py` | the cryptography against OpenSSL and, given a copy, the attack collection of Project Wycheproof |
 | `tests/tls/interop.py` | HTTPS with OpenSSL, curl, Python, Go, Node and Chromium, in both directions |
 | `tests/tls/hostile.py`, `tlsfuzzer.py` | broken, forged and rude handshakes and records, also from the tlsfuzzer project |
+| `tests/tls/web.py` | TLS to web servers and the HTTPS client, `GET` and `POST`, against OpenSSL with certificates made for the test |
 | `tests/tls/constant.py` | the steps and addresses of secret operations do not depend on the secrets (Valgrind) |
 | `llm/check_*.py` | tokenizer, numbers and web API of the model server, see [llm/README.md](llm/README.md) |
 | `tests/gpu/run.py` | kernels on the CPU and through Vulkan, compared bit for bit |
