@@ -586,6 +586,14 @@ fn rt_split(n: i64, w: i64, l: i64) -> i64 {
 fn rt_apart(p: i64, n: i64, q: i64, m: i64) -> i64 {
   if (n <= 0) || (m <= 0) { return 1; }
   if (p >= (q + m)) || (q >= (p + n)) { return 1; }
+  // A check against all static memory also covers the heap, which is a global of the runtime on most systems. No
+  // reference to static memory can point into it, so a view that lies in the heap is apart from all it can name.
+  if (OS & 1) == 0 {
+    raw {
+      let h: i64 = addr_ro(RT_HEAP); let end: i64 = h + HEAP_BYTES;
+      if ((q <= h) && ((q + m) >= end)) && ((p >= h) && ((p + n) <= end)) { return 1; }
+    }
+  }
   return 0;
 }
 fn rt_lock(w: i64) uses sys {
