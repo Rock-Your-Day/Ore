@@ -16,7 +16,7 @@ def want(path):
     except NotADirectoryError: return b"-20 0\n"
     def kind(e): return b"folder" if e.is_dir(follow_symlinks=False) else b"file" if e.is_file(follow_symlinks=False) else b"other"
     return b"0 %d\n" % len(entries) + b"".join(b"%s %s\n" % (kind(e), e.name) for e in sorted(entries, key=lambda e: e.name))
-def setup(d, windows):
+def setup(d, windows, through_links):
     """the folders of one run; windows leaves out what Windows does not have. Returns the names to list and notes"""
     os.makedirs(f"{d}/empty"); os.makedirs(f"{d}/many"); os.makedirs(f"{d}/names/inner"); os.makedirs(f"{d}/odd"); notes = []
     for i in range(10000): touch(f"{d}/many/{i:05d}" + "x" * (i % 40))
@@ -25,7 +25,7 @@ def setup(d, windows):
     touch(f"{d}/odd/plain"); os.makedirs(f"{d}/odd/folder")
     if not windows:
         os.symlink("plain", f"{d}/odd/link to a file"); os.symlink("folder", f"{d}/odd/link to a folder"); os.symlink("nowhere", f"{d}/odd/broken link"); os.mkfifo(f"{d}/odd/pipe")
-        asked += ["odd/link to a folder", "odd/link to a file"]
+        if through_links: asked += ["odd/link to a folder", "odd/link to a file"]
         try: touch(os.fsencode(f"{d}/odd/") + b"not text \xff\xfe")
         except OSError: notes.append("this file system takes no names that are not text")
     return asked + ["odd"], notes
@@ -45,7 +45,7 @@ for t in targets:
     env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8") if windows else None        # Wine reads names in this encoding
     subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", exe, root + "/tests/folders/list.ore"], check=True)
     def run(*a): return subprocess.run(T[t] + [exe, *a], capture_output=True, timeout=600, cwd=d, env=env)
-    os.makedirs(d); asked, notes = setup(d, windows)
+    os.makedirs(d); asked, notes = setup(d, windows, not t.startswith("wasm"))     # Node before 20 cannot follow a link there
     for a in asked:
         r = run(a); out = r.stdout.replace(b"\r", b""); w = want(f"{d}/{a}")
         if out != w:
