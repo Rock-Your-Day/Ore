@@ -119,7 +119,7 @@ def spelled(sql):                            # SQLite knows the tables by name, 
 db = sqlite3.connect(":memory:"); differ = []; filled = 0
 for i in range(count):
     if i % 100 == 0:
-        one = ["id", "n", "m", "x", "y", "t", "u", "d"]; rows = rnd.choice([0, 1, 5, 40, 300, 3000])
+        one = ["id", "n", "m", "x", "y", "t", "u", "d"]; rows = [40, 1, 300, 0, 3000, 5][i // 100 % 6]          # in turn: with bad luck most tables would be empty
         rnd.shuffle(one); two = ["id", "n", "t", "x"]; table("one", one, rows, db); table("two", two, rnd.choice([0, 3, 30, 200]) if rows < 3000 else 30, db)
         if rows == 0: one = None
     if one is None or rnd.random() < .3 and rows:
