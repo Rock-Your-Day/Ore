@@ -1,0 +1,18 @@
+//@tests/tls/client.ore
+// One request with the HTTP client: client HOST PORT PATH PIN|-
+use io, text, http, http_client;
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 5 { log("usage: client HOST PORT PATH PIN|-\n"); return 2; }
+    let host: [u8]@r = arg(r, 1);
+    let port: i64 = int_or(arg(r, 2), 0);
+    let path: [u8]@r = arg(r, 3);
+    let pin: [u8]@r = arg(r, 4);
+    var x: HttpResponse@r = HttpResponse(0, 0, "", "");
+    if equal(pin, "-") { x = http_get(r, host, port, path, 10000, 10000000); }
+    else { x = https_get_pinned(r, host, port, path, pin, 10000, 10000000); }
+    print_int(x.error); print(" "); print_int(x.status); print(" "); print_int(len(x.body)); print("\n");
+    if x.error == 0 { print(x.body); }
+  }
+  return 0;
+}

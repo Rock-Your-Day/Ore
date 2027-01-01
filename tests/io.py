@@ -180,5 +180,23 @@ def target(t):
     ok(4 < time.time() - t0 < 8, f"{t}: trickling client dropped", time.time() - t0); s.close()
     fetch = build(t, "fetch", "examples"); c, o = run(fetch, "localhost", str(port), "/"); ok(c == 0 and o.endswith("<h1>hi</h1>"), f"{t}: fetch", o)
     p.kill(); p.wait(); c, o = run(fetch, "127.0.0.1", str(port), "/"); ok((c, o) == (1, "127.0.0.1: error -111\n"), f"{t}: fetch without a server", o)
+    # The HTTP client reads Content-Length and chunked answers; the request has one Host field.
+    one = build(t, "http_get", "tests/io")
+    l = socket.create_server(("127.0.0.1", 0)); l.listen(2); port = l.getsockname()[1]; seen = []
+    replies = [b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+               b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"]
+    def client_peer():
+        for answer in replies:
+            c, _ = l.accept(); q = b""
+            while b"\r\n\r\n" not in q: q += c.recv(4096)
+            seen.append(q); c.sendall(answer); c.close()
+        l.close()
+    th = threading.Thread(target=client_peer); th.start()
+    c1, o1 = run(one, "127.0.0.1", str(port), "/first")
+    c2, o2 = run(one, "127.0.0.1", str(port), "/second")
+    th.join()
+    ok((c1, o1, c2, o2) == (0, "0 200 5\nhello", 0, "0 200 9\nWikipedia"), f"{t}: HTTP client", (c1, o1, c2, o2))
+    ok(len(seen) == 2 and all(q.startswith(b"GET /first HTTP/1.1\r\n") or q.startswith(b"GET /second HTTP/1.1\r\n") for q in seen)
+       and all(q.count(b"\r\nHost: ") == 1 and b"Connection: close\r\n" in q for q in seen), f"{t}: HTTP client request", seen)
 for t in sys.argv[1:] or T: target(t)
 sys.exit(fails > 0)

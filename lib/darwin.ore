@@ -1,0 +1,126 @@
+//@lib/darwin.ore
+// macOS: the system calls that the libraries make, answered by functions of libSystem. rt_machine(n, p)
+// calls the function with number n (see compiler/12_darwin.ore) with the six arguments at p.
+// Only serial programs for now: parallel blocks run their items one after another on the main core.
+global DARWIN_ARGS: [i64: 8];
+global DARWIN_SEED: [i64: 1];
+
+fn darwin_machine(n: i64, a: i64, b: i64, c: i64) -> i64 uses sys {
+  raw {
+    DARWIN_ARGS[0] = a; DARWIN_ARGS[1] = b; DARWIN_ARGS[2] = c;
+    DARWIN_ARGS[3] = 0; DARWIN_ARGS[4] = 0; DARWIN_ARGS[5] = 0;
+    return rt_machine(n, addr(DARWIN_ARGS));
+  }
+}
+fn darwin_errno(e: i64) -> i64 {
+  // The numbers Ore programs see do not depend on the system: Darwin's errno to Linux's.
+  if e == 35 { return 11; }                 // EAGAIN, also EWOULDBLOCK
+  if e == 36 { return 115; }                // EINPROGRESS
+  if e == 37 { return 114; }                // EALREADY
+  if e == 38 { return 88; }                 // ENOTSOCK
+  if e == 39 { return 89; }                 // EDESTADDRREQ
+  if e == 40 { return 90; }                 // EMSGSIZE
+  if e == 41 { return 91; }                 // EPROTOTYPE
+  if e == 42 { return 92; }                 // ENOPROTOOPT
+  if e == 43 { return 93; }                 // EPROTONOSUPPORT
+  if e == 44 { return 94; }                 // ESOCKTNOSUPPORT
+  if e == 45 { return 95; }                 // ENOTSUP
+  if e == 46 { return 96; }                 // EPFNOSUPPORT
+  if e == 47 { return 97; }                 // EAFNOSUPPORT
+  if e == 48 { return 98; }                 // EADDRINUSE
+  if e == 49 { return 99; }                 // EADDRNOTAVAIL
+  if e == 50 { return 100; }                // ENETDOWN
+  if e == 51 { return 101; }                // ENETUNREACH
+  if e == 52 { return 102; }                // ENETRESET
+  if e == 53 { return 103; }                // ECONNABORTED
+  if e == 54 { return 104; }                // ECONNRESET
+  if e == 55 { return 105; }                // ENOBUFS
+  if e == 56 { return 106; }                // EISCONN
+  if e == 57 { return 107; }                // ENOTCONN
+  if e == 58 { return 108; }                // ESHUTDOWN
+  if e == 59 { return 109; }                // ETOOMANYREFS
+  if e == 60 { return 110; }                // ETIMEDOUT
+  if e == 61 { return 111; }                // ECONNREFUSED
+  if e == 62 { return 40; }                 // ELOOP
+  if e == 63 { return 36; }                 // ENAMETOOLONG
+  if e == 64 { return 112; }                // EHOSTDOWN
+  if e == 65 { return 113; }                // EHOSTUNREACH
+  if e == 66 { return 39; }                 // ENOTEMPTY
+  if e == 69 { return 122; }                // EDQUOT
+  if e == 70 { return 116; }                // ESTALE
+  if e == 71 { return 66; }                 // EREMOTE
+  if e == 77 { return 37; }                 // ENOLCK
+  if e == 84 { return 75; }                 // EOVERFLOW
+  if e == 89 { return 125; }                // ECANCELED
+  if e == 90 { return 43; }                 // EIDRM
+  if e == 91 { return 42; }                 // ENOMSG
+  if e == 92 { return 84; }                 // EILSEQ
+  if e == 93 { return 61; }                 // ENOATTR
+  if e == 94 { return 74; }                 // EBADMSG
+  if e == 95 { return 72; }                 // EMULTIHOP
+  if e == 96 { return 61; }                 // ENODATA
+  if e == 97 { return 67; }                 // ENOLINK
+  if e == 98 { return 63; }                 // ENOSR
+  if e == 99 { return 60; }                 // ENOSTR
+  if e == 100 { return 71; }                // EPROTO
+  if e == 101 { return 62; }                // ETIME
+  if e == 102 { return 95; }                // EOPNOTSUPP
+  if e == 104 { return 131; }               // ENOTRECOVERABLE
+  if e == 105 { return 130; }               // EOWNERDEAD
+  return e;
+}
+fn darwin_result(r: i64) -> i64 uses sys {
+  // libSystem gives -1 and errno; Ore uses the negative number itself
+  if r != (0 - 1) { return r; }
+  raw {
+    let p: i64 = rt_machine(7, addr(DARWIN_ARGS));
+    return 0 - darwin_errno(peek(i32, p));
+  }
+}
+fn darwin_start() uses sys {
+  // LC_MAIN gives argc in x0 and argv in x1; the entry puts both in the block rt_start received.
+  // Ore expects argc followed by the argument pointers, as on a Linux stack.
+  raw {
+    let argc: i64 = peek(i64, RT_SP);
+    let argv: i64 = peek(i64, RT_SP + 8);
+    let args: i64 = rt_alloc((argc + 2) * 8);
+    poke(i64, args, argc);
+    var i: i64 = 0;
+    while i < argc { poke(i64, args + (8 + (i * 8)), peek(i64, argv + (i * 8))); i = i + 1; }
+    poke(i64, args + (8 + (argc * 8)), 0);
+    RT_SP = args;
+    // a random seed for hash(); getentropy gives at most 256 bytes
+    let _: i64 = darwin_machine(5, addr(DARWIN_SEED), 8, 0);
+    RT_SEED = DARWIN_SEED[0];
+  }
+}
+fn darwin_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 uses sys {
+  raw {
+  if n == rt_nr(231, 94) {
+    let _: i64 = darwin_machine(0, a, 0, 0);
+    while true { }
+  }
+  if n == rt_nr(0, 63) { return darwin_result(darwin_machine(1, a, b, c)); }
+  if n == rt_nr(1, 64) { return darwin_result(darwin_machine(2, a, b, c)); }
+  if n == rt_nr(3, 57) { return darwin_result(darwin_machine(3, a, 0, 0)); }
+  if n == rt_nr(228, 113) {
+    var clock: i64 = a;
+    if clock == 1 { clock = 6; }                 // CLOCK_MONOTONIC
+    return darwin_result(darwin_machine(4, clock, b, 0));
+  }
+  if n == rt_nr(318, 278) {
+    var p: i64 = a; var left: i64 = b;
+    while left > 0 {
+      var chunk: i64 = left;
+      if chunk > 256 { chunk = 256; }
+      let r: i64 = darwin_machine(5, p, chunk, 0);
+      if r != 0 { return darwin_result(r); }
+      p = p + chunk; left = left - chunk;
+    }
+    return b;
+  }
+  if n == rt_nr(24, 124) { return darwin_result(darwin_machine(6, 0, 0, 0)); }
+  if n == rt_nr(28, 233) { return 0; }           // madvise: only advice
+  }
+  return 0 - 38;
+}

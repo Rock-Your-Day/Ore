@@ -163,10 +163,10 @@ Rust is the closest relative: both find memory mistakes and data races when comp
   But there are no background threads and no channels, so a server for thousands of slow connections is a job for Rust.
 - **Trust in the compiler.** Rust's compiler is built with an older Rust compiler and LLVM. Ore's grows from 226 bytes that you can read.
 - **Building for other machines** needs nothing in Ore. In Rust it needs a download per target, and for some a linker from elsewhere. Rust in turn supports far more
-  systems, among them macOS, phones and small chips.
+  systems and platform features, among them phones, small chips and macOS beyond the compute-only target.
 
 In the ten programs Ore takes 55% of Rust's time, in the eight it was not tuned for 114%: call it level, with exceptions both ways. *Take Rust* for large programs with
-many authors, for anything that needs libraries, for macOS and phones, and for encryption that has been reviewed.
+many authors, for anything that needs libraries, for full macOS support and phones, and for encryption that has been reviewed.
 
 ### Next to Go
 
@@ -289,11 +289,13 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 ## What it does not do yet
 
-- **There is no target for macOS, iPhones, Android or the BSDs**, because none could be tested here. WebAssembly programs run there in a browser
-  or in Node, on one core and without a network.
+- **The Apple Silicon macOS target is a first step**, not a full port: computation, standard input and output, the clock,
+  random numbers and serial `parallel` work, but files, network and threads do not. There is no target for iPhones, Android
+  or the BSDs. WebAssembly programs run on those systems in a browser or in Node, on one core and without a network.
 - **The optimizer is young.** It is at its best with loops over numbers. Arithmetic on bytes is not turned into vectors, a `match` with many cases is a
   row of comparisons, and there is much that gcc and LLVM know and it does not.
-- **It cannot call C libraries**, and whole numbers that grow too large wrap around without an error.
+- **It cannot call arbitrary C libraries**; Windows DLLs and macOS libSystem are the operating-system interfaces, as the
+  Linux system calls are. Whole numbers that grow too large wrap around without an error.
 - **No real GPU has run it.** Kernels were checked with the Khronos validator, a strict interpreter
   and a software Vulkan device. GPUs may round division and `fma` differently. Starting a kernel
   needs a host program; the one here is a C test tool.

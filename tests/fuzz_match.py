@@ -31,7 +31,7 @@ def damaged(toks, places, r):
     return "".join(t)
 def linear(tmp):
     """a compiler that never makes the tree"""
-    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [root + "/lib/rt.ore", root + "/lib/bare.ore", root + "/lib/wasi.ore", root + "/lib/windows.ore", *sorted(glob.glob(root + "/compiler/*.ore"))])
+    text = "target x86_avx2 linux;\nconst HEAP_BYTES: i64 = 65536;\n" + "".join(open(f).read() for f in [root + "/lib/rt.ore", root + "/lib/bare.ore", root + "/lib/wasi.ore", root + "/lib/windows.ore", root + "/lib/darwin.ore", *sorted(glob.glob(root + "/compiler/*.ore"))])
     text = text.replace("target x86_avx2 linux;", f"target {TARGET};", 1); assert text.count("(MP_N >= 4)") == 1; text = text.replace("(MP_N >= 4)", "(MP_N < 0)")
     with open(tmp + "/linear", "wb") as f: subprocess.run([root + "/build/orec"], input=text.encode(), stdout=f, check=True)
     os.chmod(tmp + "/linear", 0o755)

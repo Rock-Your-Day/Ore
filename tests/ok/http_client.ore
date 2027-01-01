@@ -1,0 +1,12 @@
+//@tests/ok/http_client.ore
+// Bad arguments are refused before any name lookup or connection.
+use http, http_client;
+fn main() -> i64 uses write, file, net, clock {
+  region r {
+    let a: HttpResponse@r = http_get(r, "", 0, "", 0, 10);
+    let b: HttpResponse@r = https_get_pinned(r, "example.org", 443, "/", "", 1000, 10);
+    print_int(a.error); print(" "); print_int(b.error); print("\n");
+  }
+  return 0;
+}
+//= -10005 -10005
