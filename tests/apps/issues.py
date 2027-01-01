@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """examples/issues.ore against a server that answers like GitHub: what is sent, what is shown, what is refused, and that
 the token goes nowhere else."""
-import json, subprocess
+import json, os, subprocess
 from _common import CA, T, build, check, done, leaf, make, serve
 program = build("issues")
 ca = make("ca", ext=CA); other = make("other", ext=CA)
@@ -27,9 +27,9 @@ def respond(method, path, headers, body):
     if method == "POST": return say(422, {"message": "Validation\x1b[2J Failed"})
     return say(404, {"message": "Not Found"})
 port = serve(make("api", by=ca, ext=leaf()), respond)
-def run(*a, roots=ca[0], stdin=""):
+def run(*a, roots=ca[0], stdin="", env={}):
     seen.clear()
-    r = subprocess.run([program, "--api", "localhost", str(port), "--roots", roots, *a], capture_output=True, input=stdin.encode(), timeout=60)
+    r = subprocess.run([program, "--api", "localhost", str(port), "--roots", roots, *a], capture_output=True, input=stdin.encode(), timeout=60, env=dict(os.environ, **env))
     out, err = r.stdout.decode(), r.stderr.decode()
     assert token not in out + err, "the token was printed"
     return r.returncode, out, err
@@ -45,6 +45,12 @@ check("control characters cannot reach the terminal", code == 0 and out.splitlin
 for how, args, given in (("from a file", [f"{T}/token"], ""), ("from standard input", ["-"], token + "\n")):
     code, out, err = run("list", "me/none", *args, stdin=given)
     check(f"a token {how}", code == 0 and seen[0][2]["Authorization"] == "Bearer " + token, (code, err))
+code, out, err = run("list", "me/none", "env:ORE_ISSUES_TOKEN", env={"ORE_ISSUES_TOKEN": f" {token} \nnot this"})
+check("a token from a variable", code == 0 and seen[0][2]["Authorization"] == "Bearer " + token, (code, err))
+for what, given, env in (("a variable that is not set", "env:ORE_NOT_SET", {}), ("an empty variable", "env:ORE_ISSUES_TOKEN", {"ORE_ISSUES_TOKEN": ""}),
+                         ("no name after env:", "env:", {}), ("two words in the variable", "env:ORE_ISSUES_TOKEN", {"ORE_ISSUES_TOKEN": "two words"})):
+    code, out, err = run("create", "me/here", given, "t", env=env)
+    check(f"{what}: not sent", code == 2 and seen == [] and "no token found" in err, (code, err, seen))
 title, text = 'A "title" with \\ and ünï', "first line\nsecond\t{}"
 code, out, err = run("create", "me/here", f"{T}/token", title, text)
 check("create", (code, out) == (0, "created #42  https://github.example/me/here/issues/42\n"), (code, out, err))

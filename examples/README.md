@@ -70,9 +70,10 @@ curl -H "Authorization: Bearer $(cat token)" -X DELETE http://127.0.0.1:8080/not
 ./issues list octocat/Hello-World                    # a public repository needs no token
 gh auth token | ./issues list me/private -           # "-": the token comes from standard input
 ./issues create me/repository token.txt "Title" "Text of the issue"
+GITHUB_TOKEN=... ./issues list me/private env:GITHUB_TOKEN   # "env:NAME": from an environment variable
 ```
 
-- The token is read from a file or standard input, not from the command line, where other users of the machine could see
+- The token is read from a file, standard input or an environment variable, not from the command line, where other users of the machine could see
   it. It is never printed, and goes only to `api.github.com`, over TLS with the certificate checked.
 - `--api HOST PORT` and `--roots CERTIFICATES.pem` point it at another server, such as GitHub Enterprise. The token then
   goes there: give it only a server you trust with it.

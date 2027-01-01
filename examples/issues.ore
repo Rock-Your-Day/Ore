@@ -1,16 +1,18 @@
 //@examples/issues.ore
 // Lists the open issues of a GitHub repository and creates new ones.
 //   tools/ore build -o issues examples/issues.ore
-//   ./issues list OWNER/REPOSITORY [TOKEN_FILE]
-//   ./issues create OWNER/REPOSITORY TOKEN_FILE TITLE [TEXT]
-// TOKEN_FILE has a GitHub access token on its first line; "-" reads it from standard input, so it need not be in a file:
+//   ./issues list OWNER/REPOSITORY [TOKEN]
+//   ./issues create OWNER/REPOSITORY TOKEN TITLE [TEXT]
+// TOKEN says where a GitHub access token is, so that it is never on the command line: a file with it on the first line,
+// "-" for standard input, or "env:NAME" for the environment variable NAME.
 //   gh auth token | ./issues list me/private-repository -
+//   GITHUB_TOKEN=... ./issues create me/repository env:GITHUB_TOKEN "A title"
 // Listing a public repository needs no token. Creating needs one that may write issues.
 // For a GitHub Enterprise server, or a test, before the command: --api HOST PORT and --roots CERTIFICATES.pem.
 // The token goes to that host and nowhere else, over TLS only, and is never printed.
 // Exit code 0: done, 1: GitHub or the network said no, 2: not called right. Linux only.
 use io, text, json, http, http_client, webtls, lock;
-const USAGE: [u8]@static = "usage: issues [--api HOST PORT] [--roots CERTIFICATES.pem] list OWNER/REPOSITORY [TOKEN_FILE]\n       issues [--api HOST PORT] [--roots CERTIFICATES.pem] create OWNER/REPOSITORY TOKEN_FILE TITLE [TEXT]\n";
+const USAGE: [u8]@static = "usage: issues [--api HOST PORT] [--roots CERTIFICATES.pem] list OWNER/REPOSITORY [TOKEN]\n       issues [--api HOST PORT] [--roots CERTIFICATES.pem] create OWNER/REPOSITORY TOKEN TITLE [TEXT]\nTOKEN is a file, - for standard input, or env:NAME\n";
 struct Api@r { host: [u8]@r, port: i64, headers: [u8]@r, trust: Trust@r }
 // OWNER/REPOSITORY of letters, digits, '-', '_' and '.', so that it cannot change the meaning of the path.
 fn repository[t](t: [u8]@t) -> bool {
@@ -23,10 +25,13 @@ fn repository[t](t: [u8]@t) -> bool {
   let owner: [u8]@t = part(t, 0, slash); let name: [u8]@t = part(t, slash + 1, len(t));
   return !(equal(owner, ".") || equal(owner, "..") || equal(name, ".") || equal(name, ".."));
 }
-// The first line of the file, or of standard input for "-"; "" if that is not a token.
+// The first line of the file, of standard input for "-", or of the variable NAME for "env:NAME"; "" if that is not a token.
 fn read_token[p](r: region, from: [u8]@p) -> [u8]@r uses read, file {
   var all: [u8]@r = "";
   if equal(from, "-") { all = read_all(r); }
+  else if starts(from, "env:") {
+    match env(r, part(from, 4, len(from))) { Some(v) { all = v; } None { } }
+  }
   else {
     let buf: [u8]@r = new(r, [u8], 4096);
     let f: own stream = open_read(from);
@@ -152,7 +157,7 @@ fn main() -> i64 uses read, write, file, net, clock {
     var token: [u8]@r = "";
     if left >= 3 {
       token = read_token(r, arg(r, at + 2));
-      if len(token) == 0 { log("no token found: the first line of the token file must be the token\n"); return 2; }
+      if len(token) == 0 { log("no token found: the first line of the file or of the variable must be the token\n"); return 2; }
     }
     var title: [u8]@r = "";
     var text: [u8]@r = "";
