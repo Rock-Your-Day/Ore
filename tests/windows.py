@@ -66,7 +66,7 @@ def target(t):
     got = imports(build(t, "fn main() -> i64 uses write { return 0; }\n")); ok(got == always | page, f"{t}: with 'write' for {len(got)}", got ^ always)
     got = imports(build(t, "fn main() -> i64 uses file { return 0; }\n")); ok(any("CreateFileW" in x for x in got) and not any(x.startswith("ws2_32") for x in got), f"{t}: with 'file' for {len(got)}, none of the network", got)
     got = imports(build(t, "fn main() -> i64 uses net { return 0; }\n")); ok(any("ws2_32.connect" in x for x in got) and not any("CreateFileW" in x for x in got), f"{t}: with 'net' for {len(got)}, none for files", got)
-    got = imports(build(t, "fn main() -> i64 uses clock { return 0; }\n")); ok(got == always | {"kernel32.QueryPerformanceCounter", "kernel32.QueryPerformanceFrequency"}, f"{t}: with 'clock' for {len(got)}", got)
+    got = imports(build(t, "fn main() -> i64 uses clock { return 0; }\n")); ok(got == always | {"kernel32.QueryPerformanceCounter", "kernel32.QueryPerformanceFrequency", "kernel32.GetSystemTimeAsFileTime"}, f"{t}: with 'clock' for {len(got)}", got)
 for t in sys.argv[1:] or [t for t in RUN if "windows" in t]: target(t)
 if not any("windows" in t for t in RUN): print("--  no Wine here")
 sys.exit(fails > 0)

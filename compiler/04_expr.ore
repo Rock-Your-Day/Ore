@@ -671,6 +671,12 @@ fn syscallok() {
   // the first line of the function must show it: 'sys', 'file', 'net' or a stream parameter
   if (FEF[CF] & (E_SYS | E_FILE | E_NET)) != 0 { return; }
   if (TK[P] == T_INT) && ((TV[P] >= 444) && (TV[P] <= 446)) { return; }      // these can only give rights up
+  // clock_gettime is what 'clock' is about: 228 on x86-64, 113 on the others. The number of the others is also allowed
+  // in code that is not emitted, such as the other branch of 'if ARCH == 0'.
+  if (TK[P] == T_INT) && ((TK[P + 1] == ',') && ((FEF[CF] & E_CLOCK) != 0)) {
+    var number: i64 = 113; if ARCHV == 0 { number = 228; }
+    if (TV[P] == number) || (((TV[P] == 228) || (TV[P] == 113)) && (NOEMIT > 0)) { return; }
+  }
   var i: i64 = 0;
   while i < FPN[CF] { if (YK[FPT[(CF * MAXP) + i]] == Y_STREAM) || (FPT[(CF * MAXP) + i] == Y_HANDLE) { return; } i = i + 1; }
   P = P - 1;

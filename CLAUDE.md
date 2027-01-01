@@ -99,6 +99,7 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 | optimizer or a backend | `tests/fuzz.py 700 SEED`, `fuzz_types.py`, `fuzz_loops.py`, `fuzz_rounds.py`, `fuzz_nests.py`, `fuzz_pairs.py`, `fuzz_parallel.py`, `tests/math64.py`, `tests/floats.py`, `tests/tls/constant.py`, `tests/hosts.py`; GPU: `tests/fuzz.py 200 SEED spirv`, `tests/gpu/run.py` |
 | byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |
 | `match` | `tests/fuzz_match.py 2000 SEED` |
+| `lib/date.ore` | `tests/floats.py` |
 | types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
 | files, network, runtime | `tests/io.py`, `tests/deadlines.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
 | encryption | `tests/tls/*.py`; `tests/nightly.py crypto tls` fetches the collections and runs them |

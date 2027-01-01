@@ -167,7 +167,8 @@ fn wasi_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
       if r < 0 { return wasi_folder(a, r); }
       return peek(u32, o + 8);
     }
-    if n == 113 { let r: i64 = wasi(11, 1, 1, o, 0); poke(i64, b, WASI_OUT[0] / 1000000000); poke(i64, b + 8, WASI_OUT[0] % 1000000000); return r; }
+    // clock 0 is the time of day, 1 one that only goes forward, on Linux as on WASI
+    if n == 113 { let r: i64 = wasi(11, a, 1, o, 0); poke(i64, b, WASI_OUT[0] / 1000000000); poke(i64, b + 8, WASI_OUT[0] % 1000000000); return r; }
     if n == 278 { let r: i64 = wasi(12, a, b, 0, 0); if r < 0 { return r; } return b; }
     if n == 94 { WASI_IN[0] = a; let _: i64 = rt_machine(15, addr(WASI_IN)); }
     if (PERMS & 24) != 0 {

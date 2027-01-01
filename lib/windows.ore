@@ -383,6 +383,12 @@ fn win_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
       return win_low(peek(i64, o));
     }
     if (n == 228) && ((PERMS & 12) != 0) {
+      if a == 0 {                                          // the time of day: 100 ns steps since 1601
+        let _: i64 = rt_machine(50, win(o, 0, 0, 0));
+        let since: i64 = peek(i64, o) - 116444736000000000;
+        poke(i64, b, since / 10000000); poke(i64, b + 8, (since % 10000000) * 100);
+        return 0;
+      }
       if rt_machine(13, win(o + 8, 0, 0, 0)) != 0 { let _: i64 = rt_machine(12, win(o, 0, 0, 0)); }
       let f: i64 = max(peek(i64, o + 8), 1); let t: i64 = peek(i64, o);
       poke(i64, b, t / f); poke(i64, b + 8, ((t % f) * 1000000000) / f);

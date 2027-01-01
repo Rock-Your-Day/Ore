@@ -1,0 +1,131 @@
+//@lib/date.ore
+// Dates in UTC: seconds since 1970-01-01T00:00:00Z to the calendar and back, and the forms of RFC 3339
+// (2027-01-31T09:30:00Z) and of HTTP (Sun, 31 Jan 2027 09:30:00 GMT). The calendar is the Gregorian one, also before
+// it was used. Every day has 86400 seconds: there are no leap seconds. There are no time zones.
+use text;
+struct Date { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, weekday: i64 }    // 1 Monday .. 7 Sunday
+const DATE_FIRST: i64 = -62167219200;                  // 0000-01-01T00:00:00Z
+const DATE_LAST: i64 = 253402300799;                   // 9999-12-31T23:59:59Z
+const DATE_YEARS: i64 = 1000000000;                    // seconds_of takes years up to this, before and after 0
+global DATE_DAYS: [[u8]@static: 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+global DATE_MONTHS: [[u8]@static: 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Seconds since 1970 by the clock of the system; -38 where there is no such clock (bare machines).
+fn now() -> i64 uses clock {
+  var s: i64 = -38;
+  if OS != 1 {
+    region r {
+      let t: [i64]@r = new(r, [i64], 2);
+      raw {
+        var e: i64 = 0;
+        if ARCH == 0 { e = syscall(228, 0, addr(t)); } else { e = syscall(113, 0, addr(t)); }     // clock_gettime
+        if e == 0 { s = t[0]; }
+      }
+    }
+  }
+  return s;
+}
+fn date_floor(a: i64, b: i64) -> i64 requires (b > 0) {      // a / b, rounded down
+  if (a % b) < 0 { return (a / b) - 1; }
+  return a / b;
+}
+fn month_days(year: i64, month: i64) -> i64 requires ((month >= 1) && (month <= 12)) {
+  if month == 2 {
+    if ((year % 4) == 0) && (((year % 100) != 0) || ((year % 400) == 0)) { return 29; }
+    return 28;
+  }
+  return 30 + ((month + (month / 8)) & 1);
+}
+// The calendar repeats every 400 years, 146097 days. Counted from 1 March, so that the leap day is the last of a year.
+fn date_days(year: i64, month: i64, day: i64) -> i64 {          // days since 1970-01-01
+  var y: i64 = year;
+  var m: i64 = month - 3;
+  if m < 0 { m = m + 12; y = y - 1; }
+  let era: i64 = date_floor(y, 400);
+  let in_era: i64 = y - (era * 400);
+  let in_year: i64 = (((153 * m) + 2) / 5) + (day - 1);
+  let days: i64 = (((in_era * 365) + (in_era / 4)) - (in_era / 100)) + in_year;
+  return ((era * 146097) + days) - 719468;
+}
+// The calendar date and time of a moment. Any i64 will do.
+fn date_of(seconds: i64) -> Date {
+  let days: i64 = date_floor(seconds, 86400);
+  var left: i64 = seconds % 86400;
+  if left < 0 { left = left + 86400; }
+  let z: i64 = days + 719468;                               // since 0000-03-01
+  let era: i64 = date_floor(z, 146097);
+  let d: i64 = z - (era * 146097);
+  let in_era: i64 = (((d - (d / 1460)) + (d / 36524)) - (d / 146096)) / 365;
+  let in_year: i64 = d - (((365 * in_era) + (in_era / 4)) - (in_era / 100));
+  let m: i64 = ((5 * in_year) + 2) / 153;                   // 0 March .. 11 February
+  let day: i64 = (in_year - (((153 * m) + 2) / 5)) + 1;
+  var month: i64 = m + 3;
+  var year: i64 = in_era + (era * 400);
+  if month > 12 { month = month - 12; year = year + 1; }
+  var weekday: i64 = (days + 3) % 7;                        // 1970-01-01 was a Thursday
+  if weekday < 0 { weekday = weekday + 7; }
+  return Date(year, month, day, left / 3600, (left / 60) % 60, left % 60, weekday + 1);
+}
+// Seconds since 1970 of a date and time. None if there is no such moment: month 13, 30 February, hour 24, second 60,
+// or a year beyond DATE_YEARS.
+fn seconds_of(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Option[i64] {
+  if (year < -DATE_YEARS) || (year > DATE_YEARS) { return Option.None; }
+  if (month < 1) || (month > 12) { return Option.None; }
+  if (day < 1) || (day > month_days(year, month)) { return Option.None; }
+  if ((hour < 0) || (hour > 23)) || ((minute < 0) || (minute > 59)) { return Option.None; }
+  if (second < 0) || (second > 59) { return Option.None; }
+  return Option.Some((date_days(year, month, day) * 86400) + (((hour * 3600) + (minute * 60)) + second));
+}
+// ---- as text ----
+fn date_clock[l](l: list [u8]@l, d: Date) {                // 09:30:00
+  add_int_wide(l, d.hour, 2, '0'); push(l, ':'); add_int_wide(l, d.minute, 2, '0'); push(l, ':'); add_int_wide(l, d.second, 2, '0');
+}
+// Adds 2027-01-31T09:30:00Z. Only the years 0000 to 9999 can be written so.
+fn add_date[l](l: list [u8]@l, seconds: i64) requires ((seconds >= DATE_FIRST) && (seconds <= DATE_LAST)) {
+  let d: Date = date_of(seconds);
+  add_int_wide(l, d.year, 4, '0'); push(l, '-'); add_int_wide(l, d.month, 2, '0'); push(l, '-'); add_int_wide(l, d.day, 2, '0');
+  push(l, 'T'); date_clock(l, d); push(l, 'Z');
+}
+// Adds Sun, 31 Jan 2027 09:30:00 GMT, as in the Date and Last-Modified headers of HTTP.
+fn add_http_date[l](l: list [u8]@l, seconds: i64) requires ((seconds >= DATE_FIRST) && (seconds <= DATE_LAST)) {
+  let d: Date = date_of(seconds);
+  append(l, DATE_DAYS[d.weekday - 1]); append(l, ", "); add_int_wide(l, d.day, 2, '0'); push(l, ' ');
+  append(l, DATE_MONTHS[d.month - 1]); push(l, ' '); add_int_wide(l, d.year, 4, '0'); push(l, ' ');
+  date_clock(l, d); append(l, " GMT");
+}
+// The number that the n digits from 'at' write, or -1 if one of them is no digit.
+fn date_number[t](t: [u8]@t, at: i64, n: i64) -> i64 {
+  var v: i64 = 0;
+  for i in at..at + n {
+    if !is_digit(t[i]) { return -1; }
+    v = (v * 10) + (t[i] - '0');
+  }
+  return v;
+}
+// The moment that "2027-01-31T09:30:00Z" names: exactly this form, and a date that there is. RFC 3339 also allows
+// fractions of a second, offsets such as +00:00 and small letters; they are refused.
+fn parse_date[t](t: [u8]@t) -> Option[i64] {
+  if len(t) != 20 { return Option.None; }
+  if ((t[4] != '-') || (t[7] != '-')) || ((t[10] != 'T') || (t[19] != 'Z')) { return Option.None; }
+  if (t[13] != ':') || (t[16] != ':') { return Option.None; }
+  // a number that is not one is -1, which seconds_of refuses
+  let year: i64 = date_number(t, 0, 4);
+  if year < 0 { return Option.None; }
+  return seconds_of(year, date_number(t, 5, 2), date_number(t, 8, 2), date_number(t, 11, 2), date_number(t, 14, 2), date_number(t, 17, 2));
+}
+// The moment that "Sun, 31 Jan 2027 09:30:00 GMT" names: exactly this form, with the right day of the week. The two
+// older forms that HTTP still allows are refused.
+fn parse_http_date[t](t: [u8]@t) -> Option[i64] {
+  if len(t) != 29 { return Option.None; }
+  if ((t[3] != ',') || (t[4] != ' ')) || ((t[7] != ' ') || (t[11] != ' ')) { return Option.None; }
+  if ((t[16] != ' ') || (t[19] != ':')) || ((t[22] != ':') || !equal(sub(t, 25, 4), " GMT")) { return Option.None; }
+  var month: i64 = 0;
+  for i in 0..12 { if equal(sub(t, 8, 3), DATE_MONTHS[i]) { month = i + 1; } }
+  let year: i64 = date_number(t, 12, 4);
+  if year < 0 { return Option.None; }
+  let found: Option[i64] = seconds_of(year, month, date_number(t, 5, 2), date_number(t, 17, 2), date_number(t, 20, 2), date_number(t, 23, 2));
+  match found {
+    Some(s) { if equal(sub(t, 0, 3), DATE_DAYS[date_of(s).weekday - 1]) { return Option.Some(s); } }
+    None { }
+  }
+  return Option.None;
+}
