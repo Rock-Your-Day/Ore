@@ -35,7 +35,7 @@
 There is no C, no LLVM, no assembler and no library underneath. The chain starts with 226 bytes of
 machine code, written out by hand in hex with every byte explained, and ends with a compiler
 written in Ore that compiles itself. The same source runs on Intel/AMD, ARM and RISC-V processors, on Linux and Windows, as
-WebAssembly, or as a bootable image with no operating system, and, for computation only, on Apple Silicon Macs. Its kernels
+WebAssembly, or as a bootable image with no operating system, and on Apple Silicon Macs, there on one core. Its kernels
 also compile for GPUs, though no real GPU has run one yet.
 
 As proof that it does real work, this repository contains a small language model that was trained and runs in Ore, and
@@ -83,8 +83,8 @@ You do not have to trust the download. Each release is made from a tag, and its 
 `./bootstrap.sh --hosts` builds from that tag; their checksums are in the release. `gh attestation verify ore-linux-x86_64.tar.gz
 --repo Rock-Your-Day/Ore` also shows that GitHub's workflow built the file.
 
-On a Mac, programs built **for** the Mac can compute and print, but cannot use files or the network yet. Build those for Linux:
-`ore build -t "arm64 linux" ...`.
+On a Mac, programs built **for** the Mac can use files and the network. They run on one core, there is no kernel permission
+sandbox, and HTTPS to any web server does not work there yet. For those, build for Linux: `ore build -t "arm64 linux" ...`.
 
 ## Quick start
 
@@ -125,7 +125,8 @@ The language is described in [docs/SPEC.md](docs/SPEC.md), short enough to give 
 
 ## Programs you can run
 
-Whole programs in [examples/](examples/README.md), each one file. Those that use HTTPS or files need Linux.
+Whole programs in [examples/](examples/README.md), each one file. On a Mac all but `get.ore` and `sites.ore` work; those two call
+any web server over HTTPS, which so far needs Linux.
 
 | Program | What it does |
 |---|---|
@@ -260,7 +261,7 @@ Rust is the closest relative: both find memory mistakes and data races when comp
   But there are no background threads and no channels, so a server for thousands of slow connections is a job for Rust.
 - **Trust in the compiler.** Rust's compiler is built with an older Rust compiler and LLVM. Ore's grows from 226 bytes that you can read.
 - **Building for other machines** needs nothing in Ore. In Rust it needs a download per target, and for some a linker from elsewhere. Rust in turn supports far more
-  systems and platform features, among them phones, small chips and macOS beyond the compute-only target.
+  systems and platform features, among them phones, small chips and macOS on more than one core.
 
 In the ten programs Ore takes 55% of Rust's time, in the eight it was not tuned for 114%: call it level, with exceptions both ways. *Take Rust* for large programs with
 many authors, for anything that needs libraries, for full macOS support and phones, and for encryption that has been reviewed.
@@ -367,7 +368,8 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | Command | What it does |
 |---|---|
 | `./bootstrap.sh --cross` | builds the compiler from the seed and along the second route; bytes must match |
-| `tests/run.py` | every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/run.py` | output and exit status of every test program on 11 targets, using QEMU, Node and Wine for machines that are not there |
+| `tests/driver.py` | native and WebAssembly runs, temporary file cleanup, and detection of unexpected exit codes |
 | `tests/bytes.py` | arithmetic on bytes in vectors, on every target |
 | `tests/hosts.py` | the compiler as a program for nine targets: each builds all others with the same bytes |
 | `tests/wasm.py` | files, arguments and permissions of WebAssembly programs; what a program may not do it does not import |
@@ -429,9 +431,9 @@ tools/ore build -p text.txt -o train lib/math.ore lib/linalg.ore lm/model.ore lm
 
 ## What it does not do yet
 
-- **The Apple Silicon macOS target is a first step**, not a full port: computation, standard input and output, the clock,
-  random numbers and serial `parallel` work, but files, network and threads do not. There is no target for iPhones, Android
-  or the BSDs. WebAssembly programs run on those systems in a browser or in Node, on one core and without a network.
+- **The Apple Silicon macOS target runs on one core.** Files and TCP work, but `parallel` blocks run their items one after
+  another, there is no kernel permission sandbox, and HTTPS to any web server does not work yet. There is no target for
+  iPhones, Android or the BSDs. WebAssembly programs run on those systems in a browser or in Node, on one core and without a network.
 - **The optimizer is young.** It is at its best with loops over numbers. Byte loops become vectors only if they have no branches, and only on x86-64 and
   ARM64; a `match` with many cases is a tree of comparisons, not a jump table; and there is much that gcc and LLVM know and it does not.
 - **It cannot call arbitrary C libraries**; Windows DLLs and macOS libSystem are the operating-system interfaces, as the

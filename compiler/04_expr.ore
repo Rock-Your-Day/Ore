@@ -205,10 +205,10 @@ fn index(t: i64, r: i64, l: i64, close: i64, vn: i64) {
   let et: i64 = YE[t];
   let sz: i64 = esize(et);
   ALI = 0 - 1;
-  AR = YR[t];
   if YK[t] == Y_LIST {
     let ev: i64 = iexpr();
     eat(close);
+    AR = YR[t];       // a nested index may just have set AR to a different region
     ALI = r;
     AX = ev;
     AS = sz;

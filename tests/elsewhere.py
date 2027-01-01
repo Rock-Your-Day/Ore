@@ -16,7 +16,7 @@ def make(d, seed, targets):
     native = "arm64 macos" if sys.platform == "darwin" and os.uname().machine == "arm64" else next(t for t, how in RUN.items() if not how and "avx512" not in t)
     if native == "arm64 macos" and native not in RUN: RUN[native] = []
     for f in sorted(glob.glob(root + "/tests/ok/*.ore")):
-        todo.append((os.path.basename(f)[:-4], f, {"out": "".join(l[4:] + "\n" for l in open(f).read().splitlines() if l.startswith("//= ")), "code": None}))
+        todo.append((os.path.basename(f)[:-4], f, {"out": "".join(l[4:] + "\n" for l in open(f).read().splitlines() if l.startswith("//= ")), "code": 0}))
     for f in sorted(glob.glob(root + "/tests/bad/*.ore")):
         want = re.findall(r"^//! (.*)$", open(f).read(), re.M)
         if want and not want[0].startswith("E"): todo.append((os.path.basename(f)[:-4], f, {"says": want[0]}))

@@ -734,6 +734,14 @@ fn s_while() {
   setlab(lb);
   if ck == 1 { REACH = LPK[NLP]; }
 }
+// A positive count for a constant range we can unroll. Skip spans too large for a signed difference.
+fn trips(lo: i64, hi: i64, st: i64) -> i64 {
+  if (VK[lo] != 1) || (VK[hi] != 1) { return 0; }
+  if VLO[hi] <= VLO[lo] { return 0; }
+  let span: i64 = VLO[hi] - VLO[lo];
+  if span <= 0 { return 0; }
+  return ((span - 1) / st) + 1;
+}
 fn s_for() {
   P = P + 1;
   let np: i64 = P + 1;
@@ -748,9 +756,10 @@ fn s_for() {
     st = cexpr();
     if (st < 1) || (st > 65536) { P = P - 1; fail(30); }
   }
-  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NLP > 0) && (ARCHV != 2)) {
+  let times: i64 = trips(lo, hi, st);
+  if (times > 0) && ((NLP > 0) && (ARCHV != 2)) {
     let m: i64 = P;
-    if unrolls((VLO[hi] - VLO[lo]) + (st - 1), st) {
+    if unrolls(times) {
       // checked once as a loop, then written out
       let ni: i64 = NI;
       let nv_: i64 = NVR;
@@ -760,13 +769,13 @@ fn s_for() {
       NI = ni;
       NVR = nv_;
       P = m;
-      written(np, n, VLO[lo], ((VLO[hi] - VLO[lo]) + (st - 1)) / st, st);
+      written(np, n, VLO[lo], times, st);
       return;
     }
   }
   UNK = 1;
-  if ((VK[lo] == 1) && (VK[hi] == 1)) && ((NOEMIT == 0) && (ARCHV != 2)) {
-    let k: i64 = several(((VLO[hi] - VLO[lo]) + (st - 1)) / st);
+  if (times > 0) && ((NOEMIT == 0) && (ARCHV != 2)) {
+    let k: i64 = several(times);
     if k > 1 {
       let m: i64 = P;
       let ni: i64 = NI;
@@ -810,8 +819,8 @@ global UNO: i64;           // > 0 while such a body is only checked
 global UNR: i64;           // > 0 while it is written out
 const UNTIMES: i64 = 7;    // times
 const UNTOKENS: i64 = 1500; // tokens in all
-fn unrolls(d: i64, st: i64) -> bool {
-  if ((UNO > 0) || (NOEMIT > 0)) || ((d < st) || (d >= ((UNTIMES + 1) * st))) { return 1 == 0; }
+fn unrolls(times: i64) -> bool {
+  if ((UNO > 0) || (NOEMIT > 0)) || (times > UNTIMES) { return 1 == 0; }
   if (NI > 20000) || (NVR > 15000) { return 1 == 0; }
   var i: i64 = P;
   var depth: i64 = 0;
@@ -821,7 +830,7 @@ fn unrolls(d: i64, st: i64) -> bool {
     if TK[i] == T_NAME { if TV[i] == K_PARALLEL { return 1 == 0; } }
     i = i + 1;
   }
-  return ((i - P) * (d / st)) <= UNTOKENS;
+  return ((i - P) * times) <= UNTOKENS;
 }
 fn written(np: i64, n: i64, lo: i64, times: i64, st: i64) {
   let lb: i64 = label();
@@ -857,11 +866,10 @@ fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st1: i64) {
   mov(i, lo, Y_I64);
   // the lower bound only holds if the counter cannot wrap before reaching hi
   if (VLO[lo] > (0 - MAXLEN)) && (VHI[lo] <= MAXLEN) { VLO[i] = VLO[lo]; }
-  if VHI[hi] < INF {
+  if (VHI[hi] < INF) && (VHI[hi] > (1 << 63)) {
     VHI[i] = VHI[hi] - 1;
-    if (VK[lo] == 1) && ((VK[hi] == 1) && (VLO[hi] > VLO[lo])) {
-      VHI[i] = VLO[lo] + ((((VLO[hi] - 1) - VLO[lo]) / st) * st);
-    }
+    let rounds: i64 = trips(lo, hi, st);
+    if rounds > 0 { VHI[i] = VLO[lo] + ((rounds - 1) * st); }
   }
   VHS[i] = hi;
   let lh: i64 = label();
@@ -901,7 +909,10 @@ fn loopbody(np: i64, n: i64, lo: i64, hi0: i64, st1: i64) {
   if ARCHV == 2 { jump(lc); }
   REACH = 1;
   setlab(lc);
-  emit(O_ADD, Y_I64, i, i, kc(st), 0 - 1, 0);
+  // If the last step could wrap, saturate at the largest i64. It always ends the range.
+  var prev: i64 = i;
+  if (st > 1) && (VHI[hi] >= INF) { prev = ibin(O_MIN, i, kc(9223372036854775807 - st)); }
+  emit(O_ADD, Y_I64, i, prev, kc(st), 0 - 1, 0);
   if ARCHV == 2 { jump(lh); }
   else { emit(O_BRC, Y_I64, C_LT, i, hi, 0 - 1, lh); }
   emit(O_ENDL, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, lh);

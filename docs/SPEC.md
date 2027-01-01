@@ -40,7 +40,9 @@ fn main() -> i64 uses read, write {       // the entry; its result is the exit c
 }
 ```
 
-Run: `tools/ore run FILE...`; build: `tools/ore build -o OUT FILE...`; arguments go after `--`.
+Use `tools/ore run FILE...` to compile and run a program. Arguments go after `--`. The command returns
+the program's exit status and removes its temporary executable. Give `run` an explicit `-o OUT` to keep
+the executable, or use `tools/ore build -o OUT FILE...` to build it without running it.
 
 ## Declarations
 
@@ -114,6 +116,7 @@ fn double(x: i64) -> i64 { return x * 2; }
 
 - Blocks always need braces. There is no `+=`, no `++`, no `?:` and no `if` as a value.
 - Parameters and loop variables cannot be changed: copy them into a `var`.
+- A `for` loop stops when the next step would reach or pass the end, even if that step would overflow `i64`.
 - A name cannot be declared again while the first one is in scope, not even in an inner block. A local
   may have the name of a function; `name(` still calls the function.
 - Code that can never run is an error, and so is a path that ends without the promised `return`.
@@ -427,7 +430,7 @@ fn server() uses net, clock {
 | `recv(s, buf)` `send(s, data)` | some bytes; returns how many |
 | `recv_all(s, buf)` `send_all(s, data)` | until full or the end, returns how many; everything, returns 0 or the error |
 | `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
-| `save_file(path, data)` | replaces a file in one step |
+| `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory. Returns 0 or the error |
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
 
@@ -627,11 +630,18 @@ code is checked but not emitted.
   the directories that the host opened for it. No network, and one core: `parallel` blocks run item after item.
 - **`windows`**: one `.exe` that needs only the DLLs of Windows. Paths may use `/` or `\` and be long; names of devices (`con`,
   `nul`, `com1`) are not files. Text on the console is UTF-8.
-- **`arm64 macos`**: Apple Silicon. The compiler writes a position-independent Mach-O executable,
-  signs it deterministically, and imports only the libSystem functions it uses. There is no kernel permission sandbox, so
-  `locked()` is false. This first target runs computation, standard input and output, the clock and random numbers;
-  `parallel` runs its items one after another. Files, network, threads, `limit_files` and `limit_ports` are not implemented yet
-  and answer with an error. A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
+- **`arm64 macos`**: Apple Silicon. The compiler writes a position-independent Mach-O executable, signs it deterministically,
+  and imports only the libSystem functions that the permissions of `main` need. Standard input and output, files, TCP, name
+  lookup (with the name servers of `/etc/resolv.conf`), the clock and random numbers work as on Linux, with Linux's error
+  numbers; `sync` and `save_file` also wait for the drive's own buffers. What differs:
+  - `parallel` runs its items one after another, so a server answers one connection at a time.
+  - There is no kernel permission sandbox: `locked()` is false. `limit_files` and `limit_ports` answer -38: macOS has nothing
+    that does what they do.
+  - A stream used for something that `main` has no permission for, such as the size of a connection in a program without
+    `file`, answers -13; on Linux the kernel ends the program.
+  - HTTPS to any web server (`use webtls`, `https_get`, `https_request`) does not work yet: it needs the date, which only
+    Linux is asked for. Connections with a known key (`secure_to`, `https_get_pinned`) and TLS servers work.
+  A payload is part of the signed file and may have at most 8 MB. Local checks used macOS 27; CI also runs on macOS 15.
 - `limit_files` and `limit_ports` answer with an error on Windows and macOS.
 
 **Vectors.** Plain loops over arrays of numbers become vector instructions by themselves where the result stays exactly the same. A sum of

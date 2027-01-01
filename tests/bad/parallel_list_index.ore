@@ -1,0 +1,14 @@
+//! E34
+fn main() -> i64 {
+  region r {
+    let totals: list [i64]@r = new(r, list [i64]);
+    push(totals, 0);
+    parallel i in 0..4 {
+      region q {
+        let local_index: [i64]@q = new(q, [i64], 1);
+        totals[local_index[0]] = i;
+      }
+    }
+  }
+  return 0;
+}
