@@ -127,7 +127,10 @@ global UNSUP: i64;         // first line of the function that uses a global (GPU
 global REACH: i64;         // 1 if the current point can be reached
 
 fn nv(c: i64) -> i64 {
-  if NVR >= (MAXV - 2) { fail(22); }
+  if NVR >= (MAXV - 2) {
+    if CF == 4095 { toomany(LM_ROWS); }      // no function: the first value of a global
+    toomany(LM_VALUES);
+  }
   VC[NVR] = c;
   VK[NVR] = 0;
   VST[NVR] = 0;
@@ -206,12 +209,13 @@ fn lit64(r: i64) -> i64 {
   return dkc(dec2f(TV[(0 - k) - 1], TX[(0 - k) - 1], 53) ^ (1 << 63));
 }
 fn label() -> i64 {
+  if NLAB >= 60000 { toomany(LM_LABELS); }   // the size of the tables that labels index
   NLAB = NLAB + 1;
   return NLAB - 1;
 }
 fn emit(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64) {
   if NOEMIT == 0 {
-    if NI >= (MAXI - 2) { fail(22); }
+    if NI >= (MAXI - 2) { toomany(LM_INSTR); }
     IO[NI] = o;
     IT[NI] = t;
     ID[NI] = d;

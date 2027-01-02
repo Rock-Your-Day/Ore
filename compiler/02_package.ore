@@ -71,7 +71,7 @@ fn packages(end: i64) {
   while isk(K_PACKAGE) {
     P = P + 1;
     if (TK[P] != T_NAME) || (TK[P + 1] != T_INT) { fail(1); }
-    if NPK > 60 { fail(22); }
+    if NPK > 60 { toomany(LM_PACKAGES); }
     PKN[NPK] = TV[P];
     PKZ[NPK] = TV[P + 1];
     P = P + 2;
@@ -111,7 +111,8 @@ fn packages(end: i64) {
           if no(mine) { GDM[q] = 2; }
         }
         if mine {
-          if (NPQ > 8190) || (at > (MAXSRC - 200)) { P = i; fail(22); }
+          if NPQ > 8190 { P = i; toomany(LM_PKGDECL); }
+          if at > (MAXSRC - 200) { P = i; toomany(LM_PKGNAMES); }
           let n: i64 = q;
           PQK[NPQ] = g;
           PQN[NPQ] = joined(g, n, at);

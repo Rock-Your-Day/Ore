@@ -32,12 +32,12 @@ fn bodyfn(at: i64) -> i64 {
   // the function made from the block whose '{' is token 'at' in the function being compiled
   var i: i64 = 0;
   while i < NF { if (FPAR[i] == (CF + 1)) && (FTK[i] == at) { return i; } i = i + 1; }
-  if NF > 4080 { fail(22); }
+  if NF > 4080 { toomany(LM_FUNCS); }
   NF = NF + 1;
   return i;
 }
 fn capture(n: i64, k: i64, t: i64) -> i64 {
-  if NCP > 32700 { fail(22); }
+  if NCP > 32700 { toomany(LM_CAPTURES); }
   CPN[NCP] = n; CPK[NCP] = k; CPT[NCP] = t;
   CPO[NCP] = 0 - 1; CPV[NCP] = 0; CPR[NCP] = 0; CPS[NCP] = 0;
   CPL[NCP] = 0 - INF; CPH[NCP] = INF;
@@ -127,7 +127,7 @@ fn s_parallel() {
   var off: i64 = 0;
   var ns: i64 = 0;
   while isk(K_SPLIT) {
-    if ns > 15 { fail(22); }
+    if ns > 15 { toomany(LM_SPLITS); }
     P = P + 1;
     let n: i64 = name();
     eat(':'); eat('[');
@@ -222,14 +222,14 @@ fn s_parallel() {
               if (VC[r] == 0) && (VM[r] != 1) { CPL[q] = VLO[r]; CPH[q] = VHI[r]; }
               if leafty(t, j) == Y_LEN { CPL[q] = 0; if CPH[q] > MAXLEN { CPH[q] = MAXLEN; } }
             }
-            if off > 3900 { P = line; fail(22); }
+            if off > 3900 { P = line; toomany(LM_COPIES); }
             j = j + 1;
           }
           apartall(t, LR[l], LS[l], ns);
         }
       }
     }
-    if off > 3900 { P = line; fail(22); }
+    if off > 3900 { P = line; toomany(LM_COPIES); }
     l = l + 1;
   }
   P = body;

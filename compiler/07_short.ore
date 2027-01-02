@@ -73,7 +73,7 @@ fn fillup(n0: i64) {
 fn relax(start: i64, call0: i64) {
   // writes the function that began at start again; its calls began with number call0
   let end: i64 = CN0;
-  if (end - start) > 3999990 { fail(22); }
+  if (end - start) > 3999990 { toomany(LM_CODE); }
   shorten();
   var i: i64 = start;
   while i < end { COPY[i - start] = CODE[i]; i = i + 1; }

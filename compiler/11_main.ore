@@ -33,8 +33,8 @@ fn layout() {
   if OSV == 1 { STACK = 1114112; }          // 1 MB, and 64 KB for the stack of faults at its top
   if OSV == 4 { BEND = align(BBASE + BSSN, 16384); }
   else { BEND = align(BBASE + BSSN, 4096) + STACK; }
-  if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { P = NT - 1; fail(22); }
-  if OSV == 4 { PBASE = align(BEND, 16384); if align(PAYN, 16384) > 8000000 { P = NT - 1; fail(22); } }
+  if (OSV == 1) && ((ARCHV == 0) && (BEND > 2000000000)) { toomanyplain(LM_IMAGE); }
+  if OSV == 4 { PBASE = align(BEND, 16384); if align(PAYN, 16384) > 8000000 { toomanyplain(LM_MACPAYLOAD); } }
   else { PBASE = align(BEND, 4096); }
   if OSV == 3 { IDATA = PBASE; PBASE = IDATA + IDSIZE; }
   // the large ones come last, so that most addresses fit into an instruction
@@ -128,14 +128,14 @@ fn main() -> i64 uses read, write {
   var n: i64 = 0;
   while n < KWLEN { SRC[n] = KW[n]; n = n + 1; }
   n = mac_source();
-  if n > (MAXSRC - 16) { failat(22, 0, 0, 1); }
+  if n > (MAXSRC - 16) { toomanyplain(LM_SOURCE); }
   DN = 64;                 // AMX tile configuration lives at the start of the data segment
   DATA[0] = 1;
   var i: i64 = 0;
   while i < 8 { DATA[16 + (2 * i)] = 64; DATA[48 + i] = 16; i = i + 1; }
   FNAME[0] = KWLEN - 6;
   lex(0, KWLEN);
-  if NN != NKW { failat(22, 0, 0, 1); }
+  if NN != NKW { toomanyplain(LM_BUG); }
   NT = 0;
   LINE = 1;
   lex(KWLEN, n);

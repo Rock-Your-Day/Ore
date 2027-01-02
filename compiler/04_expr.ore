@@ -1265,7 +1265,7 @@ fn substall(f: i64, t: i64) -> i64 {
   return mkty(k, e, r, YN[t]);
 }
 fn pusharg() {
-  if CSP > 4000 { fail(22); }
+  if CSP > 4000 { toomany(LM_ARGS); }
   CST[CSP] = ET;
   CSR[CSP] = ER;
   CSS[CSP] = ES;
@@ -1517,7 +1517,7 @@ fn frame(first: i64, base: i64, n: i64) {
   IGB = NTG;
   IGC = n;
   NTG = NTG + n;
-  if NTG > 16000 { fail(22); }
+  if NTG > 16000 { toomany(LM_TYPEARGS); }
   var i: i64 = 0;
   while i < n {
     TGT[IGB + i] = 0 - 1;
@@ -1608,7 +1608,7 @@ fn canon(t: i64) -> i64 {
     while (i < IRC) && (IRG[i] != r) { i = i + 1; }
     if i == IRC {
       // one that the signature does not name becomes an additional parameter
-      if IRC >= MAXP { fail(22); }
+      if IRC >= MAXP { toomany(LM_SIGREGIONS); }
       IRG[i] = r;
       IRC = IRC + 1;
     }
@@ -1660,7 +1660,7 @@ fn instantiate(f: i64, first: i64, base: i64, at: i64) -> i64 {
     }
     g = FNX[g] - 1;
   }
-  if NF > 4080 { fail(22); }
+  if NF > 4080 { toomany(LM_FUNCS); }
   g = NF;
   NF = NF + 1;
   FNX[g] = FNX[f];
@@ -1677,7 +1677,7 @@ fn instantiate(f: i64, first: i64, base: i64, at: i64) -> i64 {
   FTB[g] = NTG;
   FTC[g] = IGC;
   NTG = NTG + (2 * IGC);
-  if NTG > 16000 { fail(22); }
+  if NTG > 16000 { toomany(LM_TYPEARGS); }
   i = 0;
   while i < IGC {
     let c: i64 = TGT[IGB + i];

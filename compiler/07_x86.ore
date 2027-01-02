@@ -102,7 +102,7 @@ fn vprefix(ps: i64, l: i64, reg: i64, v: i64, x: i64, b: i64, big: bool) {
 // The same instructions as they were before VEX, for processors without AVX: the result takes the place of an operand.
 fn legacy(ps: i64, opc: i64, reg: i64, x: i64, b: i64) {
   let pp: i64 = ps & 3;
-  if (ps >> 4) != 1 { fail(22); }
+  if (ps >> 4) != 1 { toomany(LM_BUG); }
   if pp == 1 { e1(102); } else if pp == 2 { e1(243); } else if pp == 3 { e1(242); }
   var r: i64 = ((hi(reg) * 4) + (x * 2)) + b;
   if ((opc == 42) || (opc == 44)) || ((opc == 110) || (opc == 126)) { r = r + (ps & 8); }
@@ -521,7 +521,7 @@ fn trapto(kind: i64, line: i64, f: i64) -> i64 {
   return NLAB - 1;
 }
 fn callto(f: i64) {
-  if NCX > 59990 { fail(22); }
+  if NCX > 59990 { toomanyplain(LM_CALLS); }
   e1(232);
   CXS[NCX] = CN0;
   CXF[NCX] = f;
@@ -562,7 +562,7 @@ fn x_float(i: i64) {
   }
   else if o == O_SQRT { let a: i64 = rf(IA[i], 1); if (c == 1) || (c == 3) { vr(ps, l, 81, q, a, a); } else { vr(ps, l, 81, q, 0, a); } }
   else if (o == O_FMA) && (VLV == 4) {
-    if (c != 1) && (c != 2) { fail(22); }
+    if (c != 1) && (c != 2) { toomany(LM_BUG); }
     fmovr(0, rf(IA[i], 0), c); fmovr(1, rf(IB[i], 1), c); fmovr(2, rf(IC[i], 2), c);
     callto(0 - 2);
     fmovr(q, 0, c);
@@ -1203,7 +1203,7 @@ fn x_ins(i: i64, f: i64) {
   else if o == O_FADR {
     let q: i64 = rd(d, 0);
     e1(72 + (hi(q) * 4)); e1(141); e1(5 + ((q & 7) * 8));       // lea q, [rip + distance]
-    if NCX > 59990 { fail(22); }
+    if NCX > 59990 { toomanyplain(LM_CALLS); }
     CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
     e4(0);
     done(d, q);
@@ -1242,7 +1242,7 @@ fn x_fn(f: i64) {
   FRAME = SPB + (NSPILL * 8);
   var r: i64 = 0;
   while r < 16 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
-  if FRAME > 65000 { P = FTK[f]; fail(22); }
+  if FRAME > 65000 { P = FTK[f]; toomany(LM_FRAME64); }
   if (FRAME > 0) && (FRAME < 128) { opr(1, 0, 131, 5, 4); e1(FRAME); }
   else if FRAME > 0 { opr(1, 0, 129, 5, 4); e4(FRAME); }
   if OSV == 1 {

@@ -93,8 +93,8 @@ fn group(i0: i64) {
     }
     return;
   }
-  if o == O_PARAM { i = 0; while i < i0 { if IO[i] != O_NOP { fail(22); } i = i + 1; } }
-  else { i = i0 - 1; while IO[i] == O_NOP { i = i - 1; } if (IO[i] != O_CALL) && (IO[i] != O_CALLI) { fail(22); } }
+  if o == O_PARAM { i = 0; while i < i0 { if IO[i] != O_NOP { toomany(LM_BUG); } i = i + 1; } }
+  else { i = i0 - 1; while IO[i] == O_NOP { i = i - 1; } if (IO[i] != O_CALL) && (IO[i] != O_CALLI) { toomany(LM_BUG); } }
   i = i0;
   while i < z {
     if (IO[i] == o) && (IK[i] < REGARGS) {

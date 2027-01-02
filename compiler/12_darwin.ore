@@ -81,9 +81,23 @@ fn mac_bind(n: i64) {
 }
 fn mac_pad_sph(a: i64) { while SBN < a { sb(0); } }
 
+// the words of tools/ore, which makes this check for the other systems
+global MPAY: [u8: 57] = "the program declares a payload of | bytes but was given |";
+fn mac_badpayload() {
+  MN = 0;
+  var p: i64 = 0;
+  while MPAY[p] != '|' { mput(MPAY[p]); p = p + 1; }
+  mint(PAYN);
+  p = p + 1;
+  while MPAY[p] != '|' { mput(MPAY[p]); p = p + 1; }
+  mint(MAC_PAYLOAD_N);
+  mput(10);
+  log(sub(MB, 0, MN));
+  exit(1);
+}
 fn mac_prepare(clen: i64, dlen: i64) {
   MAC_CLEN = clen; MAC_DLEN = dlen;
-  if MAC_PAYLOAD_N != PAYN { P = NT - 1; fail(22); }
+  if MAC_PAYLOAD_N != PAYN { mac_badpayload(); }
   MAC_RO = align(LITN, MAC_PAGE);
   MAC_DATA_OFF = MAC_HDR + clen;
   MAC_PAYLOAD_OFF = MAC_DATA_OFF + dlen;
@@ -104,7 +118,7 @@ fn mac_prepare(clen: i64, dlen: i64) {
     var r: i64 = 0;
     while r < MAC_NREL {
       let at: i64 = MAC_REL[r] - MAC_RO;
-      if at < 0 { P = NT - 1; fail(22); }
+      if at < 0 { toomanyplain(LM_BUG); }
       sb(32 | 3); mac_uleb(at);             // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, __DATA
       sb(80 | 1);                           // REBASE_OPCODE_DO_REBASE_IMM_TIMES, one pointer
       r = r + 1;
@@ -137,7 +151,7 @@ fn mac_prepare(clen: i64, dlen: i64) {
   MAC_SIG_AT = SBN;
   MAC_CODELIMIT = MAC_LINK_OFF + MAC_SIG_AT;
   MAC_NPAGES = (MAC_CODELIMIT + (MAC_PAGE - 1)) / MAC_PAGE;
-  if MAC_NPAGES > 2048 { P = NT - 1; fail(22); }
+  if MAC_NPAGES > 2048 { toomanyplain(LM_MACSIZE); }
   MAC_SIG_LEN = 56 + (156 + (MAC_NPAGES * 32));
   MAC_LINK_SIZE = MAC_SIG_AT + align(MAC_SIG_LEN, 16);
   MAC_NCMDS = 14;
@@ -149,7 +163,7 @@ fn mac_prepare(clen: i64, dlen: i64) {
   // A first signature; mac_tail writes it again with the payload's hashes filled in.
   SBN = MAC_SIG_AT;
   mac_signature();
-  if SBN != (MAC_SIG_AT + MAC_SIG_LEN) { P = NT - 1; fail(22); }
+  if SBN != (MAC_SIG_AT + MAC_SIG_LEN) { toomanyplain(LM_BUG); }
 }
 
 fn mac_hash_region(start: i64, n: i64, src: i64, srclen: i64) {
@@ -462,30 +476,31 @@ fn mac_source() -> i64 uses read {
       else if MAC_HEADER[n] == 10 { more = 0; }
       else { n = n + 1; }
     }
-    if n >= 64 { failat(22, 0, 0, 1); }
+    if n >= 64 { toomanyplain(LM_BUG); }
     var i: i64 = 12; var src: i64 = 0; var digits: i64 = 0;
     while (i < n) && (MAC_HEADER[i] >= '0') && (MAC_HEADER[i] <= '9') {
-      if digits >= 8 { failat(22, 0, 0, 1); }
+      if digits >= 8 { toomanyplain(LM_BUG); }
       src = (src * 10) + (MAC_HEADER[i] - '0'); i = i + 1; digits = digits + 1;
     }
-    if (i >= n) || (MAC_HEADER[i] != ' ') || (digits == 0) { failat(22, 0, 0, 1); }
+    if (i >= n) || (MAC_HEADER[i] != ' ') || (digits == 0) { toomanyplain(LM_BUG); }
     i = i + 1; digits = 0;
     while (i < n) && (MAC_HEADER[i] >= '0') && (MAC_HEADER[i] <= '9') {
-      if digits >= 8 { failat(22, 0, 0, 1); }
+      if digits >= 8 { toomanyplain(LM_BUG); }
       MAC_PAYLOAD_N = (MAC_PAYLOAD_N * 10) + (MAC_HEADER[i] - '0'); i = i + 1; digits = digits + 1;
     }
-    if (i != n) || (digits == 0) { failat(22, 0, 0, 1); }
-    if ((KWLEN + src) > (MAXSRC - 16)) || (align(MAC_PAYLOAD_N, MAC_PAGE) > 8000000) { failat(22, 0, 0, 1); }
+    if (i != n) || (digits == 0) { toomanyplain(LM_BUG); }
+    if (KWLEN + src) > (MAXSRC - 16) { toomanyplain(LM_SOURCE); }
+    if align(MAC_PAYLOAD_N, MAC_PAGE) > 8000000 { toomanyplain(LM_MACPAYLOAD); }
     var got: i64 = 0;
     while got < src {
       let g: i64 = read(0, sub(SRC, KWLEN + got, src - got));
-      if g <= 0 { failat(22, 0, 0, 1); }
+      if g <= 0 { toomanyplain(LM_BUG); }
       got = got + g;
     }
     got = 0;
     while got < MAC_PAYLOAD_N {
       let g: i64 = read(0, sub(MAC_PAYLOAD, got, MAC_PAYLOAD_N - got));
-      if g <= 0 { failat(22, 0, 0, 1); }
+      if g <= 0 { toomanyplain(LM_BUG); }
       got = got + g;
     }
     return KWLEN + src;
@@ -508,7 +523,7 @@ fn mac_magic_ok() -> bool {
 }
 
 fn mac_reloc(at: i64) {
-  if MAC_NREL >= 65536 { P = NT - 1; fail(22); }
+  if MAC_NREL >= 65536 { toomanyplain(LM_MACRELOC); }
   MAC_REL[MAC_NREL] = at;
   MAC_NREL = MAC_NREL + 1;
 }

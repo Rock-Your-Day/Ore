@@ -136,7 +136,7 @@ fn wa_test(i: i64) {
 }
 fn wa_call(f: i64) {
   // the number of the function is filled in at the end, always in 5 bytes
-  if NCX > 59990 { fail(22); }
+  if NCX > 59990 { toomanyplain(LM_CALLS); }
   e1(16);
   CXS[NCX] = CN0; CXF[NCX] = f; NCX = NCX + 1;
   e1(128); e1(128); e1(128); e1(128); e1(0);
@@ -158,7 +158,7 @@ fn wa_sig(f: i64) {
     var j: i64 = 0;
     while j < leaves(t) {
       let y: i64 = valty(leafty(t, j));
-      if NSGP > 250 { fail(22); }
+      if NSGP > 250 { toomany(LM_WASMARGS); }
       SGP[NSGP] = wa_ty(cls(y));
       SGS[NSGP] = slot;
       NSGP = NSGP + 1;
@@ -169,7 +169,7 @@ fn wa_sig(f: i64) {
   }
   i = 0;
   while i < leaves(FRT[f]) {
-    if NSGR > 250 { fail(22); }
+    if NSGR > 250 { toomany(LM_WASMRESULTS); }
     SGR[NSGR] = wa_ty(cls(valty(leafty(FRT[f], i)))); NSGR = NSGR + 1; i = i + 1;
   }
 }
@@ -201,7 +201,7 @@ fn wa_plan() {
   NLH = 0;
   i = 0;
   while i < NI {
-    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { if WLZ[IK[i]] >= 0 { if NLH > 8190 { fail(22); } LPH[NLH] = IK[i]; NLH = NLH + 1; } }
+    if (IO[i] == O_LABEL) || (IO[i] == O_LOOP) { if WLZ[IK[i]] >= 0 { if NLH > 8190 { toomany(LM_WASMENDS); } LPH[NLH] = IK[i]; NLH = NLH + 1; } }
     i = i + 1;
   }
   var more: bool = 1 == 1;
@@ -246,7 +246,7 @@ fn wa_plan() {
             j = j - 1;
           }
         }
-        if NBL > 59990 { fail(22); }
+        if NBL > 59990 { toomany(LM_WASMBLOCKS); }
         BLS[NBL] = s; BLL[NBL] = l; NBL = NBL + 1;
       }
     }
@@ -266,13 +266,13 @@ fn wa_plan() {
 }
 fn wa_open(kind: i64, l: i64, end: i64) {
   e1(kind); e1(64);
-  if NCT > 59990 { fail(22); }
+  if NCT > 59990 { toomany(LM_WASMBLOCKS); }
   CTL[NCT] = l; CTE[NCT] = end; NCT = NCT + 1;
 }
 fn wa_depth(l: i64) -> i64 {
   var k: i64 = NCT - 1;
   while k >= 0 { if CTL[k] == l { return (NCT - 1) - k; } k = k - 1; }
-  fail(22);
+  toomany(LM_BUG);
   return 0;
 }
 fn wa_at(i: i64) {
@@ -497,7 +497,7 @@ fn wa_vx(i: i64) {
     wa_get(b);
     if k == X_ADD { wa_v(206); } else if k == X_SUB { wa_v(209); } else if k == X_MUL { wa_v(213); }
     else if k == X_AND { wa_v(78); } else if k == X_OR { wa_v(80); } else if k == X_XOR { wa_v(81); }
-    else { fail(22); }
+    else { toomany(LM_BUG); }
   }
   wa_set(d);
 }
@@ -517,7 +517,7 @@ fn wa_results(i0: i64) {
 }
 fn wa_host(n: i64, p: i64, d: i64) {
   // calls host function n with arguments of 64 bits in memory at p
-  if (VK[n] == 0) || (VLO[n] >= HOSTN) { fail(22); }
+  if (VK[n] == 0) || (VLO[n] >= HOSTN) { toomany(LM_BUG); }
   WHU[VLO[n]] = 1;
   var at: i64 = 0;
   var k: i64 = VLO[n];
@@ -639,7 +639,7 @@ fn wa_ins(i: i64) {
     }
     wa_host(n, p, d);
   }
-  else { fail(22); }
+  else { toomany(LM_BUG); }
 }
 fn wa_seen(v: i64) {
   if v < 0 { return; }
@@ -657,7 +657,14 @@ fn wa_fn(f: i64) {
   i = 0;
   while i < 4 { WLN[i] = 0; i = i + 1; }
   i = 0;
-  while i < NI { if IO[i] != O_NOP { wa_seen(IA[i]); wa_seen(IB[i]); wa_seen(IC[i]); if hasd(IO[i]) { wa_seen(ID[i]); } } i = i + 1; }
+  while i < NI {
+    if IO[i] != O_NOP {
+      wa_seen(IA[i]); wa_seen(IC[i]);
+      if IO[i] != O_LOOP { wa_seen(IB[i]); }             // of a loop this is a label, and no value
+      if hasd(IO[i]) { wa_seen(ID[i]); }
+    }
+    i = i + 1;
+  }
   wa_plan();
   wa_sig(f);
   WNP = NSGP;
@@ -729,7 +736,7 @@ fn wa_fmav() {
   e1(11);
   wa_patch5(size, CN0 - (size + 5));
 }
-fn sb(v: i64) { if SBN > 2999990 { fail(22); } SPH[SBN] = v & 255; SBN = SBN + 1; }
+fn sb(v: i64) { if SBN > 2999990 { toomanyplain(LM_TABLE); } SPH[SBN] = v & 255; SBN = SBN + 1; }
 fn sbu(v0: i64) { var v: i64 = v0; while v > 127 { sb((v & 127) | 128); v = v >> 7; } sb(v); }
 fn sbs(v0: i64) { var v: i64 = v0; while (v > 63) || (v < (0 - 64)) { sb((v & 127) | 128); v = v >> 7; } sb(v & 127); }
 fn section(id: i64, more: i64) uses write {
@@ -837,7 +844,7 @@ fn wa_module() uses write {
   sb(1); sb(112); sb(0); sbu(NF + 1);
   section(4, 0);
   let pages: i64 = ((BEND + PAYN) + 131071) / 65536;
-  if pages > 65536 { P = NT - 1; fail(22); }
+  if pages > 65536 { toomanyplain(LM_WASMMEM); }
   sb(1); sb(0); sbu(pages);
   section(5, 0);
   sb(2);
