@@ -190,6 +190,7 @@ Whole programs in [examples/](examples/README.md). The bigger ones are folders o
 
 | Program | What it does |
 |---|---|
+| [board](examples/board/README.md) | a kanban board in the browser: a web page and the JSON API behind it, from one program |
 | [query](examples/query/README.md) | SQL on CSV files, on every core: joins, groups and sorting over 5 million rows (213 MB) in 0.9 seconds |
 | [store](examples/store/README.md) | a database for keys and values with a web API. What it confirmed is there after a crash |
 | [search](examples/search/README.md) | full-text search over text and Markdown, as a command, a web page and JSON |

@@ -6,6 +6,7 @@ Each is a folder with a few numbered files and a README that explains them.
 
 | Program | What it does | What it shows | Tested by |
 |---|---|---|---|
+| [board](board/README.md) | a kanban board: a web page and the web API behind it | a page and its API from one program, edits that cannot overwrite each other unseen, what keeps other web sites out | `tests/apps/board.py`, with random changes against Python and while it is being killed |
 | [query](query/README.md) | SQL on CSV files: `where`, `join`, `group by`, `order by` and more | a parser and planner; work on large data on every core | `tests/apps/query.py`, against SQLite |
 | [store](store/README.md) | a database for keys and values with a web API | files that survive a crash at any byte, checksums, changes that happen as a whole or not at all | `tests/apps/store.py`, with crashes and damaged files |
 | [search](search/README.md) | full-text search over text and Markdown, as a command, a web page and JSON | an index that all cores read at once; text in many scripts; a web page that is safe with any content | `tests/apps/search.py`, against the same search in Python |

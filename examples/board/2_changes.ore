@@ -1,0 +1,123 @@
+// board, part 2: what can be done to the board. Each change takes the board and what the caller sent, and either makes
+// the change or says why not, with the status of the answer. Nothing is changed when the answer is no.
+struct No { status: i64, why: [u8]@static }
+fn fine() -> No { return No(0, ""); }
+// A field that holds a text: what was sent, 'otherwise' if it was not, None if it is something else.
+fn sent[r, n](j: Json@r, name: [u8]@n, otherwise: [u8]@r) -> Option[[u8]@r]@r {
+  match field(j, name) { Text(t) { return Option.Some(t); } Null { return Option.Some(otherwise); } else { return Option.None; } }
+}
+// The card 'old' with the fields that were sent, checked.
+fn fill(r: region, j: Json@r, old: Card@r, out: list [Card@r]@r) -> No {
+  var c: Card@r = old;
+  match sent(j, "title", old.title) { Some(t) { c.title = trim(t); } None { return No(400, "title must be a text"); } }
+  match sent(j, "text", old.text) { Some(t) { c.text = t; } None { return No(400, "text must be a text"); } }
+  match sent(j, "due", old.due) { Some(t) { c.due = t; } None { return No(400, "due must be a text"); } }
+  match sent(j, "label", old.label) { Some(t) { c.label = t; } None { return No(400, "label must be a text"); } }
+  if !good_title(c.title) { return No(400, "a card needs a title of at most 200 bytes, on one line"); }
+  if !good_text(c.text) { return No(400, "the details can have at most 4000 bytes, and no control characters"); }
+  if !good_due(c.due) { return No(400, "due is a day such as 2027-01-31, or empty"); }
+  if !good_label(c.label) { return No(400, "a label is red, amber, green, blue, purple or empty"); }
+  push(out, c);
+  return fine();
+}
+fn stamp(r: region) -> [u8]@r uses clock {
+  let l: list [u8]@r = new(r, list [u8]);
+  add_date(l, now());
+  return flat(l);
+}
+fn create_card(r: region, b: Board@r, j: Json@r) -> No uses clock {
+  let column: i64 = whole(field(j, "column"));
+  if column_at(b, column) < 0 { return No(400, "there is no such column"); }
+  if len(b.cards) >= CARDS_LIMIT { return No(413, "the board is full: it holds 500 cards"); }
+  let moment: [u8]@r = stamp(r);
+  let filled: list [Card@r]@r = new(r, list [Card@r]);
+  let no: No = fill(r, j, Card(b.n[NEXT], column, 1, "", "", "", "", moment, moment), filled);
+  if no.status != 0 { return no; }
+  push(b.cards, filled[0]);
+  b.n[NEXT] = b.n[NEXT] + 1;
+  return fine();
+}
+// An edit says which version of the card it was made from, so that nobody overwrites what they have not seen.
+fn edit_card(r: region, b: Board@r, i: i64, j: Json@r) -> No uses clock {
+  let seen: i64 = whole(field(j, "version"));
+  if seen < 0 { return No(400, "say which version of the card you change"); }
+  if seen != b.cards[i].version { return No(409, "somebody else changed this card in the meantime"); }
+  let filled: list [Card@r]@r = new(r, list [Card@r]);
+  let no: No = fill(r, j, b.cards[i], filled);
+  if no.status != 0 { return no; }
+  var c: Card@r = filled[0];
+  c.version = c.version + 1;
+  c.updated = stamp(r);
+  b.cards[i] = c;
+  return fine();
+}
+// What "before" says: 0 for the end, the number of a card or column, or -1 for something else.
+fn before_in[r](j: Json@r) -> i64 {
+  match field(j, "before") { Null { return 0; } else { } }
+  let n: i64 = whole(field(j, "before"));
+  if n < 1 { return -1; }
+  return n;
+}
+// Puts card i into a column, before another card or at the end. A move takes nothing away that somebody else wrote, so
+// it needs no version.
+fn move_card[r](b: Board@r, i: i64, j: Json@r) -> No {
+  let column: i64 = whole(field(j, "column"));
+  if column_at(b, column) < 0 { return No(400, "there is no such column"); }
+  let before: i64 = before_in(j);
+  if before < 0 { return No(400, "before is the number of a card, or left out"); }
+  if before > 0 {
+    let k: i64 = card_at(b, before);
+    if k < 0 { return No(409, "the card to put it before is gone"); }
+    if b.cards[k].column != column { return No(409, "the card to put it before is in another column now"); }
+  }
+  if before == b.cards[i].id { b.cards[i].column = column; return fine(); }
+  var c: Card@r = take_out(b.cards, i);
+  c.column = column;
+  var at: i64 = len(b.cards);
+  if before > 0 { at = card_at(b, before); }
+  put_in(b.cards, at, c);
+  return fine();
+}
+fn name_in(r: region, j: Json@r, out: list [[u8]@r]@r) -> No {
+  match sent(j, "name", "") {
+    Some(t) {
+      if !good_name(trim(t)) { return No(400, "a column needs a name of at most 40 bytes, on one line"); }
+      push(out, trim(t));
+      return fine();
+    }
+    None { return No(400, "name must be a text"); }
+  }
+}
+fn create_column(r: region, b: Board@r, j: Json@r) -> No {
+  if len(b.columns) >= COLUMNS_LIMIT { return No(413, "the board is full: it holds 12 columns"); }
+  let name: list [[u8]@r]@r = new(r, list [[u8]@r]);
+  let no: No = name_in(r, j, name);
+  if no.status != 0 { return no; }
+  push(b.columns, Column(b.n[NEXT], name[0]));
+  b.n[NEXT] = b.n[NEXT] + 1;
+  return fine();
+}
+fn rename_column(r: region, b: Board@r, i: i64, j: Json@r) -> No {
+  let name: list [[u8]@r]@r = new(r, list [[u8]@r]);
+  let no: No = name_in(r, j, name);
+  if no.status != 0 { return no; }
+  b.columns[i].name = name[0];
+  return fine();
+}
+fn move_column[r](b: Board@r, i: i64, j: Json@r) -> No {
+  let before: i64 = before_in(j);
+  if before < 0 { return No(400, "before is the number of a column, or left out"); }
+  if before == b.columns[i].id { return fine(); }
+  if (before > 0) && (column_at(b, before) < 0) { return No(409, "the column to put it before is gone"); }
+  let c: Column@r = take_out(b.columns, i);
+  var at: i64 = len(b.columns);
+  if before > 0 { at = column_at(b, before); }
+  put_in(b.columns, at, c);
+  return fine();
+}
+fn delete_column[r](b: Board@r, i: i64) -> No {
+  if len(b.columns) == 1 { return No(409, "a board needs one column"); }
+  for k in 0..len(b.cards) { if b.cards[k].column == b.columns[i].id { return No(409, "move or delete the cards of the column first"); } }
+  let _: Column@r = take_out(b.columns, i);
+  return fine();
+}

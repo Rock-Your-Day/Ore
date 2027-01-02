@@ -1,0 +1,82 @@
+// board, part 4: a kanban board as a web site with a web API. Reads the files of the page, checks the board, gives up
+// all rights but those it needs, and then answers one connection after another, so two changes never overlap.
+//   tools/ore build -o board examples/board/*.ore
+//   ./board 8080 data examples/board/web         then open http://127.0.0.1:8080/
+use io, net, text, http, lock;
+const PAGE_LIMIT: i64 = 1048576;
+fn kind_of[n](name: [u8]@n) -> [u8]@static {
+  if ends(name, ".html") { return "text/html; charset=utf-8"; }
+  if ends(name, ".css") { return "text/css; charset=utf-8"; }
+  if ends(name, ".js") { return "text/javascript; charset=utf-8"; }
+  if ends(name, ".svg") { return "image/svg+xml"; }
+  return "";
+}
+// The files of the web directory that a browser can use, read into memory.
+fn pages_in[p](r: region, dir: [u8]@p) -> [Page@r]@r uses file {
+  let pages: list [Page@r]@r = new(r, list [Page@r]);
+  let found: Dir@r = list_dir(r, dir);
+  for i in 0..len(found.entries) {
+    let name: [u8]@r = found.entries[i].name;
+    let kind: [u8]@static = kind_of(name);
+    if (len(kind) == 0) || (found.entries[i].kind != FileKind.File) { continue; }
+    let path: list [u8]@r = new(r, list [u8]);
+    append(path, dir); push(path, '/'); append(path, name);
+    let f: own stream = open_read(flat(path));
+    borrow s: stream@q = f {
+      let size: i64 = file_size(s);
+      if (size >= 0) && (size <= PAGE_LIMIT) {
+        let body: [u8]@r = new(r, [u8], size);
+        if recv_all(s, body) == size { push(pages, Page(name, kind, body)); }
+      }
+    }
+    drop(f);
+  }
+  return flat(pages);
+}
+fn has_page[r](pages: [Page@r]@r, name: [u8]@static) -> bool {
+  for i in 0..len(pages) { if equal(pages[i].name, name) { return true; } }
+  return false;
+}
+// A browser keeps connections open: one that is idle is given up as soon as others wait.
+fn serve[s, a](door: stream@s, app: App@a) uses net, file, clock {
+  while true {
+    let c: own stream = accept(door, 5000);
+    borrow p: stream@q = c {
+      serve_requests(p, 65536, 5, app, answer);
+      let _: i64 = finish(p, 200);
+    }
+    drop(c);
+  }
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    if arg_count() != 4 { log("usage: board PORT DATA_DIRECTORY WEB_DIRECTORY\n"); return 2; }
+    let port: i64 = int_or(arg(r, 1), -1);
+    if (port < 0) || (port > 65535) { log("bad port\n"); return 2; }
+    let dir: [u8]@r = arg(r, 2);
+    let made: i64 = make_dir(dir);
+    if (made != 0) && (made != -17) { log("cannot make the data directory: error "); log_int(made); log("\n"); return 1; }
+    let pages: [Page@r]@r = pages_in(r, arg(r, 3));
+    if !has_page(pages, "index.html") { log("there is no index.html in the web directory\n"); return 2; }
+    let path: list [u8]@r = new(r, list [u8]);
+    append(path, dir); append(path, "/board.json");
+    var good: bool = false;
+    region q { good = load(q, flat(path)).good; }
+    if !good { log("this is not a board, so nothing is changed: "); log(flat(path)); log("\n"); return 1; }
+    let l: own stream = listen(ip(127, 0, 0, 1), port);
+    var bad: i64 = 0;
+    borrow door: stream@b = l {
+      bad = stream_error(door);
+      if bad == 0 {
+        // from here on only files below the data directory can be opened, and no connection made or other port used
+        if limit_files(dir, dir) != 0 { log("note: this system cannot limit the program to the data directory\n"); }
+        let _: i64 = limit_ports("", "");
+        print("board on http://127.0.0.1:"); print_int(local_port(door)); print("/\n");
+        serve(door, App(flat(path), local_port(door), pages));
+      }
+    }
+    drop(l);
+    log("cannot listen: error "); log_int(bad); log("\n");
+    return 1;
+  }
+}
