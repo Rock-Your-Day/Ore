@@ -257,12 +257,12 @@ const HTTP_TRUNCATED: i64 = 0 - 10004;
 const HTTP_INVALID: i64 = 0 - 10005;
 struct HttpResponse@r { error: i64, status: i64, head: [u8]@r, body: [u8]@r }
 struct HttpMeta { error: i64, head_end: i64, body_from: i64, body_len: i64, chunked: bool, status: i64 }
-// One field line, without its line end: a token, a colon, and a value without control characters.
+// RFC 9110 section 5.5 allows bytes 128 to 255 in values. Of the ASCII controls, only tab is allowed.
 fn http_field_ok[l](l: [u8]@l) -> bool {
   let c: i64 = find_byte(l, ':', 0);
   if c < 1 { return false; }
   for i in 0..c { if !http_token_char(l[i]) { return false; } }
-  for i in (c + 1)..len(l) { if ((l[i] < 32) && (l[i] != '\t')) || (l[i] > 126) { return false; } }
+  for i in (c + 1)..len(l) { if ((l[i] < 32) && (l[i] != '\t')) || (l[i] == 127) { return false; } }
   return true;
 }
 fn http_token_char(c: i64) -> bool {

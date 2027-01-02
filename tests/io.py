@@ -339,6 +339,20 @@ def target(t):
         seen.clear(); th = threading.Thread(target=take, args=([reply],)); th.start()
         c, o = run(send, method, "127.0.0.1", str(port), path, headers, body); th.join()
         return (c, o), seen[0] if seen else ([], b"")
+    # A filename may contain UTF-8 or a single Latin-1 byte. The field value needs no decoding.
+    def with_field(line):
+        got, _ = exchange(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n" + line + b"\r\n\r\nok", "GET", "/")
+        return got
+    for encoding in ("utf-8", "latin-1"):
+        got = with_field('Content-Disposition: attachment; filename="caf\u00e9.txt"'.encode(encoding))
+        ok(got == (0, "0 200 2\nok"), f"{t}: {encoding} filename in a response header", got)
+    got = with_field(b"X-Bytes: a\t" + bytes(range(128, 256)))
+    ok(got == (0, "0 200 2\nok"), f"{t}: tab and bytes 128 to 255 in a field value", got)
+    for line in (b"X: a\x00b", b"X: a\x1fb", b"X: a\x7fb", b"X-\x80: a", b"X-\xff: a"):
+        got = with_field(line)
+        ok(got == (0, "-10001 0 0\n"), f"{t}: bad response header {line!r} refused", got)
+    got, _ = exchange(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Trailer: \x80\xff\r\n\r\n", "GET", "/")
+    ok(got == (0, "0 200 2\nok"), f"{t}: high bytes in a trailer value", got)
     done = b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok"
     got, (head, body) = exchange(done, "POST", "/items", "Content-Type: application/json\r\nAuthorization: Bearer abc.def\r\n", '{"n":1}')
     ok(got == (0, "0 201 2\nok") and head[0] == b"POST /items HTTP/1.1" and body == b'{"n":1}'
