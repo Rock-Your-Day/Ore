@@ -84,12 +84,14 @@ def secret(a, chance=True):
     v = subprocess.Popen((q + END + f" -m 256 -smp 4 -drive file={t}/pem,format=raw,if=none,id=d0,readonly=on -device virtio-blk-device,drive=d0" + NET.format(f",hostfwd=tcp:127.0.0.1:{p}-:443") + f" -kernel {t}/echo-{a}").split() + ["-append", IP + "443 /dev/vda 0.0.0.0"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, 9))
     x = ssl.create_default_context(cafile=t + "/crt"); up = random.Random(a).randbytes(3000000)
     try:
-        v.stdout.readline(); raw = socket.create_connection(("127.0.0.1", p), 20)
+        said = v.stdout.readline(); check(f"{a} {'with' if chance else 'without'} random numbers starts", said.startswith(b"port "), said)
+        if not said.startswith(b"port "): return
+        raw = socket.create_connection(("127.0.0.1", p), 20)
         try:
             with x.wrap_socket(raw, server_hostname="localhost") as c:
                 t0 = time.time(); d = exchange(c, b"POST /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)
             check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), f"{len(d)} bytes, then the end after {time.time() - t0:.2f} s")
-        except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError) and v.poll() is None, repr(e))
+        except OSError as e: time.sleep(.5); check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError) and v.poll() is None, repr(e))       # and goes on
     finally: v.kill(); v.wait()
 subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "30", "-keyout", t + "/key", "-out", t + "/crt"], check=True, capture_output=True)
 open(t + "/pem", "wb").write(open(t + "/key", "rb").read() + open(t + "/crt", "rb").read())
@@ -101,5 +103,5 @@ with cf.ThreadPoolExecutor(4) as ex:
 if "x86" in which:
     with cf.ThreadPoolExecutor(3) as ex: list(ex.map(lambda n: paused("x86", n), range(24)))
 for a in which: a == "old" or secret(a); secret(a, False); idle(a)          # the old one has no generator
-if "arm" in which: idle("arm", "-M gic-version=3")
+if "arm" in which: idle("arm", "-M gic-version=3"); idle("arm", "-cpu neoverse-n1")          # the second has no generator, like most
 print(f"{checks} checks, {bad} failures"); sys.exit(bad > 0)
