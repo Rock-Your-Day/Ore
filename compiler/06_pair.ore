@@ -275,7 +275,7 @@ fn first0(i: i64) {
 fn makeit(i: i64) {
   // puts i into the new list, after all it needs
   if PMD[i] == 1 { return; }
-  if PMD[i] == 2 { fail(22); }                 // two that need each other: 'together' does not allow it
+  if PMD[i] == 2 { toomany(LM_BUG); }                 // two that need each other: 'together' does not allow it
   let g: i64 = PWG[i];
   if g < 0 {
     PMD[i] = 2;

@@ -68,7 +68,7 @@ fn slotfor(v: i64) {
   var s: i64 = 0;
   var k: i64 = 0;
   while k < n {
-    if (s + n) > 8190 { fail(22); }
+    if (s + n) > 8190 { toomany(LM_SPILLS); }
     if (s + k) >= NSPILL { SEND[NSPILL] = 0 - 1; NSPILL = NSPILL + 1; }
     if SEND[s + k] < VS0[v] { k = k + 1; } else { s = (s + k) + 1; k = 0; }
   }
@@ -144,7 +144,7 @@ fn allocate() {
     else if o == O_ENDL {
       d = d - 1;
       if d < 6 { w = w / 8; }
-      if LPN > 4090 { fail(22); }
+      if LPN > 4090 { toomany(LM_LOOPS); }
       LPA[LPN] = LSTK[d];
       LPZ[LPN] = i;
       LPN = LPN + 1;

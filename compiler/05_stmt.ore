@@ -18,7 +18,7 @@ global DBASE: i64;         // address of the data segment
 
 fn save() -> i64 {
   let s: i64 = SNN;
-  if (SNN + NL) > 65000 { fail(22); }
+  if (SNN + NL) > 65000 { toomany(LM_OPEN); }
   var i: i64 = 0;
   while i < NL { SNP[SNN + i] = LV[i]; i = i + 1; }
   SNN = SNN + NL;
@@ -274,7 +274,7 @@ global MS_PARAM: [i64: 65536];
 global MS_V: [i64: 65536];
 global MS_LAB: [i64: 65536];
 fn mpush() {
-  if MD >= MDMAX { fail(22); }
+  if MD >= MDMAX { toomany(LM_BUG); }
   let o: i64 = MD * 4096;
   MS_N[MD] = MA_N;
   MS_END[MD] = MA_END;
@@ -599,7 +599,7 @@ fn s_match() {
 fn seen(v: i64, base: i64) {
   var i: i64 = base;
   while i < NARM { if ARM[i] == v { P = P - 1; fail(3); } i = i + 1; }
-  if NARM > 4090 { fail(22); }
+  if NARM > 4090 { toomany(LM_MATCH); }
   ARM[NARM] = v;
   NARM = NARM + 1;
 }
@@ -692,7 +692,7 @@ fn arms_linear(t: i64, r: i64, tag: i64, base: i64) {
   SNN = s0;
 }
 fn pushloop(lc: i64, lb: i64) {
-  if NLP > 250 { fail(22); }
+  if NLP > 250 { toomany(LM_NESTLOOPS); }
   LPC[NLP] = lc;
   LPB[NLP] = lb;
   LPR[NLP] = NRG;
@@ -763,11 +763,13 @@ fn s_for() {
       // checked once as a loop, then written out
       let ni: i64 = NI;
       let nv_: i64 = NVR;
+      let nl_: i64 = NLAB;
       UNO = UNO + 1;
       loopbody(np, n, lo, hi, st);
       UNO = UNO - 1;
       NI = ni;
       NVR = nv_;
+      NLAB = nl_;                  // or loops inside one another use up the labels, by the square of their number
       P = m;
       written(np, n, VLO[lo], times, st);
       return;
@@ -780,11 +782,13 @@ fn s_for() {
       let m: i64 = P;
       let ni: i64 = NI;
       let nv_: i64 = NVR;
+      let nl_: i64 = NLAB;
       UNO = UNO + 1;
       loopbody(np, n, lo, hi, st);
       UNO = UNO - 1;
       NI = ni;
       NVR = nv_;
+      NLAB = nl_;
       P = m;
       UNK = k;
     }
@@ -931,7 +935,7 @@ fn s_region() {
   bind(n, Y_REGION, h, NREG, 0);
   P = e;
   NREG = NREG + 1;
-  if NRG > 250 { fail(22); }
+  if NRG > 250 { toomany(LM_NESTREGIONS); }
   RGH[NRG] = h;
   NRG = NRG + 1;
   block();
@@ -1283,7 +1287,7 @@ fn d_global() {
     if YK[t] == Y_LIST { P = p; fail(36); }
     if isst(t) { if SVO[YE[t]] == 1 { P = p; fail(36); } }
   }
-  if NV > 4090 { fail(22); }
+  if NV > 4090 { toomany(LM_GLOBALS); }
   var e: i64 = t;
   var sz: i64 = esize(t);
   if YK[t] == Y_TENSOR { e = YE[t]; sz = count(t) * esize(e); }
@@ -1304,7 +1308,7 @@ fn d_global() {
       DN = align(DN, 64);
       VS[NV] = 1;
       VA[NV] = DN;
-      if (DN + sz) > 7900000 { fail(22); }
+      if (DN + sz) > 7900000 { toomany(LM_DATA); }
       if YK[t] != Y_TENSOR { expr(); putval(t, VA[NV]); }
       else if is(T_STR) && (e == Y_U8) {
         // copy the literal, padded with zeros
@@ -1347,7 +1351,7 @@ fn d_struct(enum0: bool) {
       eat(':');
       eatk(K_TYPE);
       SGC[s] = SGC[s] + 1;
-      if SGC[s] > 2 { fail(22); }
+      if SGC[s] > 2 { toomany(LM_TYPEPARAMS); }
       comma(']');
     }
     if SGC[s] == 0 { fail(1); }
@@ -1358,7 +1362,7 @@ fn d_struct(enum0: bool) {
     SVF[s] = NVN;
     eat('{');
     while no(is('}')) {
-      if NVN > 4090 { fail(22); }
+      if NVN > 4090 { toomany(LM_CASES); }
       VNM[NVN] = anyname();
       NVN = NVN + 1;
       if is('(') { skip('(', ')'); }
@@ -1375,7 +1379,7 @@ fn d_struct(enum0: bool) {
 fn addregion(n: i64) -> i64 {
   var i: i64 = 0;
   while i < FRN[CF] { if FRM[(CF * MAXP) + i] == n { P = P - 1; fail(3); } i = i + 1; }
-  if i >= MAXP { fail(22); }
+  if i >= MAXP { toomany(LM_REGIONPARAMS); }
   FRM[(CF * MAXP) + i] = n;
   FRN[CF] = i + 1;
   return FRB[CF] + i;
@@ -1406,7 +1410,11 @@ fn template() {
     P = P + 1;
     while no(is(']')) {
       let n: i64 = name();
-      if is(':') { P = P + 1; eatk(K_TYPE); TGN[NTG] = n; NTG = NTG + 1; FTC[f] = FTC[f] + 1; }
+      if is(':') {
+        P = P + 1; eatk(K_TYPE);
+        if NTG >= 16000 { toomany(LM_TYPEARGS); }
+        TGN[NTG] = n; NTG = NTG + 1; FTC[f] = FTC[f] + 1;
+      }
       else { let _: i64 = addregion(n); }
       comma(']');
     }
@@ -1415,7 +1423,7 @@ fn template() {
   eat('(');
   var i: i64 = 0;
   while no(is(')')) {
-    if i >= MAXP { fail(22); }
+    if i >= MAXP { toomany(LM_PARAMS); }
     let k: i64 = (f * MAXP) + i;
     FPM[k] = name();
     eat(':');
@@ -1438,7 +1446,7 @@ fn template() {
 }
 fn d_fn(kern: i64) {
   let n: i64 = gl(name());
-  if NF > 4090 { fail(22); }
+  if NF > 4090 { toomany(LM_DECLFUNCS); }
   declare(n, G_FN, NF);
   CF = NF;
   FNM[CF] = n;
@@ -1467,7 +1475,7 @@ fn signature(kern: bool) {
   eat('(');
   i = 0;
   while no(is(')')) {
-    if i >= MAXP { fail(22); }
+    if i >= MAXP { toomany(LM_PARAMS); }
     let k: i64 = (CF * MAXP) + i;
     FPM[k] = name();
     eat(':');

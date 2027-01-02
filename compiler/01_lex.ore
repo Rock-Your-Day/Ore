@@ -31,6 +31,94 @@ const T_STR: i64 = 4;
 
 global MSG: [u8: 4096] = "|unexpected token|unknown name|name already defined|type mismatch|expected a constant|cannot assign: not a 'var'|region is not in scope|owned value already moved|owned value is borrowed|owned value must be consumed before this point (move, drop or share it)|branches disagree about which owned values were consumed|permission missing from 'uses' list|only allowed inside a raw block|value is not indexable; borrow it first|no such field|wrong number of arguments|unreachable code|missing return|index is always out of bounds|condition must be bool|mixed operators need parentheses|compiler limit exceeded|bad character|number out of range or with more than 32 digits|call result must be used; bind it with let|break or continue outside a loop|read-only value|main or runtime function missing|not supported on this target|loop step must be a positive constant|division by constant zero|owned values must be bound with let|function returns nothing|shared with other cores: not allowed in a parallel block|not every case is covered; add the missing cases or else|a list cannot be stored in memory, only in variables and in structs that are never stored|u8, i8 and i32 exist only in memory; use i64|a type cannot contain itself; use a view [T]@r or an index|reserved word; choose another name|only memory that holds nothing but numbers can be viewed as bytes|these cannot be compared; use equal(a, b) for text and match for enums|type parameter not known from the arguments; write name[type](...)|expected the name of a function|the package is not allowed to do this|";
 
+// E22 says what there is too much of and how much is allowed. The n-th LM_ constant names the n-th '|'-separated
+// piece of LIMITS. docs/SPEC.md lists those that a program can reach, and tests/limits.py checks the list.
+const LM_NAMES: i64 = 0;
+const LM_TOKENS: i64 = 1;
+const LM_SOURCE: i64 = 2;
+const LM_PKGNAMES: i64 = 3;
+const LM_PACKAGES: i64 = 4;
+const LM_PKGDECL: i64 = 5;
+const LM_TYPES: i64 = 6;
+const LM_PARTS: i64 = 7;
+const LM_SCOPE: i64 = 8;
+const LM_TYPEARGS: i64 = 9;
+const LM_STRUCTS: i64 = 10;
+const LM_LEAVES: i64 = 11;
+const LM_CASES: i64 = 12;
+const LM_ENUMCASES: i64 = 13;
+const LM_CASEVALS: i64 = 14;
+const LM_CASEPARTS: i64 = 15;
+const LM_ENUMVALS: i64 = 16;
+const LM_FIELDS: i64 = 17;
+const LM_ELEMENTS: i64 = 18;
+const LM_DIMS: i64 = 19;
+const LM_VALUES: i64 = 20;
+const LM_INSTR: i64 = 21;
+const LM_EFFECTS: i64 = 22;
+const LM_PASSED: i64 = 23;
+const LM_ARGS: i64 = 24;
+const LM_SIGREGIONS: i64 = 25;
+const LM_FUNCS: i64 = 26;
+const LM_DECLFUNCS: i64 = 27;
+const LM_CAPTURES: i64 = 28;
+const LM_SPLITS: i64 = 29;
+const LM_COPIES: i64 = 30;
+const LM_OPEN: i64 = 31;
+const LM_MATCH: i64 = 32;
+const LM_NESTLOOPS: i64 = 33;
+const LM_NESTREGIONS: i64 = 34;
+const LM_GLOBALS: i64 = 35;
+const LM_DATA: i64 = 36;
+const LM_TYPEPARAMS: i64 = 37;
+const LM_REGIONPARAMS: i64 = 38;
+const LM_PARAMS: i64 = 39;
+const LM_SPILLS: i64 = 40;
+const LM_LOOPS: i64 = 41;
+const LM_LABELS: i64 = 42;
+const LM_CODE: i64 = 43;
+const LM_CALLS: i64 = 44;
+const LM_BRANCHES: i64 = 45;
+const LM_FRAME64: i64 = 46;
+const LM_FRAME32: i64 = 47;
+const LM_NEAR: i64 = 48;
+const LM_ADDRESS: i64 = 49;
+const LM_ADRP: i64 = 50;
+const LM_WASMARGS: i64 = 51;
+const LM_WASMRESULTS: i64 = 52;
+const LM_WASMENDS: i64 = 53;
+const LM_WASMBLOCKS: i64 = 54;
+const LM_TABLE: i64 = 55;
+const LM_WASMMEM: i64 = 56;
+const LM_GPUCODE: i64 = 57;
+const LM_GPUCONST: i64 = 58;
+const LM_GPUIFS: i64 = 59;
+const LM_GPURESULTS: i64 = 60;
+const LM_GPUARGS: i64 = 61;
+const LM_IMAGE: i64 = 62;
+const LM_WINIMAGE: i64 = 63;
+const LM_MACPAYLOAD: i64 = 64;
+const LM_MACSIZE: i64 = 65;
+const LM_MACRELOC: i64 = 66;
+const LM_ROWS: i64 = 67;
+const LM_BUG: i64 = 68;
+global LIM: i64;
+global LIMITS: [u8: 8192] = "|more than 16,384 different names, with those of the libraries|more than 599,996 words and signs in the source, with the libraries; move large tables into a file given with -p|more than 3,999,984 bytes of source, with the libraries; move large tables into a file given with -p|more than 3,999,800 bytes of source and of names that packages declare|more than 60 packages|more than 8,191 declarations in packages|more than 59,990 different types|more than 199,000 parts of struct values in one function; split the function|more than 2,040 names in scope at once; split the function|more than 16,000 type arguments of generic types and functions|more than 1,021 structs and enums, with those of the libraries and each use of a generic one with other types|more than 16,381 values in all structs and enums, counting those of a struct inside a struct|more than 4,091 cases in all enums|more than 251 cases in one enum|more than 8,181 values in all enum cases|more than 16,384 parts of values in all enum cases|more than 250 different values in one enum; let its cases use the same types|more than 8,181 fields in all structs|more than 1,099,511,627,776 elements in one array|more than 4 dimensions; use fewer and calculate the index|more than 39,998 values in one function; split the function|more than 59,998 instructions in one function, with the functions written into it; split the function|more than 59,990 calls in a program with parallel blocks|more than 199,900 regions handed over in calls, in a program with parallel blocks|more than 4,001 arguments of calls inside one another; bind some with let|more than 16 regions in the parameters of one function|more than 4,081 functions, with the libraries, parallel blocks and each use of a generic one with other types|more than 4,091 functions, with those of the libraries|more than 32,701 outside names and parts of their values used by parallel blocks|more than 16 split clauses on one parallel block; put what belongs together into one slice of structs|more than 3,900 bytes of outside values in one parallel block; put them into an array and use a view of it|more than 65,000 variables to keep track of in open blocks; split the function|more than 4,091 values in one match and the matches around it; use a table|more than 251 loops inside one another; move the inner ones into a function|more than 251 regions inside one another; move the inner ones into a function|more than 4,091 globals, with those of the libraries|more than 7,900,000 bytes of globals with a value at the start; fill them in code instead|more than 2 type parameters of a struct or enum|more than 16 regions of one function|more than 16 parameters; pass a struct|more than 8,190 values kept in memory at once in one function; split the function|more than 4,091 loops in one function; split the function|more than 60,000 places to jump to in one function; split the function|more than 3,999,990 bytes of code in one function; split the function|more than 59,991 calls in the program|more than 59,991 branches in one function; split the function|more than 65,000 bytes for the values of one function; split the function|more than 32,000 bytes for the values of one function; split the function|more than 1 MB of code between a jump and where it goes; split the function|more than 1,048,576 bytes of code between a parallel block and the code that starts it, on ARM64|more than 4 GB between the code and a global|more than 251 values in the parameters of one function on WebAssembly; pass a slice|more than 251 values in one result on WebAssembly; write them into a slice|more than 8,191 loops that end together in one function on WebAssembly; split the function|more than 59,991 blocks in one function on WebAssembly; split the function|more than 2,999,991 bytes in a table of the program file|more than 4,294,901,760 bytes of globals and payload on WebAssembly|more than 999,992 bytes in one section of GPU code|more than 8,191 constants in a GPU program; read them from a slice|more than 251 'if' blocks open at once in a kernel|more than 32 values in one result in a GPU program; write them into a slice|more than 64 values in the parameters of one function in a GPU program; pass a slice|more than 2,000,000,000 bytes of code and globals on bare x86-64; take the memory from a region|more than 2,130,706,432 bytes of code, globals and payload on Windows|more than 7,995,392 bytes of payload on macOS; read the file while the program runs|more than 33,554,432 bytes of program and payload on macOS|more than 65,536 addresses in global values on macOS|more than 39,997 values in one table; fill it in code, or take it from a file given with -p|this is a mistake in the compiler, not in your program; please report it|";
+fn toomany(k: i64) { LIM = k; fail(22); }
+fn toomanyat(k: i64, ln: i64, pos: i64, n: i64) { LIM = k; failat(22, ln, pos, n); }
+fn saylimit() {
+  mput(':'); mput(' ');
+  var p: i64 = 0;
+  var k: i64 = 0;
+  while k <= LIM { if LIMITS[p] == '|' { k = k + 1; } p = p + 1; }
+  while LIMITS[p] != '|' { mput(LIMITS[p]); p = p + 1; }
+}
+// for a limit of the whole program, where no line can be named
+fn toomanyplain(k: i64) {
+  LIM = k; MN = 0; mput('E'); mint(22); mput(' '); mstr(21); saylimit(); mput(10);
+  log(sub(MB, 0, MN));
+  exit(1);
+}
 fn no(b: bool) -> bool { return b == (1 == 0); }
 fn mput(c: i64) {
   if MN < 4000 { MB[MN] = c; MN = MN + 1; }
@@ -64,6 +152,7 @@ fn failat(code: i64, ln: i64, pos: i64, n: i64) {
   var i: i64 = 0;
   while (i < n) && (i < 60) { mput(SRC[pos + i]); i = i + 1; }
   mput(39);
+  if code == 22 { saylimit(); }
   if NT > 0 { detail(code); }
   mput(10);
   log(sub(MB, 0, MN));
@@ -88,7 +177,7 @@ fn intern(p: i64, n: i64) -> i64 {
     }
     h = (h + 1) % 32768;
   }
-  if NN >= MAXNAME { failat(22, LINE, p, n); }
+  if NN >= MAXNAME { toomanyat(LM_NAMES, LINE, p, n); }
   NOFF[NN] = p;
   NLEN[NN] = n;
   HT[h] = NN + 1;
@@ -183,7 +272,7 @@ fn dec2f(m: i64, packed: i64, n: i64) -> i64 {
 }
 
 fn tok(k: i64, v: i64, pos: i64) {
-  if NT >= (MAXTOK - 4) { failat(22, LINE, pos, 1); }
+  if NT >= (MAXTOK - 4) { toomanyat(LM_TOKENS, LINE, pos, 1); }
   TK[NT] = k;
   TV[NT] = v;
   TX[NT] = 0;

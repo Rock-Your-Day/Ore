@@ -771,9 +771,89 @@ Devices are used through virtio-mmio, version 2; for QEMU's `microvm` and `virt`
 
 ## Limits
 
-16 parameters, 4 dimensions, 2 types per generic struct, 250 cases per enum. All memory of a program comes from a heap of
-`-H BYTES` (default 256 MB, taken from the system only as it is used); more stops the program. A block that is given
-back can be used again by its core, one of 64 KB or more by every core.
+All memory of a program comes from a heap of `-H BYTES` (default 256 MB, taken from the system only as it is used);
+more stops the program. A block that is given back can be used again by its core, one of 64 KB or more by every core.
+
+The compiler has fixed limits. A program that passes one is not built: error 22 says of what there is too much and how
+much is allowed, and where it helps, what to do: `E22 compiler limit exceeded near 'a16': more than 16 parameters; pass
+a struct`. `tests/limits.py` builds a program on each side of every row.
+
+In one declaration or statement:
+
+| More than | Of |
+|---:|---|
+| 16 | parameters |
+| 16 | regions of one function |
+| 16 | regions in the parameters of one function |
+| 2 | type parameters of a struct or enum |
+| 251 | cases in one enum |
+| 250 | different values in one enum |
+| 4 | dimensions |
+| 1,099,511,627,776 | elements in one array |
+| 16 | split clauses on one parallel block |
+| 39,997 | values in one table |
+| 3,900 | bytes of outside values in one parallel block |
+
+In one function. Small functions that the compiler writes into it count too; splitting a large function helps:
+
+| More than | Of |
+|---:|---|
+| 39,998 | values in one function |
+| 59,998 | instructions in one function |
+| 2,040 | names in scope at once |
+| 4,091 | loops in one function |
+| 251 | loops inside one another |
+| 251 | regions inside one another |
+| 4,091 | values in one match and the matches around it |
+| 65,000 | variables to keep track of in open blocks |
+| 4,001 | arguments of calls inside one another |
+| 65,000 | bytes for the values of one function |
+| 32,000 | bytes for the values of one function on ARM64 and RISC-V |
+| 8,190 | values kept in memory at once in one function |
+| 60,000 | places to jump to in one function |
+| 199,000 | parts of struct values in one function |
+
+In the whole program, with the libraries it uses:
+
+| More than | Of |
+|---:|---|
+| 16,384 | different names |
+| 599,996 | words and signs in the source |
+| 3,999,984 | bytes of source |
+| 7,900,000 | bytes of globals with a value at the start |
+| 4,091 | functions, with those of the libraries |
+| 4,081 | functions, with the libraries, parallel blocks |
+| 4,091 | globals |
+| 1,021 | structs and enums |
+| 8,181 | fields in all structs |
+| 16,381 | values in all structs and enums |
+| 4,091 | cases in all enums |
+| 8,181 | values in all enum cases |
+| 16,384 | parts of values in all enum cases |
+| 59,990 | different types |
+| 16,000 | type arguments of generic types and functions |
+| 60 | packages |
+| 8,191 | declarations in packages |
+| 32,701 | outside names and parts of their values used by parallel blocks |
+| 59,990 | calls in a program with parallel blocks |
+| 199,900 | regions handed over in calls |
+| 59,991 | calls in the program |
+
+Of one target:
+
+| More than | Of |
+|---:|---|
+| 251 | values in the parameters of one function on WebAssembly |
+| 251 | values in one result on WebAssembly |
+| 4,294,901,760 | bytes of globals and payload on WebAssembly |
+| 8,191 | constants in a GPU program |
+| 32 | values in one result in a GPU program |
+| 64 | values in the parameters of one function in a GPU program |
+| 2,000,000,000 | bytes of code and globals on bare x86-64 |
+| 2,130,706,432 | bytes of code, globals and payload on Windows |
+| 7,995,392 | bytes of payload on macOS |
+| 65,536 | addresses in global values on macOS |
+| 1,048,576 | bytes of code between a parallel block and the code that starts it, on ARM64 |
 
 ## Unchecked code
 

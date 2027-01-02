@@ -33,7 +33,7 @@ global RNM: [i64: 40000];  // its name in the copy of a loop test, or -1
 
 fn jput(o: i64, t: i64, d: i64, a: i64, b: i64, c: i64, k: i64, like: i64) {
   // appends an instruction; its line and function are those of instruction 'like'
-  if NJ >= (MAXI - 2) { fail(22); }
+  if NJ >= (MAXI - 2) { toomany(LM_INSTR); }
   JO[NJ] = o; JT[NJ] = t; JD[NJ] = d; JA[NJ] = a; JB[NJ] = b; JC[NJ] = c; JK[NJ] = k;
   JL[NJ] = IL[like]; JF[NJ] = IF[like];
   NJ = NJ + 1;
@@ -67,7 +67,8 @@ fn loops() {
   while i < NI {
     let o: i64 = IO[i];
     if o == O_LOOP {
-      if (NOL > 4090) || (d > 250) { fail(22); }
+      if NOL > 4090 { toomany(LM_LOOPS); }
+      if d > 250 { toomany(LM_NESTLOOPS); }
       OLA[NOL] = i; OLP[NOL] = 0 - 1; OLC[NOL] = 0; OLR[NOL] = 0; OLG[NOL] = 0; OLH[NOL] = 0 - 1;
       if d > 0 { OLP[NOL] = LSTK[d - 1]; }
       LSTK[d] = NOL;
@@ -169,7 +170,7 @@ fn leaving() {
     }
     else { jcopy(i); }
     if (IO[i] == O_ENDL) && (NCD > 0) {
-      if OLI[i] < 0 { fail(22); }
+      if OLI[i] < 0 { toomany(LM_BUG); }
       if OLP[OLI[i]] < 0 {
         let over: i64 = label();
         jput(O_BR, 0, 0 - 1, 0 - 1, 0 - 1, 0 - 1, over, i);
@@ -694,7 +695,7 @@ fn loopends() -> bool {
   var i: i64 = 0;
   var more: bool = 1 == 0;
   while i < NI {
-    if IO[i] == O_LOOP { if d >= 1024 { fail(22); } LOPEN[d] = i; LANY[d] = 0; d = d + 1; }
+    if IO[i] == O_LOOP { if d >= 1024 { toomany(LM_NESTLOOPS); } LOPEN[d] = i; LANY[d] = 0; d = d + 1; }
     if d > 0 { if LSEEN[i] == 1 { LANY[d - 1] = 1; } }
     if IO[i] == O_ENDL {
       d = d - 1;

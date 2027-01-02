@@ -105,7 +105,7 @@ fn r_jump(l: i64) { r_fix(l, 0 - 1); e4(111); }
 fn r_jcc(f3: i64, x: i64, y: i64, l: i64) {
   let n: i64 = NBR;
   NBR = NBR + 1;
-  if n > 59990 { fail(22); }
+  if n > 59990 { toomany(LM_BRANCHES); }
   if AGAIN == 0 { BFAR[n] = 0; }
   if BFAR[n] == 1 { r_s(99, f3 ^ 1, x, y, 8); r_jump(l); return; }
   r_fix(l, n);
@@ -136,7 +136,7 @@ fn r_fset(c: i64, d: i64, a: i64, b: i64) -> i64 {
 }
 fn r_call(f: i64) {
   // auipc x1, then jalr; see r_patch
-  if NCX > 59990 { fail(22); }
+  if NCX > 59990 { toomanyplain(LM_CALLS); }
   CXS[NCX] = CN0;
   CXF[NCX] = f;
   NCX = NCX + 1;
@@ -432,7 +432,7 @@ fn r_ins(i: i64) {
   else if o == O_CALLI { let x: i64 = r_ri(a, R0); r_i(103, 0, 1, x, 0); }
   else if o == O_FADR {
     if q < 0 { q = R2; }
-    if NCX > 59990 { fail(22); }
+    if NCX > 59990 { toomanyplain(LM_CALLS); }
     CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
     r_r(23, 0, 0, q, 0, 0); r_i(19, 0, q, q, 0);                  // auipc, addi
     r_done(d, q);
@@ -450,7 +450,7 @@ fn r_ins(i: i64) {
     r_call(0 - 1);
     if VLOC[d] >= 0 { if VLOC[d] < 100 { r_mv(VLOC[d], R2); } r_done(d, R2); }
   }
-  else { fail(22); }
+  else { toomany(LM_BUG); }
 }
 fn r_body(f: i64) {
   FAD[f] = CN0;
@@ -489,7 +489,7 @@ fn r_fn(f: i64) {
   var r: i64 = 0;
   while r < 32 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
   FRAME = align(FRAME, 16);
-  if FRAME > 32000 { fail(22); }
+  if FRAME > 32000 { P = FTK[f]; toomany(LM_FRAME32); }
   // again until every branch reaches its place
   let start: i64 = CN0;
   let calls: i64 = NCX;
@@ -503,7 +503,7 @@ fn r_fn(f: i64) {
     while j < NFX {
       let w: i64 = LAB[FXL[j]] - FXS[j];
       if (FXB[j] >= 0) && ((w > 4090) || (w < (0 - 4090))) { BFAR[FXB[j]] = 1; open = 1 == 1; }
-      if (w > 1048570) || (w < (0 - 1048570)) { fail(22); }
+      if (w > 1048570) || (w < (0 - 1048570)) { P = FTK[f]; toomany(LM_NEAR); }
       j = j + 1;
     }
     AGAIN = AGAIN + 1;

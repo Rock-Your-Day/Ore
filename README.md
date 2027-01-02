@@ -453,6 +453,7 @@ collections, models and programs from outside: `tests/nightly.py` runs every nig
 | `tests/elsewhere.py`, `tests/macos.py` | programs on a real ARM machine, a real Windows machine and a real Mac |
 | `tests/release.py`, `tests/install.py` | the packages to download, and `install.sh` with them on Linux x86-64, Linux ARM64 and a Mac: installing, updating, and releases that are damaged or do not run |
 | `tests/errors.py` | thousands of damaged programs: the compiler must answer with an error, not fail itself |
+| `tests/limits.py` | a program within and one past every limit that the specification lists: the first builds, the second is told what there is too much of |
 | `tests/fuzz.py 1000`, `tests/fuzz_types.py` | random programs, compared with Python's answer; add `spirv` for the GPU backend |
 | `tests/fuzz_loops.py`, `tests/fuzz_rounds.py`, `tests/fuzz_nests.py`, `tests/fuzz_pairs.py`, `tests/fuzz_bytes.py`, `tests/fuzz_match.py` | random programs of the shapes the optimizer changes (vector loops, hashes and parsers, matrix products, simulations, bytes, `match`), compared with a compiler without it |
 | `tests/floats.py`, `tests/literals.py`, `tests/math64.py` | numbers and texts against Python |

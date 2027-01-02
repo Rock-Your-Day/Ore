@@ -49,6 +49,8 @@ one backend: `07_x86` (+ `07_short`, `08_*`), `09_arm`, `09_riscv`, `09_wasm`, `
 - `ARCHV` 0 x86-64, 1 arm64, 2 spirv, 3 riscv64, 4 wasm. `OSV` 0 Linux, 1 bare, 2 WASI, 3 Windows. `VLV` lanes of a vector. In Ore programs: `ARCH`, `OS`, `VL`.
 - New keywords and built-in names go into `tools/gen_names.py`; run it, it writes `00_names.ore`. `08_bare.ore` comes from `tools/gen_boot.py`.
 - A new instruction or built-in has to work in **every** backend, and needs a program in `tests/ok` and a line in the specification.
+- Every table has a fixed size. Before one can overflow, call `toomany(LM_...)` (`01_lex.ore`); if a program can reach it,
+  add a row under Limits in `docs/SPEC.md` and a program in `tests/limits.py`.
 
 ### The compiler's own source is written in a small part of Ore
 
@@ -100,7 +102,7 @@ is saved, and stops commits and pushes to `main` (`.kiro/scripts/guard_main.py`)
 | byte vectorization | `tests/fuzz_bytes.py 200 SEED`, `tests/bytes.py` |
 | `match` | `tests/fuzz_match.py 2000 SEED` |
 | `lib/date.ore` | `tests/floats.py` |
-| types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py` |
+| types, statements, messages | `tests/errors.py`, `tests/docs.py`, `tests/literals.py`, `tests/packages.py`, `tests/limits.py` |
 | files, network, runtime | `tests/io.py`, `tests/deadlines.py`, `tests/lock.py`, `tests/wasm.py`, `tests/windows.py`, `tests/bare/machine.py`, `tests/net/lossy.py x86 all`, the same with `arm` |
 | encryption | `tests/tls/*.py`; `tests/nightly.py crypto tls` fetches the collections and runs them |
 | models | `lm/check_grad.py`, `lm/check_infer.py`, `llm/check_*.py` |

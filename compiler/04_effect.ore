@@ -39,7 +39,8 @@ fn reached(g: i64) {
 fn fxcall(f: i64) {
   var i: i64 = 0;
   if PASS == 1 {
-    if (NEF >= 59990) || (NEM >= 199900) { fail(22); }
+    if NEF >= 59990 { toomany(LM_EFFECTS); }
+    if NEM >= 199900 { toomany(LM_PASSED); }
     EFC[NEF] = CF;
     EFF[NEF] = f;
     EFB[NEF] = NEM;

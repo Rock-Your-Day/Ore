@@ -182,7 +182,7 @@ fn mkty(k: i64, e: i64, r: i64, n: i64) -> i64 {
     }
     i = YH[i] - 1;
   }
-  if NY >= 59990 { fail(22); }
+  if NY >= 59990 { toomany(LM_TYPES); }
   YK[NY] = k;
   YE[NY] = e;
   YR[NY] = r;
@@ -256,7 +256,7 @@ fn part(t: i64, r: i64, s: i64, j: i64) -> i64 {
   return s;
 }
 fn agnew(n: i64) -> i64 {
-  if (NAG + n) > 199000 { fail(22); }
+  if (NAG + n) > 199000 { toomany(LM_PARTS); }
   NAG = NAG + n;
   return NAG - n;
 }
@@ -375,7 +375,7 @@ fn bind(n: i64, t: i64, r: i64, s: i64, m: i64) {
   if n != K_UNDER {
     if local(n) >= 0 { P = P - 1; fail(3); }
   }
-  if NL >= 2040 { fail(22); }
+  if NL >= 2040 { toomany(LM_SCOPE); }
   LN[NL] = n;
   LT[NL] = t;
   LR[NL] = r;
@@ -466,7 +466,7 @@ fn instance(s: i64, a0: i64, b0: i64, r: i64) -> i64 {
   SGT[i] = s + 1;
   STB[i] = NTG;
   STC[i] = SGC[s];
-  if NTG > 16000 { fail(22); }
+  if NTG > 16000 { toomany(LM_TYPEARGS); }
   TGT[NTG] = a;
   TGT[NTG + 1] = b;
   P = STK[s];
@@ -489,7 +489,7 @@ fn instance(s: i64, a0: i64, b0: i64, r: i64) -> i64 {
   return i;
 }
 fn newstruct(n: i64) -> i64 {
-  if NS > 1020 { fail(22); }
+  if NS > 1020 { toomany(LM_STRUCTS); }
   SNM[NS] = n;
   SFB[NS] = NFD; SFN[NS] = 0; SSZ[NS] = 0; SRG[NS] = 0 - 1; SLF[NS] = NLF; SLN[NS] = 0;
   SVF[NS] = 0 - 1; SVN[NS] = 0; SVO[NS] = 0; SGC[NS] = 0; SGT[NS] = 0; STK[NS] = P;
@@ -508,7 +508,7 @@ fn sregion(s: i64) {
   }
 }
 fn addleaf(y: i64, off: i64) {
-  if NLF > 16380 { fail(22); }
+  if NLF > 16380 { toomany(LM_LEAVES); }
   LFT[NLF] = y;
   LFO[NLF] = off;
   NLF = NLF + 1;
@@ -554,7 +554,8 @@ fn members(s: i64, enum0: bool) {
     while i < NVN { if VNM[i] == f { fail(3); } i = i + 1; }
     P = P + 1;
     if enum0 {
-      if (NVN > 4090) || ((NVN - SVF[s]) > 250) { fail(22); }
+      if NVN > 4090 { toomany(LM_CASES); }
+      if (NVN - SVF[s]) > 250 { toomany(LM_ENUMCASES); }
       VNM[NVN] = f;
       VFB[NVN] = NVP;
       VFN[NVN] = 0;
@@ -562,7 +563,8 @@ fn members(s: i64, enum0: bool) {
         P = P + 1;
         while no(is(')')) {
           let t: i64 = field(s);
-          if (NVP > 8180) || (NVX > 16300) { fail(22); }
+          if NVP > 8180 { toomany(LM_CASEVALS); }
+          if (NVX + leaves(t)) > 16384 { toomany(LM_CASEPARTS); }     // one value has many parts: all must fit
           VPT[NVP] = t;
           VPB[NVP] = NVX;
           var j: i64 = 0;
@@ -572,7 +574,7 @@ fn members(s: i64, enum0: bool) {
             var k: i64 = 1;
             while (k < (NLF - SLF[s])) && ((LFT[SLF[s] + k] != y) || (EUS[k] == NVN)) { k = k + 1; }
             if k == (NLF - SLF[s]) {
-              if k > 250 { fail(22); }
+              if k > 250 { toomany(LM_ENUMVALS); }
               if esize(y) > al { al = esize(y); }
               off = align(off, esize(y));
               addleaf(y, off);
@@ -594,7 +596,7 @@ fn members(s: i64, enum0: bool) {
     else {
       eat(':');
       let t: i64 = field(s);
-      if NFD > 8180 { fail(22); }
+      if NFD > 8180 { toomany(LM_FIELDS); }
       if alignof(t) > al { al = alignof(t); }
       off = align(off, alignof(t));
       FDN[NFD] = f;
@@ -662,13 +664,13 @@ fn ptype(mode: i64) -> i64 {
         let v: i64 = cexpr();
         if v < 1 { P = P - 1; fail(5); }
         // the element count must not overflow: 2^40 is the limit for any array
-        if (v > 1099511627776) || (all > (1099511627776 / v)) { P = P - 1; fail(22); }
+        if (v > 1099511627776) || (all > (1099511627776 / v)) { P = P - 1; toomany(LM_ELEMENTS); }
         all = all * v;
         if n == 0 { d0 = v; }
         else if n == 1 { d1 = v; }
         else if n == 2 { d2 = v; }
         else if n == 3 { d3 = v; }
-        else { fail(22); }
+        else { toomany(LM_DIMS); }
         n = n + 1;
         if is(',') { P = P + 1; }
         else { eat(']'); CN[0] = d0; CN[1] = d1; CN[2] = d2; CN[3] = d3; n = n + 8; }

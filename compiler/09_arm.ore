@@ -41,7 +41,7 @@ fn a_movis(r: i64, v: i64, st: i64) { a_movi(r, v); a_slide(r, st); }
 fn a_adrp(r: i64, target: i64) {
   // adrp r, target: the static addresses differ from the code's address by the same amount at run time
   let imm: i64 = (target >> 12) - ((CBASE + CN0) >> 12);
-  if (imm >= 1048576) || (imm < (0 - 1048576)) { P = NT - 1; fail(22); }
+  if (imm >= 1048576) || (imm < (0 - 1048576)) { toomanyplain(LM_ADRP); }
   let u: i64 = imm & 2097151;
   e4((2415919104 + r) + ((u & 3) * 536870912) + (((u >> 2) & 524287) * 32));
 }
@@ -135,7 +135,7 @@ fn a_fcmp(a: i64, b: i64) { let x: i64 = a_rf(a, F1); a3(505421824 + dbl(VC[a]),
 fn a_jump(l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(335544320); }
 fn a_jcc(c: i64, l: i64) { FXS[NFX] = CN0; FXL[NFX] = l; NFX = NFX + 1; e4(1409286144 + c); }
 fn a_call(f: i64) {
-  if NCX > 59990 { fail(22); }
+  if NCX > 59990 { toomanyplain(LM_CALLS); }
   CXS[NCX] = CN0;
   CXF[NCX] = f;
   NCX = NCX + 1;
@@ -145,7 +145,7 @@ fn a_patchcall(at: i64, to: i64) {
   if CODE[at + 3] == 16 {
     // adr: a byte distance within 1 MB
     let w: i64 = to - at;
-    if (w >= 1048576) || (w < (0 - 1048576)) { P = NT - 1; fail(22); }
+    if (w >= 1048576) || (w < (0 - 1048576)) { toomanyplain(LM_ADDRESS); }
     patch4(at, ((268435456 + CODE[at]) + ((w & 3) * 536870912)) + (((w >> 2) & 524287) * 32));
     return;
   }
@@ -557,7 +557,7 @@ fn a_ins(i: i64) {
   else if o == O_FADR {
     var q: i64 = VLOC[d];
     if (q >= 100) || (q < 0) { q = S2; }
-    if NCX > 59990 { fail(22); }
+    if NCX > 59990 { toomanyplain(LM_CALLS); }
     CXS[NCX] = CN0; CXF[NCX] = k; NCX = NCX + 1;
     e4(268435456 + q);                                                // adr q, function
     a_done(d, q);
@@ -591,7 +591,7 @@ fn a_fn(f: i64) {
   var r: i64 = 0;
   while r < 32 { if USED[r] == 1 { FRAME = FRAME + 8; } r = r + 1; }
   FRAME = align(FRAME, 16);
-  if FRAME > 32000 { fail(22); }
+  if FRAME > 32000 { P = FTK[f]; toomany(LM_FRAME32); }
   a_addi(SP, SP, 0 - FRAME, S0);
   if OSV == 1 {
     a_movi(S0, stacklow());
@@ -637,7 +637,7 @@ fn a_fn(f: i64) {
     let op: i64 = ((CODE[at] + (CODE[at + 1] * 256)) + (CODE[at + 2] * 65536)) + (CODE[at + 3] * 16777216);
     if op == 335544320 { patch4(at, op + (w & 67108863)); }
     else {
-      if (w >= 262144) || (w < (0 - 262144)) { fail(22); }
+      if (w >= 262144) || (w < (0 - 262144)) { P = FTK[f]; toomany(LM_NEAR); }
       patch4(at, op + ((w & 524287) * 32));
     }
     i = i + 1;

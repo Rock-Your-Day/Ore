@@ -9,7 +9,7 @@ global WIND: [u8: 86] = "kKERNEL32.dll,bbcrypt.dll,wWS2_32.dll,iIPHLPAPI.DLL,sap
 global WUSE: [i64: 64];     // 1 = used
 
 fn w_uses(v: i64) {
-  if VK[v] == 0 { fail(22); }
+  if VK[v] == 0 { toomany(LM_BUG); }
   WLAST = VLO[v];
   if WLAST < WINN { WUSE[WLAST] = 1; }
 }
@@ -116,7 +116,7 @@ fn w_imports() -> i64 {
     at = at + 1;
     i = i + 1;
   }
-  if SBN > IDSIZE { fail(22); }
+  if SBN > IDSIZE { toomanyplain(LM_BUG); }
   return entries;
 }
 fn w_section(a: i64, b: i64, va: i64, vsize: i64, at: i64, rsize: i64, flags: i64) {
@@ -127,7 +127,7 @@ fn w_header(clen: i64, dlen: i64) {
   let entries: i64 = w_imports();
   let ro: i64 = align(LITN, 4096);
   let end: i64 = align(PBASE + PAYN, 4096);
-  if (end - IBASE) > 2130706432 { P = NT - 1; fail(22); }
+  if (end - IBASE) > 2130706432 { toomanyplain(LM_WINIMAGE); }
   HN = 0;
   h4(23117);                            // "MZ"
   while HN < 60 { h1(0); }
