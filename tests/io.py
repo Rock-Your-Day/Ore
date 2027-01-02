@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Files, folder listings, environment variables and networking against independent peers written in Python.
-Usage: tests/io.py [target ...]"""
-import concurrent.futures as cf, os, random, socket, struct, subprocess, sys, tempfile, threading, time
+"""Files, folder listings, environment variables, standard input and output, and networking against independent peers
+written in Python. Usage: tests/io.py [target ...]"""
+import concurrent.futures as cf, os, platform, random, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from targets import RUN as T
 tmp = tempfile.mkdtemp(); fails = 0
@@ -192,6 +192,41 @@ def heads(t):
     got = [talk(b"GET / HTTP/1.1\r\n" + h + b"\r\n" + b"12345") for h in bad] + [talk(b"GET / HTTP/1.0\r\nHost: x\r\nHost: x\r\n\r\n")]
     ok(all(g.startswith(b"HTTP/1.1 400 ") and g.count(b"HTTP/1.1") == 1 for g in got) and p.poll() is None, f"{t}: {len(got)} heads that the standard forbids", [(b, g[:20]) for b, g in zip(bad, got) if not g.startswith(b"HTTP/1.1 400 ")][:5])
     p.kill(); p.wait()
+def streams(t):
+    """output that cannot be written and input that cannot be read stop the program; a reader that leaves is not told"""
+    program = build(t, "streams")
+    def go(what, **how):
+        how.setdefault("stderr", subprocess.PIPE); return subprocess.run(program + [what], timeout=120, **how)
+    said = b"trap: cannot %s: error -%s\n"
+    for sent in (b"", b"abc\n", bytes(3000000)):
+        r = go("in", input=sent, stdout=subprocess.PIPE)
+        ok((r.returncode, r.stdout, r.stderr) == (0, b"%d\n" % len(sent), b""), f"{t}: {len(sent)} bytes of input are all read", (r.returncode, r.stdout, r.stderr))
+    for what in ("out", "parallel"):
+        with open(os.devnull, "rb") as nowhere: r = go(what, stdout=nowhere)              # open only for reading
+        ok(r.returncode == 134 and re.fullmatch(said % (b"write to standard output", rb"\d+"), r.stderr), f"{t}: {what}: output that cannot be written ends it with a message, said once", (r.returncode, r.stderr))
+        if os.path.exists("/dev/full"):
+            with open("/dev/full", "wb") as full: r = go(what, stdout=full)
+            ok((r.returncode, r.stderr) == (134, said % (b"write to standard output", b"28")), f"{t}: {what}: a full disk ends it with error -28", (r.returncode, r.stderr))
+        for ignored in (False, True):               # whether the system's signal for a closed pipe is ignored by who starts it
+            p = subprocess.Popen(program + [what], stdout=subprocess.PIPE, stderr=subprocess.PIPE, restore_signals=not ignored)
+            first = p.stdout.readline(); p.stdout.close(); err = p.stderr.read(); code = p.wait(120)
+            ok(first == b"a line of output\n" and code in (141, -13) and err == b"", f"{t}: {what}: a reader that leaves ends it quietly{', also with the signal ignored' if ignored else ''}", (first, code, err))
+    if not t.endswith("windows"):                   # Windows has no way to give a folder as input
+        folder = os.open("/", os.O_RDONLY); r = go("in", stdin=folder, stdout=subprocess.PIPE); os.close(folder)
+        number = rb"\d+" if t.startswith("wasm") else b"21"        # Node tells a program without 'file' only that it may not
+        ok(r.returncode == 134 and r.stdout == b"" and re.fullmatch(said % (b"read standard input", number), r.stderr), f"{t}: a folder as input is an error, not an empty input", (r.returncode, r.stdout, r.stderr))
+    # A call that was only interrupted is repeated. strace makes the first calls say so. The program declares 'sys' here:
+    # one that is locked down is ended at the number that strace puts in place of the call.
+    host = {"x86_64": "x86_", "aarch64": "arm64 "}.get(platform.machine(), "-")
+    if sys.platform == "linux" and t.startswith(host) and t.endswith(" linux"):
+        if not shutil.which("strace") or subprocess.run(["strace", "-o", os.devnull, "true"], capture_output=True).returncode:
+            print(f"--  {t}: no strace here, so interrupted calls are not tried"); return
+        source = open(root + "/tests/io/streams.ore").read().replace("uses read, write {", "uses read, write, sys {")
+        open(f"{tmp}/streams_sys.ore", "w").write(source); exe = f"{tmp}/streams_sys-{t.replace(' ', '-')}"
+        subprocess.run([root + "/tools/ore", "build", "-t", t, "-o", exe, f"{tmp}/streams_sys.ore"], check=True)
+        r = subprocess.run(["strace", "-o", exe + ".log", "-e", "trace=read,write", "-e", "inject=read:error=EINTR:when=1..3", "-e", "inject=write:error=EINTR:when=1..3", exe, "in"], input=b"abc\n", capture_output=True, timeout=120)
+        made = open(exe + ".log").read().count("(INJECTED)")
+        ok((r.returncode, r.stdout, r.stderr, made) == (0, b"4\n", b"", 6), f"{t}: interrupted reads and writes are repeated", (r.returncode, r.stdout, r.stderr, made))
 def target(t):
     f = build(t, "files"); n = [] if "wasi" in t else build(t, "net")
     d = tempfile.mkdtemp(); c, o = run(f, "one", "two words", cwd=d)
@@ -201,6 +236,7 @@ def target(t):
     ok(left == (["d"], ["b.txt"]) and open(d + "/d/b.txt").read() == "hello file\nmore\n", f"{t}: nothing left behind", left)
     folders(t)
     environment(t)
+    streams(t)
     if "linux" in t or "macos" in t: access(t)           # Windows gives a new file the permissions of its folder
     if "wasi" in t: return                    # no network there
     heads(t)

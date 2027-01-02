@@ -1,0 +1,12 @@
+//@tests/io/streams.ore
+// Run by tests/io.py: what happens when standard output cannot be written or standard input cannot be read.
+use io, text;
+fn main() -> i64 uses read, write {
+  region r {
+    let what: [u8]@r = arg(r, 1);
+    if equal(what, "in") { print_int(len(read_all(r))); print("\n"); }
+    if equal(what, "out") { for i in 0..100000 { print("a line of output\n"); } }
+    if equal(what, "parallel") { parallel i in 0..1000 { for k in 0..100 { print("a line of output\n"); } } }
+  }
+  return 0;
+}

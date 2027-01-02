@@ -2,12 +2,18 @@
 // A value that may be missing.
 enum Option[T: type]@r { Some(T), None }
 
-// Text output. Every function that prints says 'uses write'.
+// Text output. Every function that prints says 'uses write'. Output that cannot be written ends the program: a part
+// of it must not pass for all of it.
 fn print[r](s: [u8]@r) uses write {
   var i: i64 = 0;
   while i < len(s) {
     let w: i64 = write(1, sub(s, i, len(s) - i));
-    if w <= 0 { return; }
+    if w <= 0 {
+      var e: i64 = w;
+      if e == 0 { e = -5; }
+      raw { poke(i64, addr_ro(RT_BROKEN), e); }
+      exit(134);                                   // rt_end says why, and changes the code for a closed pipe
+    }
     i = i + w;
   }
 }
