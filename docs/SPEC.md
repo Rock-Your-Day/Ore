@@ -544,8 +544,10 @@ fn calls(r: region) uses file, net, clock {
   the whole request, from looking up the name to the last byte of the answer, however slow the other side is: then `error`
   is -11. 0 means no limit. `limit` is for the body of the answer after chunk decoding.
 - `headers` is `""` or lines `Name: value`, each ended by `\r\n`. `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
-  `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own. Header values
-  made from outside text are safe to pass: a line that could start another line is refused.
+  `Expect` and `Upgrade` are refused. `User-Agent: ore` and `Accept: */*` are sent unless you give your own.
+- Header names must be ASCII tokens. In request and response header values, Ore preserves bytes 128 to 255 without
+  decoding them ([RFC 9110, section 5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5)). It rejects DEL
+  (127) and all bytes below 32 except horizontal tab. Keep line breaks out of values when assembling `headers`.
 - `body` goes with `POST`, `PUT`, `PATCH` and `DELETE`; `GET` and `HEAD` must have none. The answer to `HEAD` has no body.
 - `HttpResponse` has `error status head body`; `error == 0` means a complete answer, including an HTTP error status.
   `header(a.head, "content-type")` reads a header. Otherwise `error` is a system or TLS error, or one of `HTTP_INVALID`

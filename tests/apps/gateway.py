@@ -62,6 +62,15 @@ s, h, out = g.ask("HEAD", "/abc"); check("HEAD", s == 200 and out == b"" and int
 g.ask("GET", "/", head={"X-Mine": "1", "Cookie": "a=b; c=d", "Accept-Language": "de", "Authorization": "Basic eA==", "Connection": "x-hop, close", "X-Hop": "no", "Keep-Alive": "5", "TE": "trailers", "Proxy-Authorization": "no", "Forwarded": "for=evil", "X-Forwarded-For": "1.2.3.4", "x-forwarded-proto": "evil", "X-Real-IP": "1.2.3.4", "X-Forwarded-Host": "evil"}); h = a.seen[-1][2]
 check("headers of the message go on", (h["X-Mine"], h["Cookie"], h["Accept-Language"], h["Authorization"]) == ("1", "a=b; c=d", "de", "Basic eA=="), h)
 check("those of the connection, and those that only a gateway may say, do not", all(k not in h for k in ("X-Hop", "Keep-Alive", "TE", "Proxy-Authorization", "Forwarded", "X-Forwarded-For", "X-Real-IP")) and h.get_all("X-Forwarded-Proto") == ["https"] and h.get_all("X-Forwarded-Host") == [f"localhost:{g.port}"] and h.get_all("Host") == [a.at] and "x-hop" not in str(h).lower(), h)
+def echo_header(h, body):
+    h.send_response(200); h.send_header("X-Echo", h.headers.get("X-Bytes", "")); h.send_header("Content-Length", "0"); h.end_headers()
+a.say = echo_header
+octets = bytes(range(128, 256))
+s, h, _ = g.ask("GET", "/", head={"X-Bytes": octets})
+# Python's HTTP library maps each header byte to the corresponding Latin-1 character.
+forwarded = a.seen[-1][2].get("X-Bytes", "").encode("latin-1")
+echoed = h.get("X-Echo", "").encode("latin-1")
+check("header bytes survive both directions", s == 200 and forwarded == echoed == octets, (s, forwarded, echoed))
 def special(h, body):
     h.send_response(int(h.path[1:4])); h.send_header("Set-Cookie", "one=1"); h.send_header("Set-Cookie", "two=2"); h.send_header("Location", "/there"); h.send_header("Connection", "x-inner"); h.send_header("X-Inner", "no"); h.send_header("Content-Length", "0"); h.end_headers()
 a.say = special; wrong = []
