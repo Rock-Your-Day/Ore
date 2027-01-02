@@ -175,14 +175,17 @@ fn darwin_connect(fd: i64, linux: i64) -> i64 uses sys {
     }
   }
 }
-// fstat: the size, kind and time of change, where Linux has them in its record.
-fn darwin_fstat(fd: i64, linux: i64) -> i64 uses sys {
+// fstat, and fstatat if there is a path: the size, kind, permissions, owner and time of change, where Linux has them.
+fn darwin_stat(fd: i64, path: i64, linux: i64) -> i64 uses sys {
   region r {
     let st: [i64]@r = new(r, [i64], 18);
     raw {
-      let e: i64 = darwin_int(darwin_fn(9, fd, addr(st), 0, 0, 0));
+      var e: i64 = 0;
+      if path == 0 { e = darwin_int(darwin_fn(9, fd, addr(st), 0, 0, 0)); }
+      else { e = darwin_int(darwin_fn(28, darwin_dir(fd), path, addr(st), 0, 0)); }
       if e < 0 { return e; }
       poke(i32, linux + 16, (st[0] >> 32) & 65535);     // st_mode
+      poke(i64, linux + 24, st[2]);                     // st_uid, st_gid
       poke(i64, linux + 48, st[12]);                    // st_size
       poke(i64, linux + 88, st[6]); poke(i64, linux + 96, st[7]);                     // st_mtim
       return 0;
@@ -277,7 +280,10 @@ fn darwin_socket_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 use
 fn darwin_file_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 uses sys {
   raw {
     if n == 56 { return darwin_int(darwin_var(8, darwin_dir(a), b, darwin_flags(c), d)); }        // openat
-    if n == 80 { return darwin_fstat(a, b); }
+    if n == 80 { return darwin_stat(a, 0, b); }
+    if n == 79 { if d != 0 { return 0 - 38; } return darwin_stat(a, b, c); }                      // newfstatat
+    if n == 52 { return darwin_int(darwin_fn(29, a, b, 0, 0, 0)); }                               // fchmod
+    if n == 55 { return darwin_int(darwin_fn(30, a, b, c, 0, 0)); }                               // fchown
     if n == 62 { return darwin_result(darwin_fn(10, a, b, c, 0, 0)); }                            // lseek
     if n == 82 {
       // fsync of Darwin leaves the data in the buffers of the drive; F_FULLFSYNC waits for them too
@@ -327,7 +333,7 @@ fn darwin_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 us
     if n == 233 { return 0; }                            // madvise: only advice
     if ((n == 56) || (n == 80)) || ((n == 62) || (n == 82)) { return darwin_file_call(n, a, b, c, d, e); }
     if ((n == 35) || (n == 34)) || (n == 276) { return darwin_file_call(n, a, b, c, d, e); }
-    if n == 61 { return darwin_file_call(n, a, b, c, d, e); }
+    if ((n == 61) || (n == 79)) || ((n == 52) || (n == 55)) { return darwin_file_call(n, a, b, c, d, e); }
     if ((n >= 198) && (n <= 210)) || ((n == 242) || (n == 73)) { return darwin_socket_call(n, a, b, c, d, e); }
   }
   return 0 - 38;

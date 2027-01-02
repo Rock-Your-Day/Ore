@@ -52,7 +52,8 @@ def idle(a, more=""):
     try:
         time.sleep(3); used = lambda: sum(map(int, open(f"/proc/{v.pid}/stat").read().split()[13:15])) / os.sysconf("SC_CLK_TCK"); u = used(); time.sleep(4); u = (used() - u) / 4
         print(f"{a} {more}: an idle server with 4 cores uses {u:.1%} of one core"); check(f"{a} idle", u < 0.25, u)
-        t0 = time.time(); c = socket.create_connection(("127.0.0.1", p), 5); c.sendall(b"GET / HTTP/1.1\r\n\r\n"); d = c.recv(999); check(f"{a} wakes up", b"hello" in d and time.time() - t0 < 0.5, (d, time.time() - t0))
+        t0 = time.time(); c = socket.create_connection(("127.0.0.1", p), 5); c.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"); d = c.recv(999); check(f"{a} wakes up", b"hello" in d and time.time() - t0 < 0.5, (d, time.time() - t0))
+        c.sendall(b"HEAD / HTTP/1.1\r\nHost: x\r\n\r\nGET /big?5 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); d = b"".join(iter(lambda: c.recv(999), b"")); check(f"{a} HEAD and GET", b"hello" not in d and d.count(b"HTTP/1.1 200") == 2 and d.endswith(b"\r\n\r\n" + bytes([0, 7, 14, 21, 28])), d)
     finally: v.kill(); v.wait()
 def paused(a, n):
     # paused again and again while it starts, as on a busy host: its clock must still go as fast as ours
@@ -86,7 +87,7 @@ def secret(a, chance=True):
         v.stdout.readline(); raw = socket.create_connection(("127.0.0.1", p), 20)
         try:
             with x.wrap_socket(raw, server_hostname="localhost") as c:
-                t0 = time.time(); d = exchange(c, b"POST /x HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)
+                t0 = time.time(); d = exchange(c, b"POST /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(up) + up)
             check(f"{a} encrypted, 3 MB there and back", chance and d.endswith(b"\r\n\r\n" + up), f"{len(d)} bytes, then the end after {time.time() - t0:.2f} s")
         except OSError as e: check(f"{a} refuses without random numbers", not chance and not isinstance(e, TimeoutError) and v.poll() is None, repr(e))
     finally: v.kill(); v.wait()

@@ -1,0 +1,23 @@
+//@tests/ok/controls.ore
+use io, http;
+global FILL: [i64: 4] = [32, 128, 255, 126];
+// lib/http: find_control against the plain loop, for every byte at every place and for random texts
+//= 5460960 compared, wrong: 0
+fn plain[a](t: [u8]@a, from: i64) -> i64 { for i in from..len(t) { if (t[i] < 32) || (t[i] == 127) { return i; } } return len(t); }
+fn main() -> i64 uses write {
+  region r {
+    let t: [u8]@r = new(r, [u8], 40); var bad: i64 = 0; var n: i64 = 0; var z: i64 = 88172645463325252;
+    for c in 0..256 { for at in 0..40 { for other in 0..4 {
+      for i in 0..40 { t[i] = FILL[other]; }
+      t[at] = c;
+      for s in 0..9 { for e in (s + 23)..41 { n = n + 1; let u: [u8]@r = sub(t, 0, e); if find_control(u, s) != plain(u, s) { bad = bad + 1; } } }
+    } } }
+    for k in 0..300000 {
+      z = z ^ (z << 13); z = z ^ ((z >> 7) & 0x1ffffffffffffff); z = z ^ (z << 17);
+      let at: i64 = k % 40; t[at] = z >> 20; if ((z >> 40) & 3) != 0 { t[at] = (z >> 20) | 32; if t[at] == 127 { t[at] = 65; } }
+      n = n + 1; if find_control(t, k % 7) != plain(t, k % 7) { bad = bad + 1; }
+    }
+    print_int(n); print(" compared, wrong: "); print_int(bad); print("\n");
+  }
+  return 0;
+}

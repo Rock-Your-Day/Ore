@@ -32,21 +32,25 @@ fn request_size[a](t: [u8]@a, limit: i64) -> i64 {
   if e < 0 { if len(t) > 16384 { return -431; } return 0; }
   if e > 16384 { return -431; }
   let head: [u8]@a = part(t, 0, e);
-  var counts: i64 = 0;
-  // every line needs a name directly followed by a colon; two lengths could be read in two ways
-  var s: i64 = find_byte(head, '\n', 0) + 1;
-  while (s > 0) && (s < len(head)) {
-    var z: i64 = find_byte(head, '\n', s);
-    if z < 0 { z = len(head); }
-    let l: [u8]@a = chomp(part(head, s, z));
+  var counts: i64 = 0; var hosts: i64 = 0;
+  // Every line needs a name directly followed by a colon, a value without control characters except tabs, and "\r\n" at
+  // its end. What others could read in another way is refused: two lengths, two hosts, or a lone "\r" or "\n".
+  var s: i64 = first + 1;
+  while s < len(head) {
+    var z: i64 = find_control(head, s);
+    while (z < len(head)) && (head[min(z, len(head) - 1)] == '\t') { z = find_control(head, z + 1); }
+    if z < len(head) { if !equal(part(head, z, z + 2), "\r\n") { return -400; } }
+    let l: [u8]@a = part(head, s, z);
     let c: i64 = find_byte(l, ':', 0);
     if c < 1 { return -400; }
-    for i in 0..c { if (l[max(i, 0)] <= ' ') || (l[max(i, 0)] > 126) { return -400; } }
+    for i in 0..c { if !http_token_char(l[i]) { return -400; } }
+    if same_word(part(l, 0, c), "host") { hosts = hosts + 1; if !http_host_ok(trim(part(l, c + 1, len(l)))) { return -400; } }
     if same_word(part(l, 0, c), "content-length") { counts = counts + 1; }
     if same_word(part(l, 0, c), "transfer-encoding") { return -501; }
-    s = z + 1;
+    s = z + 2;
   }
-  if counts > 1 { return -400; }
+  // HTTP/1.1 asks for a host in every request; before it there was none. The line ends with the version and "\r\n".
+  if (counts > 1) || ((hosts > 1) || ((hosts == 0) && (t[max(first - 2, 0)] == '1'))) { return -400; }
   if counts == 0 { return e + 4; }
   let v: [u8]@a = header(head, "content-length");
   for i in 0..len(v) { if !is_digit(v[i]) { return -400; } }
@@ -55,6 +59,27 @@ fn request_size[a](t: [u8]@a, limit: i64) -> i64 {
   if n > limit { return -413; }
   if ((e + 4) + n) > len(t) { return 0; }
   return (e + 4) + n;
+}
+// The first control character of t at or after 'from', or the end of t. Looks at 8 bytes at a time.
+fn find_control[a](t: [u8]@a, from: i64) -> i64 {
+  var i: i64 = max(from, 0);
+  raw {
+    while (i + 8) <= len(t) {
+      let x: i64 = peek(i64, addr(t) + i);
+      let y: i64 = x ^ 0x7f7f7f7f7f7f7f7f;
+      // the upper bit of bytes below 32 and of those that are 127: right for the first of them
+      let m: i64 = (((x - 0x2020202020202020) & (x ^ -1)) | ((y - 0x0101010101010101) & (y ^ -1))) & -9187201950435737472;
+      if m != 0 { return i + (trailing_zeros(m) >> 3); }
+      i = i + 8;
+    }
+    while i < len(t) { let c: i64 = peek(u8, addr(t) + i); if (c < 32) || (c == 127) { return i; } i = i + 1; }
+  }
+  return max(i, len(t));
+}
+// The letters that a host with its port can have. It may be empty.
+fn http_host_ok[h](h: [u8]@h) -> bool {
+  for i in 0..len(h) { if !(is_letter(h[i]) || is_digit(h[i])) { if find_byte("-.:[]_~%!$&'()*+,;=", h[i], 0) < 0 { return false; } } }
+  return true;
 }
 // GET /path HTTP/1.1, followed by a carriage return
 fn first_line_ok[a](l: [u8]@a) -> bool {
@@ -156,6 +181,18 @@ fn add_chunk[l, b](out: list [u8]@l, data: [u8]@b) {
   append(out, data);
   append(out, "\r\n");
 }
+// Lets only the head of the next answer through, or everything again: see send in lib/io. False if it cannot, for
+// what is not a connection or has a very high number; then the connection has to end after the answer.
+global HTTP_HEADS: [u8: 65536];
+fn http_only_head[s](s: stream@s, on: i64) -> bool {
+  raw {
+    let f: i64 = stream_id(s);
+    if (f < SOCK) || ((f & 4294967295) >= 65536) { return false; }
+    poke(u8, addr_ro(HTTP_HEADS) + (f & 65535), on);
+    poke(i64, addr_ro(IO_HEADS), addr_ro(HTTP_HEADS));
+    return true;
+  }
+}
 // Answers the requests of one connection until it ends. 'answer' sends the whole answer to the stream and
 // says whether the connection may stay open. 'with' is passed on to it. A request must arrive within
 // 'seconds', however slowly it comes, and its body may have 'limit' bytes. A connection on which nothing happens is
@@ -195,7 +232,12 @@ fn serve_requests[C: type, s](to: stream@s, limit: i64, seconds: i64, with: C, a
         }
         // a busy connection must not keep a core from others for more than 20 ms: they would starve
         if (clock() - turn) > 20000000 { if others_wait(to) { q.keep = false; } turn = clock(); }
+        // the answer to HEAD has no body: the next answer would seem to begin with it. Most programs do not think of
+        // that, so the connection takes only the head of what they send.
+        let only: bool = equal(q.method, "HEAD");
+        if only { if !http_only_head(to, 1) { q.keep = false; } }
         open = answer(r, to, q, with) && q.keep;
+        if only { let _: bool = http_only_head(to, 0); }
       }
       // what follows belongs to the next request
       copy(sub(flat(in_), 0, have - n), sub(flat(in_), n, have - n));
@@ -224,8 +266,8 @@ fn http_field_ok[l](l: [u8]@l) -> bool {
   return true;
 }
 fn http_token_char(c: i64) -> bool {
-  if is_letter(c) || is_digit(c) { return true; }
-  return find_byte("!#$%&'*+-.^_`|~", c, 0) >= 0;
+  if (is_letter(c) || is_digit(c)) || (c == '-') { return true; }
+  return find_byte("!#$%&'*+.^_`|~", c, 0) >= 0;
 }
 // The three digits of an HTTP/1.0 or HTTP/1.1 status line, or -1.
 fn http_status[l](l: [u8]@l) -> i64 {

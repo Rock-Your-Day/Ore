@@ -80,7 +80,7 @@ if part in ("all", "load"):
         c = socket.create_connection((GUEST, 80), 5); k = i % 4
         if k == 0: c.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); assert b"hello" in c.recv(999)
         if k == 1: c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
-        if k == 2: c.sendall(b"GET /big?100000 HTTP/1.1\r\n\r\n"); c.recv(10)
+        if k == 2: c.sendall(b"GET /big?100000 HTTP/1.1\r\nHost: x\r\n\r\n"); c.recv(10)
         c.close()
     check("after 200 connections of all kinds", ask("GET", "/")[0] == 200)
     c = socket.create_connection((GUEST, 80)); c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096); c.sendall(b"GET /big?300000 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); time.sleep(1.2)
@@ -119,7 +119,7 @@ if part in ("all", "attack"):
     put(frame(F, p, sq + 5, ak, 4)); r = replies(p); check("a reset at the wrong place is only questioned", len(r) == 1 and r[0][2] == 16, r)
     put(frame(F, p, sq, ak, 2)); r = replies(p); check("a new start inside a connection is only questioned", len(r) == 1 and r[0][2] == 16, r)
     put(frame(F, p, sq, ak + 5000, 16)); r = replies(p); check("confirming what was never sent", len(r) == 1 and r[0][2] == 16, r)
-    q = b"GET / HTTP/1.1\r\n\r\n"; put(frame(F, p, sq + 9, ak, 24, q[9:])); r = replies(p); check("a gap is reported", r and r[0][1] == sq, r)
+    q = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"; put(frame(F, p, sq + 9, ak, 24, q[9:])); r = replies(p); check("a gap is reported", r and r[0][1] == sq, r)
     put(frame(F, p, sq, ak, 24, q[:5])); put(frame(F, p, sq, ak, 24, q)); r = replies(p)
     check("overlapping pieces", b"hello" in b"".join(x[3] for x in r), r); put(frame(F, p, sq + len(q), ak, 4)); replies(p)
     put(frame(F, 1999, 5, 777, 16)); r = replies(1999); check("no connection without a true first number", len(r) == 1 and r[0][2] == 4, r)

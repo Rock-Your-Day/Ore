@@ -99,9 +99,9 @@ def server(t, exe, *pem):
                 if not c.recv(999): return
             except TimeoutError: pass
         time.sleep(10)
-    R = b"GET /big HTTP/1.1\r\nX: " + b"y" * 3000
+    R = b"GET /big HTTP/1.1\r\nHost: x\r\nX: " + b"y" * 3000
     def patient(c):            # the limit is for the request: an answer may take longer
-        s = Secure(c) if pem else None; R2 = b"GET /big HTTP/1.1\r\nConnection: close\r\n\r\n"; c.sendall(s.sealed(R2) if s else R2); got = 0; a = time.time()
+        s = Secure(c) if pem else None; R2 = b"GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"; c.sendall(s.sealed(R2) if s else R2); got = 0; a = time.time()
         while d := (s.read() if s else c.recv(65536)):
             got += len(d)
             if time.time() - a < 7: time.sleep(.02 if s else .1)

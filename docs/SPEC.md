@@ -455,11 +455,17 @@ fn server() uses net, clock {
 | `recv(s, buf)` `send(s, data)` | some bytes; returns how many |
 | `recv_all(s, buf)` `send_all(s, data)` | until full or the end, returns how many; everything, returns 0 or the error |
 | `file_size(s)` `seek(s, at)` `sync(s)` | `sync` waits for the disk |
-| `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory. Returns 0 or the error |
+| `save_file(path, data)` | replaces the file in one step using a new temporary file in the same directory, and keeps who may use it, see below. Returns 0 or the error |
 | `remove_file(path)` `rename_file(from, to)` `make_dir(path)` | 0 or the error |
 | `list_dir(r, path)` | `Dir@r`: the names in a folder, see below |
 | `arg_count()` `arg(r, i)` | command line; argument 0 is the program |
 | `env(r, name)` | `Option[[u8]@r]@r`: an environment variable, see below |
+`save_file` keeps the permissions (`rwx` for user, group and others), the user and the group of a file that it replaces; a
+link is replaced by a file with the permissions of the one it led to. A new file gets `rw-r--r--`, less what the umask takes
+away. Nobody gains by the new file: until it has the permissions of the old one, only its user can read it, and where the
+system does not allow to keep the group, only what both the group and everybody could do stays. Other rules, such as access
+lists, are not kept. On Windows a file has the rules of its folder, also after `save_file`; WebAssembly has no permissions.
+
 `list_dir(r, path)` needs `file` and gives a `Dir@r` with `error` and `entries`. Each entry has a `name` and a `kind`, which is
 `FileKind.File`, `FileKind.Folder` or `FileKind.Other` (a link, a pipe, a device). `.` and `..` are left out. The entries are
 sorted by the bytes of their names, so every system gives the same order.
@@ -511,6 +517,10 @@ fn token(r: region) -> [u8]@r uses read {
 `add_reply(l, status, kind, body, keep)`, `header(q.head, "name")`. `q.path` and `q.query` are as they were sent:
 `url_decoded(r, text)` and `query_value(r, q.query, "name")` give `Option[[u8]@r]@r` without the percent signs, `None` if they
 are not well formed and `Some("")` if the query has no such name. See `examples/http.ore` and `examples/store`.
+- To `HEAD`, send the same as to `GET`: the connection takes only the head of what `answer` sends, up to its first empty line.
+- What two servers could read in different ways is refused with 400 before `answer` sees it: a line that does not end with
+  `\r\n`, a control character in a value (a tab is allowed), a character that names cannot have, such as a space before the
+  colon, two lengths, two `Host`, one that is no host, and in HTTP/1.1 none. `Transfer-Encoding` in a request is 501.
 
 `use http_client` has the other direction, one request per call:
 ```ore

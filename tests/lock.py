@@ -37,10 +37,11 @@ def table(p):
         "close": (3, 57, lambda a: bool(st)), "futex": (202, 98, every), "yield": (24, 124, every), "affinity": (204, 123, every), "exit": (60, 93, every), "exit_group": (231, 94, every),
         "madvise": (28, 233, lambda a: a[2] == 14), "ruleset": (444, 444, every), "rule": (445, 445, every), "restrict": (446, 446, every), "clone": (56, 220, lambda a: a[0] == 0x50f00), "mprotect": (10, 226, lambda a: a[2] == 0),
         "mmap": (9, 222, lambda a: a[2] == 3 and a[3] == 0x4022), "clock": (228, 113, lambda a: bool(p & C)),
-        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat2", 316, 276), ("getdents64", 217, 61), ("newfstatat", 262, 79)]},
+        **{n: (x, y, lambda a: bool(p & F)) for n, x, y in [("openat", 257, 56), ("fstat", 5, 80), ("lseek", 8, 62), ("fsync", 74, 82), ("unlinkat", 263, 35), ("mkdirat", 258, 34), ("renameat2", 316, 276), ("getdents64", 217, 61), ("newfstatat", 262, 79), ("fchown", 93, 55)]},
+        "fchmod": (91, 52, lambda a: bool(p & F) and a[1] & 0xfffffe00 == 0),
         **{n: (x, y, lambda a: bool(p & N)) for n, x, y in [("sendto", 44, 206), ("accept4", 288, 242), ("ppoll", 271, 73), ("connect", 42, 203), ("bind", 49, 200), ("listen", 50, 201), ("shutdown", 48, 210), ("getsockname", 51, 204), ("getrandom", 318, 278)]},
         "socket": (41, 198, lambda a: bool(p & N) and a[0] == 2 and a[1] & ~0x80000 in (1, 2)), "setsockopt": (54, 208, lambda a: bool(p & N) and a[1] in (1, 6))}
-SPECIAL = {"clone": [(0x50f00, 0), (0x11, 0), (0x50f01, 0), (0, 0)], "mprotect": [(0, 0, k) for k in range(8)], "mmap": [(0, 0, a, b) for a in range(8) for b in (0x4022, 0x22, 2, 0x4032, 1)],
+SPECIAL = {"fchmod": [(3, m) for m in (0, 0o600, 0o644, 0o777, 0o1000, 0o1777, 0o2755, 0o4755, 0o100644, -1)], "clone": [(0x50f00, 0), (0x11, 0), (0x50f01, 0), (0, 0)], "mprotect": [(0, 0, k) for k in range(8)], "mmap": [(0, 0, a, b) for a in range(8) for b in (0x4022, 0x22, 2, 0x4032, 1)],
            "socket": [(d, t | c) for d in (0, 1, 2, 10, 16, 17) for t in range(1, 7) for c in (0, 0x80000, 0x800)], "setsockopt": [(3, l) for l in (0, 1, 2, 6, 17, 41, 255)]}
 for t, ai, arch, emu in [(native, 0, 0xC000003E, []), ("arm64 linux", 1, 0xC00000B7, ["qemu-aarch64", "-cpu", "max"]), ("riscv64 linux", 1, 0xC00000F3, ["qemu-riscv64"])]:
     lists = [[int(x) for x in l.split()] for l in subprocess.run(emu + [build(DUMP, "dump", t)], capture_output=True, text=True).stdout.splitlines()]; n = 0; wrong = []
@@ -64,7 +65,7 @@ fn main() -> i64 uses {perms} {{ return go() & 127; }}
 SYS = -signal.SIGSYS
 for perms, what, call in [("file", "start a program", "syscall(59, 0, 0, 0)"), ("file", "fork", "syscall(57)"), ("file", "clone a process", "syscall(56, 17, 0, 0, 0, 0)"), ("file", "clone3", "syscall(435, 0, 0)"),
         ("file", "open a socket", "syscall(41, 2, 1, 0)"), ("file", "memory that can run code", "syscall(9, 0, 4096, 7, 34, -1, 0)"), ("file", "make memory run code", "syscall(10, 0, 4096, 5)"),
-        ("file", "watch another process", "syscall(101, 16, 1, 0, 0)"), ("file", "send a signal", "syscall(62, 1, 0)"), ("file", "32-bit numbering", "syscall(1073741883, 0, 0, 0)"), ("file", "read the clock", "syscall(228, 1, 0)"),
+        ("file", "watch another process", "syscall(101, 16, 1, 0, 0)"), ("file", "send a signal", "syscall(62, 1, 0)"), ("file", "32-bit numbering", "syscall(1073741883, 0, 0, 0)"), ("file", "read the clock", "syscall(228, 1, 0)"), ("file", "set a file to run as its owner", "syscall(91, 9, 2541)"),
         ("file", "write to standard output", "syscall(1, 1, 0, 0)"), ("file", "read standard input", "syscall(0, 0, 0, 0)"), ("net", "open a file", "syscall(257, -100, 0, 0, 0)"), ("net", "a raw socket", "syscall(41, 2, 3, 1)"),
         ("net", "a local socket", "syscall(41, 1, 1, 0)"), ("net", "io_uring", "syscall(425, 1, 0)"), ("net", "bpf", "syscall(321, 0, 0, 0)"), ("file, net", "loosen the list", "syscall(317, 1, 0, 0)")]:
     r = attempt(perms, call, "a"); ok(r == SYS, f"uses {perms}: {what} ends the program", r)

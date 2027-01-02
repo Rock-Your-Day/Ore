@@ -138,6 +138,60 @@ def environment(t):
     want = "".join(f"{len(values[n].encode())} {values[n]}\n" if n in values else "not set\n" for n in asked)
     got = r.stdout.decode(errors="replace").replace("\r", "")
     ok(r.returncode == 0 and got == want, f"{t}: environment variables", (r.returncode, r.stderr[-300:], next((got[max(i - 60, 0):i + 60] for i, (g, w) in enumerate(zip(got, want)) if g != w), got[-200:])))
+def access(t):
+    """save_file: who may use the new file. Nobody who could not use the old one; the same people where the system allows it"""
+    program = build(t, "save"); d = tempfile.mkdtemp(dir=tmp); os.chmod(tmp, 0o755); os.chmod(d, 0o777); wrong = []; n = 0
+    def save(name, mode, want, umask=0o022, owner=None, kept=None, **who):
+        nonlocal n
+        f = f"{d}/{name}"; n += 1
+        if mode is not None: open(f, "w").write("old"); os.chown(f, *(owner or (-1, -1))); os.chmod(f, mode)
+        r = subprocess.run(program + [f], capture_output=True, text=True, timeout=60, umask=umask, **who); s = os.stat(f); got = (r.stdout, oct(s.st_mode & 0o7777), (s.st_uid, s.st_gid), s.st_size)
+        if got != ("0\n", oct(want), kept or (s.st_uid, s.st_gid), 4): wrong.append((name, oct(mode or 0), oct(umask), owner, got, r.stderr[-200:]))
+        return f
+    for umask in (0o022, 0o077, 0):
+        for mode in (0o600, 0o640, 0o644, 0o664, 0o666, 0o755, 0o400, 0o604, 0o000, 0o4755, 0o2755, 0o711): save(f"m{mode:o}-{umask:o}", mode, mode & 0o777, umask)
+        save(f"new-{umask:o}", None, 0o644 & ~umask, umask)
+    secret = save("secret", 0o600, 0o600); os.symlink(secret, d + "/link"); os.symlink("nowhere", d + "/broken")
+    f = save("link", None, 0o600); g = save("broken", None, 0o644); ok(not os.path.islink(f) and not os.path.islink(g) and open(secret).read() == "new\n" and not wrong, f"{t}: a saved file keeps its permissions, {n} files", wrong[:4]); wrong.clear(); n = 0
+    for group in os.getgroups():
+        if group != os.getegid(): save(f"g{group}", 0o640, 0o640, owner=(-1, group), kept=(os.geteuid(), group))
+    if n: ok(not wrong, f"{t}: and its group, {n} groups", wrong[:4])
+    else: print(f"--  {t}: not in a second group")
+    wrong.clear()
+    if os.geteuid() == 0:
+        for mode in (0o600, 0o640, 0o664): save(f"u{mode:o}", mode, mode, owner=(1234, 2345), kept=(1234, 2345))
+        # somebody else, who may only write to the folder
+        for mode, want in ((0o664, 0o644), (0o660, 0o600), (0o640, 0o600), (0o666, 0o666), (0o604, 0o600), (0o646, 0o644), (0o676, 0o666)): save(f"o{mode:o}", mode, want, owner=(1234, 2345), kept=(65534, 65534), user=65534, group=65534, extra_groups=[])
+        save("member", 0o640, 0o640, owner=(1234, 2345), kept=(65534, 2345), user=65534, group=65534, extra_groups=[2345])
+        ok(not wrong, f"{t}: and its user if an administrator saves it; otherwise nobody gains", wrong[:4])
+    else: print(f"--  {t}: files of other users need an administrator")
+    ok(not [x for x in os.listdir(d) if x.startswith(".ore")], f"{t}: nothing left behind by it", os.listdir(d))
+def heads(t):
+    """lib/http as a server: answers to HEAD are the head alone, and heads that others could read in another way are refused"""
+    p = subprocess.Popen(build(t, "heads"), stdout=subprocess.PIPE); port = int(p.stdout.readline())
+    def talk(b):
+        s = socket.create_connection(("127.0.0.1", port), 20); r = b""
+        try:
+            s.sendall(b)
+            while x := s.recv(1 << 20): r += x
+        except ConnectionError: pass
+        s.close(); return r
+    ask = lambda how, path, more=b"": how + b" " + path + b" HTTP/1.1\r\nHost: x\r\n" + more + b"\r\n"
+    for path in (b"/whole", b"/bytes", b"/two", b"/large", b"/chunks"):
+        full = talk(ask(b"GET", path, b"Connection: close\r\n")); head, body = full.split(b"\r\n\r\n", 1); head += b"\r\n\r\n"; keep = lambda x: x.replace(b"Connection: close", b"Connection: keep-alive")
+        alone = talk(ask(b"HEAD", path, b"Connection: close\r\n"))
+        mixed = talk(ask(b"HEAD", path) + ask(b"GET", path) + ask(b"HEAD", path) * 2 + ask(b"GET", path, b"Connection: close\r\n"))
+        ok(len(body) > 30 and alone == head and mixed == keep(head) + keep(full[:len(head)]) + body + keep(head) * 2 + full, f"{t}: HEAD and GET of {path.decode()} on one connection", (len(body), alone[-300:], len(mixed), mixed[:600]))
+    good = [b"Host: x\r\nX: \xc3\xa9 caf\xe9\r\n", b"Host: x\r\nX:\ta\tb\t\r\n", b"Host: x\r\nX:\r\n", b"host: [::1]:8080\r\n", b"HOST:example.org:80\r\n", b"Host:\r\n", b"X: a:b\r\nHost: x\r\n", b"Host: x\r\nX_y.z-1!#$%&'*+^`|~: 1\r\n"]
+    got = [talk(b"GET / HTTP/1.1\r\n" + h + b"Connection: close\r\n\r\n") for h in good] + [talk(b"GET / HTTP/1.0\r\n\r\n"), talk(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")]
+    ok(all(g.startswith(b"HTTP/1.1 200 ") for g in got) and all(h.strip() in g for g, h in zip(got, good)), f"{t}: {len(got)} unusual but correct requests", got)
+    any_ = [bytes([c]) for c in [*range(9), *range(10, 32), 127]]
+    bad = [b"Host: x\r\nX: a" + c + b"b\r\n" for c in any_] + [b"Host: x\r\nX" + c + b": a\r\n" for c in any_ + [b" ", b"\t", b'"', b"(", b")", b",", b"/", b";", b"<", b"=", b">", b"?", b"@", b"[", b"\\", b"]", b"{", b"}", b"\x80", b"\xff"]] + [b"Host: x\r\n" + c + b"X: a\r\n" for c in any_ + [b" ", b"\t"]] + [
+           b"Host: x\nX: a\r\n", b"Host: x\r\nX: a\nContent-Length: 5\r\n", b"Host: x\r\nX: a\rContent-Length: 5\r\n", b"Host: x\r\nX: a\r\r\n", b"", b"X: a\r\n", b"Host: x\r\nHost: x\r\n", b"Host: x\r\nhOST: y\r\n",
+           b"Host: a b\r\n", b"Host: a/b\r\n", b"Host: a@b\r\n", b"Host: a\\b\r\n", b"Host: a?b\r\n", b"Host: a#b\r\n", b'Host: "a"\r\n', b"Host: a\xc3\xa9\r\n", b"Hosts: x\r\n"]
+    got = [talk(b"GET / HTTP/1.1\r\n" + h + b"\r\n" + b"12345") for h in bad] + [talk(b"GET / HTTP/1.0\r\nHost: x\r\nHost: x\r\n\r\n")]
+    ok(all(g.startswith(b"HTTP/1.1 400 ") and g.count(b"HTTP/1.1") == 1 for g in got) and p.poll() is None, f"{t}: {len(got)} heads that the standard forbids", [(b, g[:20]) for b, g in zip(bad, got) if not g.startswith(b"HTTP/1.1 400 ")][:5])
+    p.kill(); p.wait()
 def target(t):
     f = build(t, "files"); n = [] if "wasi" in t else build(t, "net")
     d = tempfile.mkdtemp(); c, o = run(f, "one", "two words", cwd=d)
@@ -147,7 +201,9 @@ def target(t):
     ok(left == (["d"], ["b.txt"]) and open(d + "/d/b.txt").read() == "hello file\nmore\n", f"{t}: nothing left behind", left)
     folders(t)
     environment(t)
+    if "linux" in t or "macos" in t: access(t)           # Windows gives a new file the permissions of its folder
     if "wasi" in t: return                    # no network there
+    heads(t)
     # Ore as a server: 100 Python clients, 8 at a time, up to 1 MB each way
     p = subprocess.Popen(n + ["e", "0"], stdout=subprocess.PIPE); port = int(p.stdout.readline())
     def client(i):
@@ -190,7 +246,7 @@ def target(t):
         s.close(); return r
     get = lambda path: raw(b"GET " + path + b" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     r = get(b"/"); ok(r.startswith(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 11\r\n") and r.endswith(b"\r\n\r\n<h1>hi</h1>"), f"{t}: web page", r)
-    ok(get(b"/big.bin").split(b"\r\n\r\n", 1)[1] == big and raw(b"HEAD /big.bin HTTP/1.1\r\nConnection: close\r\n\r\n").endswith(b"Connection: close\r\n\r\n"), f"{t}: large file, HEAD")
+    ok(get(b"/big.bin").split(b"\r\n\r\n", 1)[1] == big and raw(b"HEAD /big.bin HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").endswith(b"Connection: close\r\n\r\n"), f"{t}: large file, HEAD")
     # answers must arrive whole even if the server is done before the client has finished sending
     late = []
     for i in range(20):
@@ -201,8 +257,8 @@ def target(t):
         except ConnectionError as e: r += str(e).encode()
         s.close(); late.append(r)
     ok(all(r.endswith(b"<h1>hi</h1>") for r in late), f"{t}: slow request gets a whole answer", late[0])
-    r = raw(b"POST / HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n" + bytes(1000000)); ok(r.startswith(b"HTTP/1.1 413 ") and r.endswith(b"413 Content Too Large") and r.count(b"HTTP/1.1") == 1, f"{t}: answer to a large upload", r)
-    r = raw(b"POST / HTTP/1.1\r\n\r\n" + bytes(1000000)); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"405", b"431"] and r.endswith(b"431 Request Header Fields Too Large"), f"{t}: bytes after a request without a length are the next request", r)
+    r = raw(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n" + bytes(1000000)); ok(r.startswith(b"HTTP/1.1 413 ") and r.endswith(b"413 Content Too Large") and r.count(b"HTTP/1.1") == 1, f"{t}: answer to a large upload", r)
+    r = raw(b"POST / HTTP/1.1\r\nHost: x\r\n\r\n" + bytes(1000000)); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"405", b"431"] and r.endswith(b"431 Request Header Fields Too Large"), f"{t}: bytes after a request without a length are the next request", r)
     # several requests on one connection, cut into pieces anywhere; requests that two servers could read differently
     seq = b"".join(b"GET " + x + b" HTTP/1.1\r\nHost: x\r\n" + y + b"\r\n" for x, y in [(b"/", b""), (b"/none", b""), (b"/sub/", b"Content-Length: 0\r\n"), (b"/", b"connection: Close\r\n"), (b"/sub/", b"")])
     for cut in (len(seq), 1, 7, 90):
@@ -215,7 +271,7 @@ def target(t):
         except ConnectionError: pass
         s.close(); ok([x[:3] for x in r.split(b"HTTP/1.1 ")[1:]] == [b"200", b"404", b"200", b"200"], f"{t}: four requests on one connection, {cut} bytes at a time", r)
     two = [b"Content-Length: 5\r\nContent-Length: 6\r\n", b"Transfer-Encoding: chunked\r\n", b"Content-Length : 5\r\n", b" Content-Length: 5\r\n", b"Content-Length: +5\r\n", b"Content-Length: 5, 5\r\n", b"Content-Length:\r\n", b"Content-Length: 99999999999999999999\r\n", b"Content-Length: 70000\r\n", b"no colon\r\n"]
-    got = [raw(b"GET / HTTP/1.1\r\n" + h + b"\r\n" + b"12345") for h in two]; ok(all(g[9:10] in b"45" and g.count(b"HTTP/1.1") == 1 for g in got), f"{t}: {len(two)} unclear requests refused", got)
+    got = [raw(b"GET / HTTP/1.1\r\nHost: x\r\n" + h + b"\r\n" + b"12345") for h in two]; ok(all(g[9:10] in b"45" and g.count(b"HTTP/1.1") == 1 for g in got), f"{t}: {len(two)} unclear requests refused", got)
     evil = [b"/../secret.txt", b"/sub/../../secret.txt", b"/..%2fsecret.txt", b"/%2e%2e/secret.txt", b"/.git/config", b"//etc/passwd", b"/sub/..\0", b"secret.txt", b"/./../secret.txt", b"/..\\secret.txt", b"/con", b"/sub/nul", b"/com1.txt", d.encode() + b"/secret.txt", b""]
     got = [get(e) for e in evil]; ok(all(g.startswith(b"HTTP/1.1 4") and b"secret" not in g for g in got), f"{t}: {len(evil)} ways out of the directory refused", got)
     rnd = random.Random(2); junk = [rnd.randbytes(rnd.randrange(1, 6000)) + b"\n" for _ in range(200)]
