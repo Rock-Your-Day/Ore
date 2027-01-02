@@ -1,0 +1,180 @@
+//@examples/issues.ore
+// Lists the open issues of a GitHub repository and creates new ones.
+//   tools/ore build -o issues examples/issues.ore
+//   ./issues list OWNER/REPOSITORY [TOKEN_FILE]
+//   ./issues create OWNER/REPOSITORY TOKEN_FILE TITLE [TEXT]
+// TOKEN_FILE has a GitHub access token on its first line; "-" reads it from standard input, so it need not be in a file:
+//   gh auth token | ./issues list me/private-repository -
+// Listing a public repository needs no token. Creating needs one that may write issues.
+// For a GitHub Enterprise server, or a test, before the command: --api HOST PORT and --roots CERTIFICATES.pem.
+// The token goes to that host and nowhere else, over TLS only, and is never printed.
+// Exit code 0: done, 1: GitHub or the network said no, 2: not called right. Linux only.
+use io, text, json, http, http_client, webtls, lock;
+const USAGE: [u8]@static = "usage: issues [--api HOST PORT] [--roots CERTIFICATES.pem] list OWNER/REPOSITORY [TOKEN_FILE]\n       issues [--api HOST PORT] [--roots CERTIFICATES.pem] create OWNER/REPOSITORY TOKEN_FILE TITLE [TEXT]\n";
+struct Api@r { host: [u8]@r, port: i64, headers: [u8]@r, trust: Trust@r }
+// OWNER/REPOSITORY of letters, digits, '-', '_' and '.', so that it cannot change the meaning of the path.
+fn repository[t](t: [u8]@t) -> bool {
+  let slash: i64 = find_byte(t, '/', 0);
+  if (slash < 1) || (slash > (len(t) - 2)) || (len(t) > 200) { return false; }
+  for i in 0..len(t) {
+    let c: i64 = t[i];
+    if i != slash { if !(is_letter(c) || is_digit(c) || (c == '-') || (c == '_') || (c == '.')) { return false; } }
+  }
+  let owner: [u8]@t = part(t, 0, slash); let name: [u8]@t = part(t, slash + 1, len(t));
+  return !(equal(owner, ".") || equal(owner, "..") || equal(name, ".") || equal(name, ".."));
+}
+// The first line of the file, or of standard input for "-"; "" if that is not a token.
+fn read_token[p](r: region, from: [u8]@p) -> [u8]@r uses read, file {
+  var all: [u8]@r = "";
+  if equal(from, "-") { all = read_all(r); }
+  else {
+    let buf: [u8]@r = new(r, [u8], 4096);
+    let f: own stream = open_read(from);
+    var got: i64 = 0;
+    borrow s: stream@b = f { got = recv_all(s, buf); }
+    drop(f);
+    all = sub(buf, 0, max(got, 0));
+  }
+  var end: i64 = find_byte(all, '\n', 0);
+  if end < 0 { end = len(all); }
+  let token: [u8]@r = trim(part(all, 0, end));
+  if len(token) > 512 { return ""; }
+  for i in 0..len(token) { if (token[i] <= ' ') || (token[i] > 126) { return ""; } }
+  return token;
+}
+// Text from outside goes to a terminal: control characters, which could move the cursor or rewrite what is shown,
+// become '?'. The second kind are the controls 0x80 to 0x9f written in UTF-8.
+fn add_clean[l, t](out: list [u8]@l, t: [u8]@t) {
+  var i: i64 = 0;
+  while i < len(t) {
+    let c: i64 = t[i];
+    var second: i64 = 0;
+    if (i + 1) < len(t) { second = t[i + 1]; }
+    if (c < 32) || (c == 127) { push(out, '?'); }
+    else if (c == 0xc2) && ((second >= 0x80) && (second < 0xa0)) { push(out, '?'); i = i + 1; }
+    else { push(out, c); }
+    i = i + 1;
+  }
+}
+// One request. The JSON of the answer if it has the status wanted; otherwise Null, after saying what happened.
+fn call[a, m, p, b](r: region, api: Api@a, method: [u8]@m, path: [u8]@p, body: [u8]@b, want: i64) -> Json@r uses write, file, net, clock {
+  let a: HttpResponse@r = https_request(r, method, api.host, api.port, path, api.headers, body, api.trust, 20000, 16777216);
+  if a.error < 0 {
+    log("cannot get an answer: error "); log_int(a.error);
+    if a.error == -1048 { log(" (the server's certificate is not from a trusted authority)"); }
+    log("\n");
+    return Json.Null;
+  }
+  var answer: Json@r = Json.Null;
+  var readable: bool = false;
+  match parse_json(r, a.body) { Some(j) { answer = j; readable = true; } None { } }
+  if a.status != want {
+    let line: list [u8]@r = new(r, list [u8]);
+    append(line, "the server says "); add_int(line, a.status); append(line, ": ");
+    add_clean(line, text_of(field(answer, "message")));
+    if a.status == 401 { append(line, " (is the token right and still valid?)"); }
+    if a.status == 404 { append(line, " (no such repository, or the token may not see it)"); }
+    push(line, '\n');
+    log(flat(line));
+    return Json.Null;
+  }
+  if !readable { log("the answer is not JSON\n"); }
+  return answer;
+}
+fn list_issues[a, n](api: Api@a, repo: [u8]@n) -> i64 uses write, file, net, clock {
+  var page: i64 = 1;
+  var shown: i64 = 0;
+  while page <= 10 {
+    region r {
+      let path: list [u8]@r = new(r, list [u8]);
+      append(path, "/repos/"); append(path, repo); append(path, "/issues?state=open&per_page=100&page="); add_int(path, page);
+      let answer: Json@r = call(r, api, "GET", flat(path), "", 200);
+      match answer {
+        Array(entries) {
+          let out: list [u8]@r = new(r, list [u8]);
+          for i in 0..len(entries) {
+            let e: Json@r = entries[i];
+            if !is_null(field(e, "pull_request")) { continue; }         // GitHub lists pull requests as issues too
+            push(out, '#'); add_int(out, i64(number_of(field(e, "number"), 0.0)));
+            append(out, "  "); add_clean(out, text_of(field(e, "title")));
+            append(out, "  ("); add_clean(out, text_of(field(field(e, "user"), "login"))); append(out, ")\n");
+            shown = shown + 1;
+          }
+          print(out);
+          if len(entries) < 100 {
+            log_int(shown); log(" open issues\n");
+            return 0;
+          }
+        }
+        else { return 1; }
+      }
+    }
+    page = page + 1;
+  }
+  log_int(shown); log(" open issues shown; there are more than were read\n");
+  return 0;
+}
+fn create_issue[a, n, t, x](api: Api@a, repo: [u8]@n, title: [u8]@t, text: [u8]@x) -> i64 uses write, file, net, clock {
+  region r {
+    let path: list [u8]@r = new(r, list [u8]);
+    append(path, "/repos/"); append(path, repo); append(path, "/issues");
+    let body: list [u8]@r = new(r, list [u8]);
+    append(body, "{\"title\":"); add_quoted(body, title); append(body, ",\"body\":"); add_quoted(body, text); push(body, '}');
+    let answer: Json@r = call(r, api, "POST", flat(path), flat(body), 201);
+    if is_null(answer) { return 1; }
+    let out: list [u8]@r = new(r, list [u8]);
+    append(out, "created #"); add_int(out, i64(number_of(field(answer, "number"), 0.0)));
+    append(out, "  "); add_clean(out, text_of(field(answer, "html_url"))); push(out, '\n');
+    print(out);
+  }
+  return 0;
+}
+fn main() -> i64 uses read, write, file, net, clock {
+  region r {
+    var host: [u8]@r = "api.github.com";
+    var port: i64 = 443;
+    var roots: [u8]@r = "";
+    var at: i64 = 1;
+    while at < arg_count() {
+      let option: [u8]@r = arg(r, at);
+      if equal(option, "--api") && ((at + 2) < arg_count()) { host = arg(r, at + 1); port = int_or(arg(r, at + 2), 0); at = at + 3; }
+      else if equal(option, "--roots") && ((at + 1) < arg_count()) { roots = arg(r, at + 1); at = at + 2; }
+      else { break; }
+    }
+    let left: i64 = arg_count() - at;
+    var command: [u8]@r = "";
+    if left >= 2 { command = arg(r, at); }
+    let listing: bool = equal(command, "list") && (left <= 3);
+    let creating: bool = equal(command, "create") && ((left == 4) || (left == 5));
+    if !(listing || creating) || ((port < 1) || (port > 65535)) { log(USAGE); return 2; }
+    let repo: [u8]@r = arg(r, at + 1);
+    if !repository(repo) { log("not a repository: write it as OWNER/REPOSITORY\n"); return 2; }
+    var token: [u8]@r = "";
+    if left >= 3 {
+      token = read_token(r, arg(r, at + 2));
+      if len(token) == 0 { log("no token found: the first line of the token file must be the token\n"); return 2; }
+    }
+    var title: [u8]@r = "";
+    var text: [u8]@r = "";
+    if creating {
+      title = arg(r, at + 3);
+      if left == 5 { text = arg(r, at + 4); }
+      if len(trim(title)) == 0 { log("an issue needs a title\n"); return 2; }
+    }
+    var trust: Trust@r = Trust("", 0);
+    if len(roots) > 0 { trust = trust_file(r, roots); } else { trust = trust_system(r); }
+    if trust.count == 0 { log("no trusted certificates found\n"); return 2; }
+    let headers: list [u8]@r = new(r, list [u8]);
+    append(headers, "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+    if creating { append(headers, "Content-Type: application/json\r\n"); }
+    if len(token) > 0 { append(headers, "Authorization: Bearer "); append(headers, token); append(headers, "\r\n"); }
+    // everything to be read has been: from here on no file can be changed and no other port connected to
+    let ports: list [u8]@r = new(r, list [u8]);
+    add_int(ports, port);
+    let _: i64 = limit_files("/", "");
+    let _: i64 = limit_ports("", flat(ports));
+    let api: Api@r = Api(host, port, flat(headers), trust);
+    if listing { return list_issues(api, repo); }
+    return create_issue(api, repo, title, text);
+  }
+}
