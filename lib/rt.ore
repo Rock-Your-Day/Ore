@@ -143,11 +143,23 @@ fn rt_exit(code: i64) uses sys {
     rt_end(code);
   }
 }
+// The error with which standard output [0] or standard input [1] failed. print and read_all set it before they end
+// the program; rt_end says why, so that it is said once, also when several cores meet it.
+global RT_BROKEN: [i64: 2];
+fn rt_lost(what: [u8]@static, e: i64) {
+  log("trap: cannot "); log(what); log(": error -"); raw { rt_lognum(0 - e); } log("\n");
+}
 fn rt_end(code: i64) uses sys {
   raw {
-    if OS != 1 { let _: i64 = rt_sys3(rt_nr(231, 94), code, 0, 0); }
+    var c: i64 = code;
+    if RT_BROKEN[0] != 0 {
+      c = 141;                                    // the reader has left (a closed pipe): as the signal would, quietly
+      if RT_BROKEN[0] != -32 { rt_lost("write to standard output", RT_BROKEN[0]); c = 134; }
+    }
+    if RT_BROKEN[1] != 0 { rt_lost("read standard input", RT_BROKEN[1]); c = 134; }
+    if OS != 1 { let _: i64 = rt_sys3(rt_nr(231, 94), c, 0, 0); }
     else {
-      if code != 0 { log("exit "); rt_lognum(code); log("\n"); }
+      if c != 0 { log("exit "); rt_lognum(c); log("\n"); }
       rt_poweroff();
     }
   }
@@ -192,14 +204,22 @@ fn rt_getc() -> i64 {
 }
 fn rt_write(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS != 1 { return rt_sys3(rt_nr(1, 64), fd, p, n); }
+    if OS != 1 {
+      var r: i64 = -4;
+      while r == -4 { r = rt_sys3(rt_nr(1, 64), fd, p, n); }      // only interrupted: again
+      return r;
+    }
     for i in 0..n { rt_putc(peek(u8, p + i)); }
   }
   return n;
 }
 fn rt_read(fd: i64, p: i64, n: i64) -> i64 uses sys {
   raw {
-    if OS != 1 { return rt_sys3(rt_nr(0, 63), fd, p, n); }
+    if OS != 1 {
+      var r: i64 = -4;
+      while r == -4 { r = rt_sys3(rt_nr(0, 63), fd, p, n); }      // only interrupted: again
+      return r;
+    }
     // bare: standard input is the serial line, one line at a time; ctrl-D ends it
     var i: i64 = 0;
     while i < n {

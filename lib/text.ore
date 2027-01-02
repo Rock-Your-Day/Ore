@@ -324,7 +324,7 @@ fn add_digits[a, b](l: list [u8]@a, c: list [u8]@b, e: i64) {
 // A place in a text that moves forward.
 struct Reader@r { text: [u8]@r, at: [i64]@r }
 fn reader(r: region, t: [u8]@r) -> Reader@r { return Reader(t, new(r, [i64], 1)); }
-// Everything from standard input.
+// Everything from standard input. If reading fails, the program stops: what came before is not all of it.
 fn read_all(r: region) -> [u8]@r uses read {
   let l: list [u8]@r = new(r, list [u8]);
   var n: i64 = 0;
@@ -332,7 +332,8 @@ fn read_all(r: region) -> [u8]@r uses read {
   while true {
     resize(l, n + room);
     let got: i64 = read(0, sub(flat(l), n, room));
-    if got <= 0 { break; }
+    if got == 0 { break; }
+    if got < 0 { raw { poke(i64, addr_ro(RT_BROKEN) + 8, got); } exit(134); }
     n = n + got;
     if got == room { room = min(room * 2, 262144); }           // no more than fits into the cache
   }

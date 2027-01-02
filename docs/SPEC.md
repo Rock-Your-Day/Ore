@@ -312,7 +312,7 @@ files can be opened and folders listed only in these), `limit_ports(listening, c
 | `min(a, b)` `max` `abs(x)` `sqrt(x)` | numbers of one type; `sqrt` floats only |
 | `equal(a, b)` `hash(a)` | content of numbers, text, structs and enums; `hash` differs from run to run |
 | `len copy sub row fix flat bytes new push pop append resize` | see Memory |
-| `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error |
+| `read(0, buf)` `write(1, buf)` | raw input and output: bytes moved, 0 at the end, negative on error; a call that was only interrupted is repeated |
 | `clock()` | nanoseconds since some start; needs `clock`. For the time of day there is `now()` of `use date` |
 | `bits(x)` `from_bits(i)` `from_bits64(i)` | the raw bits of a float; back to `f32`, to `f64`. Which bits a calculated "not a number" has depends on the processor; everything else is the same everywhere |
 | `lshr(a, n)` `mulhi(a, b)` | shift right, zeros come in; the high 64 bits of the 128-bit product of two numbers without a sign |
@@ -327,6 +327,16 @@ Always present: `print(text)`, `print_int(i)`, `print_bool(b)`, `print_f64(x, pl
 (exactly rounded for f64, a tie to the even digit), `add_f64(l, x, places)`, `log_int(i)`, `Option`.
 Your own function may have the name of a built-in or library one; it then replaces it in your files only.
 
+**When standard input or output fails**, a program that cannot look at the error stops:
+- `print` and the others that write with it (`print_int`, `print_f64`, ...) end with
+  `trap: cannot write to standard output: error -28` (here: the disk is full) and exit code 134, so that a part of the
+  output never passes for all of it. It is said once, also when several cores meet it.
+- A reader that has left, as in `program | head -1`, ends the program without a message: by the system's signal `SIGPIPE`,
+  or, where that is ignored or does not exist, with exit code 141.
+- `read_all` and `input` end with `trap: cannot read standard input: error -21` (here: it is a folder). Only the end of
+  the input is its end.
+
+`read` and `write` give the error to the program, which has to look at it.
 ## Library
 
 Functions that make something take the region first. `l` is a `list [u8]` that text is added to.
@@ -344,7 +354,7 @@ Functions that make something take the region first. `l` is a `list [u8]` that t
 | `int_or(t, other)` `f64_or(t, other)` | the number, or `other` |
 | `add_int(l, i)` `add_int_wide(l, i, width, fill)` `add_hex(l, i, digits)` | `add_int_wide(l, 7, 3, '0')` adds `007`; hex in lower case |
 | `add_text_wide(l, t, width)` `add_number(l, x)` | spaces behind; the shortest digits that read back as the same f64 |
-| `read_all(r)` | all standard input, a `[u8]@r` |
+| `read_all(r)` | all standard input, a `[u8]@r`; the program stops if reading fails |
 | `input(r)` `reader(r, text)` | a `Reader@r` that moves through the text |
 | `next_line(in_)` `next_word(in_)` `next_int(in_)` `at_end(in_)` | `Option`; `None` at the end; words skip spaces and line ends; `next_int` gives `None` for a word that is no number |
 | `line_or(in_, "")` `word_or(in_, "")` `next_int_or(in_, 0)` | the same without `Option` |
