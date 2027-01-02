@@ -18,6 +18,11 @@ pin = base64.b64encode(hashlib.sha256(key.public_key().public_bytes(serializatio
 for a, b in (("echo", "tests/tls/echo.ore"), ("fetch", "examples/fetch.ore"), ("web", "tests/tls/web.ore")): subprocess.run([root + "/tools/ore", "build", "-o", f"{T}/{a}", f"{root}/{b}"], check=True)
 srv = subprocess.Popen([T + "/echo", "0", T + "/pem"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=die); port = int(srv.stdout.readline().split()[1])
 want = lambda k: bytes(((i * 7) + (i >> 8)) & 255 for i in range(k))
+# HEAD gets the head alone, also in an encrypted connection and for an answer of many records
+with ssl.create_default_context(cafile=T + "/crt").wrap_socket(socket.create_connection(("127.0.0.1", port), 10), server_hostname="localhost") as c:
+    ask = lambda how, k, last=b"": how + b" /%d HTTP/1.1\r\nHost: x\r\n%s\r\n" % (k, last); c.sendall(ask(b"HEAD", 300000) + ask(b"GET", 300000) + ask(b"HEAD", 5) + ask(b"GET", 5, b"Connection: close\r\n")); d = b""
+    while b := c.recv(65536): d += b
+at = d.find(b"\r\n\r\n") + 4; check("HEAD and GET in one encrypted connection", d.startswith(d[:at] * 2 + want(300000) + b"HTTP/1.1 200 ") and d.endswith(b"\r\n\r\n" + want(5)) and d.count(b"HTTP/1.1") == 4 and want(5) not in d[at + at + 300000:-5], (at, len(d), d[:400]))
 
 # ---- a small TLS 1.3 ----
 H = lambda b: hashlib.sha256(b).digest(); mac = lambda k, m: hmac.digest(k, m, "sha256")

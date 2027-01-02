@@ -102,7 +102,7 @@ fn main() -> i64 uses write, sys {
 """)
 ok(run(build(kept, "kept"))[:2] == (0, "5355 812.0\n"), "registers survive system calls", run(build(kept, "kept")))
 # What is imported follows what main declares, for every permission on its own and for none.
-FILES = {"_openat", "_fstat", "_lseek", "_fsync", "_unlinkat", "_mkdirat", "_renameat"}
+FILES = {"_openat", "_fstat", "_lseek", "_fsync", "_unlinkat", "_mkdirat", "_renameat", "_getattrlistbulk", "_fstatat", "_fchmod", "_fchown"}
 NET = {"_socket", "_connect", "_bind", "_listen", "_accept", "_sendto", "_shutdown", "_getsockname", "_setsockopt", "_getsockopt", "_poll"}
 BOTH = {"_close", "_fcntl"}
 def imports(name, uses, body="", use="io"):
@@ -208,7 +208,7 @@ IS(AT_FDCWD, -2); IS(AT_REMOVEDIR, 128); IS(F_GETFD, 1); IS(F_SETFD, 2); IS(F_GE
 IS(SOL_SOCKET, 65535); IS(SO_REUSEADDR, 4); IS(SO_NOSIGPIPE, 4130); IS(SO_SNDTIMEO, 4101); IS(SO_RCVTIMEO, 4102); IS(SO_ERROR, 4103);
 IS(IPPROTO_TCP, 6); IS(TCP_NODELAY, 1); IS(POLLIN, 1); IS(POLLOUT, 4);
 IS(EAGAIN, 35); IS(EINPROGRESS, 36); IS(ENOTCONN, 57);
-IS(offsetof(struct stat, st_mode), 4); IS(offsetof(struct stat, st_mtimespec), 48); IS(offsetof(struct stat, st_size), 96); IS(sizeof(struct stat), 144);
+IS(offsetof(struct stat, st_mode), 4); IS(offsetof(struct stat, st_uid), 16); IS(offsetof(struct stat, st_gid), 20); IS(offsetof(struct stat, st_mtimespec), 48); IS(offsetof(struct stat, st_size), 96); IS(sizeof(struct stat), 144);
 IS(sizeof(struct timeval), 16); IS(offsetof(struct timeval, tv_usec), 8); IS(sizeof(((struct timeval *)0)->tv_usec), 4);
 IS(offsetof(struct sockaddr_in, sin_len), 0); IS(offsetof(struct sockaddr_in, sin_family), 1); IS(offsetof(struct sockaddr_in, sin_port), 2); IS(sizeof(struct sockaddr_in), 16);
 """

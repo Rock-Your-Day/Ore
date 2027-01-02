@@ -1,0 +1,48 @@
+//@tests/io/heads.ore
+use io, net, http;
+// A web server for tests/io.py that does not look at the method, so a request with HEAD gets the same as one with GET.
+// The path says how the answer is sent.
+fn answer[s, q](r: region, to: stream@s, q: Request@q, with: i64) -> bool {
+  let o: list [u8]@r = new(r, list [u8]);
+  let body: [u8]@static = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";      // looks like another answer
+  if equal(q.path, "/whole") { add_reply(o, 200, "text/plain", body, q.keep); return send_all(to, o) == 0; }
+  if equal(q.path, "/bytes") {
+    add_reply(o, 200, "text/plain", body, q.keep);
+    var good: bool = true;
+    for i in 0..len(o) { good = good && (send_all(to, sub(o, i, 1)) == 0); }
+    return good;
+  }
+  if equal(q.path, "/two") {
+    add_head(o, 200, "text/plain", len(body), q.keep);
+    return (send_all(to, o) == 0) && (send_all(to, body) == 0);
+  }
+  if equal(q.path, "/large") {
+    let all: [u8]@r = new(r, [u8], 3000000);
+    for i in 0..len(all) { all[i] = (i * 7) + (i >> 8); }
+    add_reply(o, 200, "text/plain", all, q.keep);
+    return send_all(to, o) == 0;
+  }
+  if equal(q.path, "/chunks") {
+    add_head(o, 200, "text/plain", -1, q.keep);
+    for i in 0..3 { add_chunk(o, body); }
+    add_chunk(o, "");
+    return send_all(to, o) == 0;
+  }
+  // as it came: the host and the other values, for what the head may have in it
+  add_reply(o, 200, "text/plain", q.head, q.keep);
+  return send_all(to, o) == 0;
+}
+fn main() -> i64 uses write, net, clock {
+  let l: own stream = listen(ip(127, 0, 0, 1), 0);
+  var on: bool = true;
+  borrow s: stream@b = l {
+    print_int(local_port(s)); print("\n");
+    while on {
+      let c: own stream = accept(s, 5000);
+      borrow p: stream@q = c { on = stream_error(p) == 0; serve_requests(p, 100000, 5, 0, answer); let _: i64 = finish(p, 500); }
+      drop(c);
+    }
+  }
+  drop(l);
+  return 0;
+}

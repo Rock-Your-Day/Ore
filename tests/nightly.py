@@ -38,7 +38,9 @@ def download(name, url, sha256, **head):
     """a file with this checksum"""
     f = f"{D}/{name}"
     if not os.path.exists(f) or hashlib.sha256(open(f, "rb").read()).hexdigest() != sha256:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=head), timeout=120) as r: data = r.read()
+        ask = urllib.request.Request(url)
+        for k, v in head.items(): ask.add_unredirected_header(k, v)          # a token is for this server; the one it sends us to may answer 400
+        with urllib.request.urlopen(ask, timeout=120) as r: data = r.read()
         if hashlib.sha256(data).hexdigest() != sha256: raise ValueError(f"{url} does not have the expected checksum")
         open(f, "wb").write(data)
     return f

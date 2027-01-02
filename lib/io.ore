@@ -21,6 +21,40 @@ fn recv[s, b](s: stream@s, buf: [u8]@b) -> i64 {
 // Writes some of data; returns how much.
 fn send[s, b](s: stream@s, data: [u8]@b) -> i64 {
   raw {
+    let heads: i64 = peek(i64, addr_ro(IO_HEADS));
+    if heads != 0 {
+      let f: i64 = stream_id(s);
+      if (f >= 4294967296) && ((f & 4294967295) < 65536) { if peek(u8, heads + (f & 65535)) != 0 { return send_head(s, data, heads + (f & 65535)); } }
+    }
+  }
+  return send_now(s, data);
+}
+// While lib/http answers a HEAD request, the connection takes only the head of the answer: what comes after the first
+// empty line counts as sent and goes nowhere. Here is the address of a byte for each socket, 0 before the first
+// server: 0 for all bytes, 1 to 4 in the head (1 + how much of "\r\n\r\n" was there last), 5 behind it.
+global IO_HEADS: [i64: 1];
+fn send_head[s, b](s: stream@s, data: [u8]@b, state: i64) -> i64 {
+  raw {
+    if peek(u8, state) == 5 { return len(data); }
+    let n: i64 = send_now(s, sub(data, 0, head_part(data, len(data), peek(u8, state)) >> 3));
+    if n < 0 { return n; }
+    poke(u8, state, head_part(data, n, peek(u8, state)) & 7);
+    if peek(u8, state) == 5 { return len(data); }
+    return n;
+  }
+}
+// How many of the first n bytes belong to the head, times 8, and the state after them.
+fn head_part[b](data: [u8]@b, n: i64, state: i64) -> i64 {
+  var m: i64 = state;
+  for i in 0..n {
+    let c: i64 = data[i];
+    if c == "\r\n\r\n"[(m - 1) & 3] { m = m + 1; } else if c == '\r' { m = 2; } else { m = 1; }
+    if m == 5 { return ((i + 1) * 8) + 5; }
+  }
+  return (n * 8) + m;
+}
+fn send_now[s, b](s: stream@s, data: [u8]@b) -> i64 {
+  raw {
     let f: i64 = stream_id(s);
     if f < 0 { return f; }
     if rt_secure(f) != 0 { return rt_secure_do(1, rt_secure(f), addr_ro(data), len(data)); }
@@ -69,8 +103,9 @@ fn path_call[p](nr: i64, path: [u8]@p, a: i64, b: i64) -> i64 uses file {
     }
   }
 }
-fn open_with[p](path: [u8]@p, flags: i64) -> own stream uses file {
-  raw { return to_stream(path_call(rt_nr(257, 56), path, flags | 524544, 420)); }     // openat, closed on exec, rw-r--r--
+fn open_with[p](path: [u8]@p, flags: i64) -> own stream uses file { return open_mode(path, flags, 420); }     // rw-r--r--
+fn open_mode[p](path: [u8]@p, flags: i64, mode: i64) -> own stream uses file {
+  raw { return to_stream(path_call(rt_nr(257, 56), path, flags | 524544, mode)); }     // openat, closed on exec
 }
 fn open_read[p](path: [u8]@p) -> own stream uses file { return open_with(path, 0); }
 fn open_write[p](path: [u8]@p) -> own stream uses file { return open_with(path, 577); }    // created or emptied
@@ -113,6 +148,34 @@ fn rename_file[a, b](from: [u8]@a, to: [u8]@b) -> i64 uses file {
     raw { return path_call(rt_nr(316, 276), from, -100, addr_ro(z)); }
   }
 }
+// Who may use a file: its permission bits, user and group. mode is -1 if there is no such file, or the system has none.
+struct FileAccess { mode: i64, user: i64, group: i64 }
+fn file_access[p](path: [u8]@p) -> FileAccess uses file {
+  if (OS != 0) && (OS != 4) { return FileAccess(-1, -1, -1); }
+  region r {
+    let st: [i64]@r = new(r, [i64], 32);
+    raw {
+      let e: i64 = path_call(rt_nr(262, 79), path, addr(st), 0);     // newfstatat; of a link, the file it leads to
+      if e == -2 { return FileAccess(-1, -1, -1); }
+      if e < 0 { return FileAccess(384, -1, -1); }                   // there is something, but not what: rw-------
+      if ARCH == 0 { return FileAccess(peek(u32, addr(st) + 24) & 511, peek(u32, addr(st) + 28), peek(u32, addr(st) + 32)); }
+      return FileAccess(peek(u32, addr(st) + 16) & 511, peek(u32, addr(st) + 24), peek(u32, addr(st) + 28));
+    }
+  }
+}
+// Gives a new file, which only its user can read so far, the user, group and permissions of the one that it replaces.
+// Only an administrator can give a file to another user, and others only to groups that they are in. If the group
+// cannot be kept, only what both it and everybody could do stays: nobody gains by the new file.
+fn keep_access[s](s: stream@s, was: FileAccess) uses file {
+  var mode: i64 = was.mode;
+  raw {
+    let f: i64 = stream_id(s) & 4294967295;
+    if syscall(rt_nr(93, 55), f, was.user, was.group) != 0 {         // fchown
+      if syscall(rt_nr(93, 55), f, -1, was.group) != 0 { mode = (mode & 448) | (((mode >> 3) & (mode & 7)) * 9); }
+    }
+    let _: i64 = syscall(rt_nr(91, 52), f, mode);                    // fchmod; if it fails the file stays private
+  }
+}
 // Stage in the same directory. Only the writer that created a file may rename or remove it.
 fn save_file[p, d](path: [u8]@p, data: [u8]@d) -> i64 uses file {
   region r {
@@ -127,15 +190,22 @@ fn save_file[p, d](path: [u8]@p, data: [u8]@d) -> i64 uses file {
     copy(sub(t, 0, dir), sub(path, 0, dir));
     copy(sub(t, dir, prefix), sub(".ore--", 0, prefix));
     let seed: i64 = hash(path);
+    let was: FileAccess = file_access(path);
+    var mode: i64 = 420;
+    if was.mode >= 0 { mode = 384; }
     for attempt in 0..128 {
       let tag: i64 = hash(seed + attempt);
       for j in 0..16 { t[dir + prefix + j] = "0123456789abcdef"[lshr(tag, j * 4) & 15]; }
-      let f: own stream = open_new(t);
+      let f: own stream = open_mode(t, 193, mode);
       var opened: i64 = 0;
       var e: i64 = 0;
       borrow s: stream@b = f {
         opened = stream_error(s);
-        if opened == 0 { e = send_all(s, data); if e == 0 { e = sync(s); } }
+        if opened == 0 {
+          if was.mode >= 0 { keep_access(s, was); }
+          e = send_all(s, data);
+          if e == 0 { e = sync(s); }
+        }
       }
       drop(f);
       if opened == -17 { continue; }

@@ -213,7 +213,8 @@ fn bare_start(boot: i64) uses sys {
     bare_mapped();
     if ARCH == 0 { bare_faults(); }
     bare_core();
-    if ARCH == 0 { BARE_NOCHANCE = ((rt_machine(9, 1, 2) >> 30) & 1) == 0; }
+    if ARCH == 0 { BARE_NOCHANCE = ((rt_machine(9, 1, 2) >> 30) & 1) == 0; }          // CPUID: RDRAND
+    else { BARE_NOCHANCE = ((rt_machine(10) >> 60) & 15) == 0; }                       // ID_AA64ISAR0_EL1: RNDR; most have none
     let seed: i64 = bare_chance();
     if seed != 0 { RT_SEED = seed; }
     // the words after "--" become the arguments of the program

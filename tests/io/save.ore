@@ -1,0 +1,7 @@
+//@tests/io/save.ore
+use io;
+// save FILE...: puts "new" into each of them with save_file. Run by tests/io.py, which looks at who may use them then.
+fn main() -> i64 uses read, write, file {
+  region r { for i in 1..arg_count() { print_int(save_file(arg(r, i), "new\n")); print("\n"); } }
+  return 0;
+}
