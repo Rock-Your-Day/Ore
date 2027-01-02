@@ -1,0 +1,156 @@
+// board, part 1: the board itself. Columns and cards, each in the order in which they are shown, in one JSON file that is
+// replaced in one step on every change. The web API answers with the same JSON.
+use io, text, json, date, unicode;
+const TITLE_LIMIT: i64 = 200;          // bytes
+const TEXT_LIMIT: i64 = 4000;
+const NAME_LIMIT: i64 = 40;
+const CARDS_LIMIT: i64 = 500;
+const COLUMNS_LIMIT: i64 = 12;
+const FILE_LIMIT: i64 = 8388608;       // more than the largest board takes
+const VERSION: i64 = 0;                // places in Board.n
+const NEXT: i64 = 1;
+struct Column@r { id: i64, name: [u8]@r }
+struct Card@r { id: i64, column: i64, version: i64, title: [u8]@r, text: [u8]@r, due: [u8]@r, label: [u8]@r, created: [u8]@r, updated: [u8]@r }
+// n: the version of the board, which every change raises, and the number that the next column or card gets
+struct Board@r { good: bool, n: [i64]@r, columns: list [Column@r]@r, cards: list [Card@r]@r }
+// ---- what is allowed in a field ----
+// Text from outside is UTF-8 without control characters; with 'lines', line ends and tabs may be in it.
+fn clean[t](t: [u8]@t, lines: bool) -> bool {
+  var i: i64 = 0;
+  while i < len(t) {
+    let c: i64 = char_at(t, i);
+    if c < 0 { return false; }
+    if ((c < 32) && !(lines && ((c == '\n') || (c == '\t')))) || ((c >= 127) && (c < 160)) { return false; }
+    i = i + char_size(t, i);
+  }
+  return true;
+}
+fn good_title[t](t: [u8]@t) -> bool { return ((len(trim(t)) > 0) && (len(t) <= TITLE_LIMIT)) && clean(t, false); }
+fn good_text[t](t: [u8]@t) -> bool { return (len(t) <= TEXT_LIMIT) && clean(t, true); }
+fn good_name[t](t: [u8]@t) -> bool { return ((len(trim(t)) > 0) && (len(t) <= NAME_LIMIT)) && clean(t, false); }
+fn good_label[t](t: [u8]@t) -> bool {
+  if (len(t) == 0) || (equal(t, "red") || equal(t, "amber")) { return true; }
+  return equal(t, "green") || (equal(t, "blue") || equal(t, "purple"));
+}
+// "" or a day that there is, written 2027-01-31
+fn good_due[t](t: [u8]@t) -> bool {
+  if len(t) == 0 { return true; }
+  if len(t) != 10 { return false; }
+  var good: bool = false;
+  region r {
+    let full: list [u8]@r = new(r, list [u8]);
+    append(full, t); append(full, "T00:00:00Z");
+    match parse_date(flat(full)) { Some(s) { good = true; } None { } }
+  }
+  return good;
+}
+fn good_moment[t](t: [u8]@t) -> bool { match parse_date(t) { Some(s) { return true; } None { return false; } } }
+// A whole number from 0, or -1 for anything else.
+fn whole[r](j: Json@r) -> i64 {
+  let v: f64 = number_of(j, -1.0);
+  if !((v >= 0.0) && (v <= 1000000000000.0)) { return -1; }
+  let n: i64 = i64(v);
+  if f64(n) != v { return -1; }
+  return n;
+}
+// ---- finding and reordering ----
+fn column_at[r](b: Board@r, id: i64) -> i64 {
+  for i in 0..len(b.columns) { if b.columns[i].id == id { return i; } }
+  return -1;
+}
+fn card_at[r](b: Board@r, id: i64) -> i64 {
+  for i in 0..len(b.cards) { if b.cards[i].id == id { return i; } }
+  return -1;
+}
+fn take_out[T: type, r](l: list [T]@r, i: i64) -> T {
+  let v: T = l[i];
+  for k in i..len(l) - 1 { l[k] = l[k + 1]; }
+  let _: T = pop(l);
+  return v;
+}
+fn put_in[T: type, r](l: list [T]@r, i: i64, v: T) {
+  push(l, v);
+  var k: i64 = len(l) - 1;
+  while k > i { l[k] = l[k - 1]; k = k - 1; }
+  l[i] = v;
+}
+// ---- the file ----
+// The board in the file, or a new one if there is no file yet. good is false if there is a file that is not a board as
+// written here; it is then never written over.
+fn load[p](r: region, path: [u8]@p) -> Board@r uses file {
+  let b: Board@r = Board(true, new(r, [i64], 2), new(r, list [Column@r]), new(r, list [Card@r]));
+  let f: own stream = open_read(path);
+  var error: i64 = 0; var size: i64 = 0; var got: i64 = 0;
+  var data: [u8]@r = new(r, [u8], 0);
+  borrow s: stream@q = f {
+    error = stream_error(s);
+    if error == 0 { size = file_size(s); }
+    if (error == 0) && ((size > 0) && (size <= FILE_LIMIT)) { data = new(r, [u8], size); got = recv_all(s, data); }
+  }
+  drop(f);
+  if error == -2 {
+    push(b.columns, Column(1, "To do")); push(b.columns, Column(2, "Doing")); push(b.columns, Column(3, "Done"));
+    b.n[VERSION] = 1; b.n[NEXT] = 4;
+    return b;
+  }
+  var good: bool = (error == 0) && ((size > 0) && (got == size));
+  if good { match parse_json(r, data) { Some(all) { good = read_board(r, all, b); } None { good = false; } } }
+  return Board(good, b.n, b.columns, b.cards);
+}
+fn read_board(r: region, all: Json@r, b: Board@r) -> bool {
+  b.n[VERSION] = whole(field(all, "version")); b.n[NEXT] = whole(field(all, "next"));
+  if (b.n[VERSION] < 1) || (b.n[NEXT] < 1) { return false; }
+  match field(all, "columns") {
+    Array(items) {
+      if (len(items) < 1) || (len(items) > COLUMNS_LIMIT) { return false; }
+      for i in 0..len(items) {
+        let id: i64 = whole(field(items[i], "id"));
+        let name: [u8]@r = text_of(field(items[i], "name"));
+        if ((id < 1) || (id >= b.n[NEXT])) || ((column_at(b, id) >= 0) || !good_name(name)) { return false; }
+        push(b.columns, Column(id, name));
+      }
+    }
+    else { return false; }
+  }
+  match field(all, "cards") {
+    Array(items) {
+      if len(items) > CARDS_LIMIT { return false; }
+      for i in 0..len(items) {
+        let j: Json@r = items[i];
+        let c: Card@r = Card(whole(field(j, "id")), whole(field(j, "column")), whole(field(j, "version")), text_of(field(j, "title")),
+            text_of(field(j, "text")), text_of(field(j, "due")), text_of(field(j, "label")), text_of(field(j, "created")), text_of(field(j, "updated")));
+        if ((c.id < 1) || (c.id >= b.n[NEXT])) || ((card_at(b, c.id) >= 0) || (column_at(b, c.column) < 0)) { return false; }
+        if (c.version < 1) || !(good_title(c.title) && (good_text(c.text) && (good_due(c.due) && good_label(c.label)))) { return false; }
+        if !(good_moment(c.created) && good_moment(c.updated)) { return false; }
+        push(b.cards, c);
+      }
+      return true;
+    }
+    else { return false; }
+  }
+}
+fn add_card[l, c](o: list [u8]@l, c: Card@c) {
+  append(o, "{\"id\":"); add_int(o, c.id); append(o, ",\"column\":"); add_int(o, c.column); append(o, ",\"version\":"); add_int(o, c.version);
+  append(o, ",\"title\":"); add_quoted(o, c.title); append(o, ",\"text\":"); add_quoted(o, c.text);
+  append(o, ",\"due\":"); add_quoted(o, c.due); append(o, ",\"label\":"); add_quoted(o, c.label);
+  append(o, ",\"created\":"); add_quoted(o, c.created); append(o, ",\"updated\":"); add_quoted(o, c.updated); push(o, '}');
+}
+fn add_board[l, b](o: list [u8]@l, b: Board@b) {
+  append(o, "{\"version\":"); add_int(o, b.n[VERSION]); append(o, ",\"next\":"); add_int(o, b.n[NEXT]);
+  append(o, ",\"columns\":[");
+  for i in 0..len(b.columns) {
+    if i > 0 { push(o, ','); }
+    append(o, "{\"id\":"); add_int(o, b.columns[i].id); append(o, ",\"name\":"); add_quoted(o, b.columns[i].name); push(o, '}');
+  }
+  append(o, "],\"cards\":[");
+  for i in 0..len(b.cards) { if i > 0 { push(o, ','); } add_card(o, b.cards[i]); }
+  append(o, "]}");
+}
+// Readers see the board before the change or after it, never a part, also after a power cut.
+fn save[p, b](path: [u8]@p, b: Board@b) -> bool uses file {
+  region r {
+    let o: list [u8]@r = new(r, list [u8]);
+    add_board(o, b);
+    return save_file(path, flat(o)) == 0;
+  }
+}

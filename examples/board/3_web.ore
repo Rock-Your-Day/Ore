@@ -1,0 +1,127 @@
+// board, part 3: the web page and the web API behind it.
+//   GET    /api/board                   the board; with ?since=VERSION only {"version":V,"unchanged":true} if it is that still
+//   POST   /api/cards                   {"column":ID,"title":"..."}  also "text", "due", "label"
+//   PATCH  /api/cards/ID                {"version":V, ...} the fields to change; 409 if the card has another version
+//   POST   /api/cards/ID/move           {"column":ID,"before":ID}    without "before": at the end of the column
+//   DELETE /api/cards/ID
+//   POST   /api/columns                 {"name":"..."}
+//   PATCH  /api/columns/ID              {"name":"..."}
+//   POST   /api/columns/ID/move         {"before":ID}
+//   DELETE /api/columns/ID              only a column without cards
+// Every change answers with the board as it is afterwards. What is refused answers {"error":"..."}.
+use net, http;
+struct Page@r { name: [u8]@r, kind: [u8]@static, body: [u8]@r }
+struct App@r { file: [u8]@r, port: i64, pages: [Page@r]@r }
+// Sent with everything: nothing is kept by caches, and the page can run and load only what comes from here.
+const SAFE: [u8]@static = "\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer";
+fn send_reply[s, k, b](r: region, to: stream@s, status: i64, kind: [u8]@k, body: [u8]@b, keep: bool, head: bool) -> bool {
+  let full: list [u8]@r = new(r, list [u8]);
+  append(full, kind); append(full, SAFE);
+  let o: list [u8]@r = new(r, list [u8]);
+  add_head(o, status, flat(full), len(body), keep);
+  if !head { append(o, body); }
+  return send_all(to, o) == 0;
+}
+fn refuse[s](r: region, to: stream@s, status: i64, why: [u8]@static, keep: bool) -> bool {
+  let body: list [u8]@r = new(r, list [u8]);
+  append(body, "{\"error\":"); add_quoted(body, why); push(body, '}');
+  return send_reply(r, to, status, "application/json", flat(body), keep, false);
+}
+fn show_board[s](r: region, to: stream@s, status: i64, b: Board@r, keep: bool) -> bool {
+  let body: list [u8]@r = new(r, list [u8]);
+  add_board(body, b);
+  return send_reply(r, to, status, "application/json", flat(body), keep, false);
+}
+// Is 'host' this server: 127.0.0.1 or localhost, with its port? A page of another site that the browser shows could send
+// requests here, or make its own name point here. Both are refused by what the browser says in Host and Origin.
+fn here[h](host: [u8]@h, port: i64) -> bool {
+  if !starts(host, "127.0.0.1") && !starts(host, "localhost") { return false; }
+  let rest: [u8]@h = part(host, 9, len(host));       // both names have 9 letters
+  if len(rest) == 0 { return port == 80; }
+  return (rest[0] == ':') && (int_or(part(rest, 1, len(rest)), -1) == port);
+}
+// The number in a path, or -1.
+fn id_in[t](t: [u8]@t) -> i64 {
+  if (len(t) == 0) || (len(t) > 12) { return -1; }
+  for i in 0..len(t) { if !is_digit(t[i]) { return -1; } }
+  return int_or(t, -1);
+}
+// A change that the path and method name; No(404) or No(405) if there is none.
+fn change[m, p](r: region, b: Board@r, method: [u8]@m, path: list [[u8]@p]@r, j: Json@r) -> No uses clock {
+  let post: bool = equal(method, "POST"); let patch: bool = equal(method, "PATCH"); let gone: bool = equal(method, "DELETE");
+  let cards: bool = equal(path[0], "cards");
+  if !cards && !equal(path[0], "columns") { return No(404, "there is no such thing"); }
+  if len(path) == 1 {
+    if !post { return No(405, "only POST here"); }
+    if cards { return create_card(r, b, j); }
+    return create_column(r, b, j);
+  }
+  let id: i64 = id_in(path[1]);
+  var i: i64 = -1;
+  if cards { i = card_at(b, id); } else { i = column_at(b, id); }
+  if i < 0 { if cards { return No(404, "there is no such card"); } return No(404, "there is no such column"); }
+  if len(path) == 2 {
+    if patch { if cards { return edit_card(r, b, i, j); } return rename_column(r, b, i, j); }
+    if gone { if cards { let _: Card@r = take_out(b.cards, i); return fine(); } return delete_column(b, i); }
+    return No(405, "only PATCH and DELETE here");
+  }
+  if (len(path) != 3) || !equal(path[2], "move") { return No(404, "there is no such thing"); }
+  if !post { return No(405, "only POST here"); }
+  if cards { return move_card(b, i, j); }
+  return move_column(b, i, j);
+}
+fn api[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file, clock {
+  let path: list [[u8]@q]@r = split(r, part(q.path, 5, len(q.path)), '/');
+  let read: bool = equal(q.method, "GET");
+  let b: Board@r = load(r, app.file);
+  if !b.good { return refuse(r, to, 500, "the board file is damaged; nothing is changed", q.keep); }
+  if (len(path) == 1) && equal(path[0], "board") {
+    if !read { return refuse(r, to, 405, "only GET here", q.keep); }
+    match query_value(r, q.query, "since") {
+      Some(since) {
+        if id_in(since) == b.n[VERSION] {
+          let body: list [u8]@r = new(r, list [u8]);
+          append(body, "{\"version\":"); add_int(body, b.n[VERSION]); append(body, ",\"unchanged\":true}");
+          return send_reply(r, to, 200, "application/json", flat(body), q.keep, false);
+        }
+      }
+      None { }
+    }
+    return show_board(r, to, 200, b, q.keep);
+  }
+  var given: Json@r = Json.Null;
+  if equal(q.method, "POST") || equal(q.method, "PATCH") {
+    // a page of another site cannot send this type without asking first, and is never told that it may
+    if !same_word(part(header(q.head, "content-type"), 0, 16), "application/json") { return refuse(r, to, 415, "send application/json", q.keep); }
+    var object: bool = false;
+    match parse_json(r, copied(r, q.body)) {
+      Some(j) { given = j; match j { Object(names, values) { object = true; } else { } } }
+      None { }
+    }
+    if !object { return refuse(r, to, 400, "send a JSON object", q.keep); }
+  }
+  let no: No = change(r, b, q.method, path, given);
+  if no.status != 0 { return refuse(r, to, no.status, no.why, q.keep); }
+  b.n[VERSION] = b.n[VERSION] + 1;
+  if !save(app.file, b) { return refuse(r, to, 500, "the change could not be saved", q.keep); }
+  var status: i64 = 200;
+  if equal(q.method, "POST") && (len(path) == 1) { status = 201; }
+  return show_board(r, to, status, b, q.keep);
+}
+fn answer[s, q, a](r: region, to: stream@s, q: Request@q, app: App@a) -> bool uses file, clock {
+  if !here(header(q.head, "host"), app.port) { return refuse(r, to, 403, "ask for this server as 127.0.0.1 or localhost", false); }
+  let origin: [u8]@q = header(q.head, "origin");
+  if len(origin) > 0 {
+    if !starts(origin, "http://") || !here(part(origin, 7, len(origin)), app.port) { return refuse(r, to, 403, "this request comes from another site", false); }
+  }
+  if starts(q.path, "/api/") { return api(r, to, q, app); }
+  // only the files that were read at the start, by their exact names: no path leads anywhere else
+  let head: bool = equal(q.method, "HEAD");
+  if !head && !equal(q.method, "GET") { return refuse(r, to, 405, "only GET here", q.keep); }
+  var name: [u8]@q = part(q.path, 1, len(q.path));
+  if len(name) == 0 { name = "index.html"; }
+  for i in 0..len(app.pages) {
+    if equal(app.pages[i].name, name) { return send_reply(r, to, 200, app.pages[i].kind, app.pages[i].body, q.keep, head); }
+  }
+  return refuse(r, to, 404, "there is no such page", q.keep);
+}

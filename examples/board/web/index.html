@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Board</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Board</h1>
+    <input id="search" type="search" placeholder="Search cards" aria-label="Search cards">
+    <span id="status" class="status" role="status"></span>
+  </header>
+  <main id="board" class="board" aria-label="Columns"></main>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="form">
+      <h2 id="editor-title">Edit card</h2>
+      <p id="notice" role="alert" hidden></p>
+      <label>Title <input name="title" required maxlength="200" autocomplete="off"></label>
+      <label>Details <textarea name="text" rows="6" maxlength="4000"></textarea></label>
+      <div class="row">
+        <label>Column <select name="column"></select></label>
+        <label>Due <input name="due" type="date" min="0001-01-01" max="9999-12-31"></label>
+        <label>Label
+          <select name="label">
+            <option value="">None</option>
+            <option value="red">Red</option>
+            <option value="amber">Amber</option>
+            <option value="green">Green</option>
+            <option value="blue">Blue</option>
+            <option value="purple">Purple</option>
+          </select>
+        </label>
+      </div>
+      <p id="meta" class="meta"></p>
+      <div class="actions">
+        <button type="button" id="delete" class="danger">Delete</button>
+        <button type="button" id="up">Move up</button>
+        <button type="button" id="down">Move down</button>
+        <span class="spacer"></span>
+        <button type="button" id="cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" role="alert"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
